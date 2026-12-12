@@ -1,0 +1,22 @@
+[package]
+name = "osiris"
+description = "Osiris: a native IDE (Rust + Win32 on Windows, Rust + AppKit on macOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "osiris"
+path = "src/main.rs"
+
+[dependencies]
+ide-core.workspace = true
+ide-host.workspace = true
+ide-language.workspace = true
+ide-workspace.workspace = true
+ide-vfs.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

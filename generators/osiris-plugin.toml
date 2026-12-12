@@ -1,0 +1,42 @@
+id = "osiris-plugin"
+name = "Osiris Plugin"
+group = "Osiris Plugin"
+icon = "plugin"
+description = "A plugin package from osiris-plugin new: a command plugin, a color theme, an icon theme or a language."
+
+[[requires]]
+program = "osiris-plugin"
+version-args = ["--version"]
+hint = "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin osiris-plugin"
+
+[[requires]]
+program = "cargo"
+version-args = ["--version"]
+when = { template = "command" }
+hint = "Install Rust: https://rustup.rs"
+
+[[fields]]
+id = "template"
+label = "Template:"
+type = "choice"
+options = [
+    { value = "command", label = "Command plugin (Rust, WebAssembly)" },
+    { value = "theme", label = "Color theme" },
+    { value = "icon-theme", label = "Icon theme" },
+    { value = "language", label = "Language" },
+]
+default = "command"
+
+[[fields]]
+id = "id"
+label = "Plugin ID:"
+type = "text"
+pattern = '^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$'
+default = "{{name|kebab}}"
+hint = "Lowercase parts separated by dots, such as acme.tools."
+
+[[steps]]
+label = "Running osiris-plugin new"
+program = "osiris-plugin"
+cwd = "parent"
+args = ["new", "{{name}}", "--template", "{{template}}", "--id", "{{id}}"]
