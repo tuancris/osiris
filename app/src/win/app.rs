@@ -24,36 +24,21 @@ pub struct OpenDoc {
     pub hl: Highlights,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool {
-    Project,
-    Commit,
-    Structure,
-    Terminal,
-    Problems,
-    Git,
-    Run,
-    Debug,
-    Notifications,
-}
+pub use super::tools::{Anchor, Tool};
+use super::menu::{Action, Menu};
+use super::panel::{Dialog, Panel};
+use std::collections::HashMap;
 
-impl Tool {
-    pub fn title(self) -> &'static str {
-        match self {
-            Tool::Project => "Project",
-            Tool::Commit => "Commit",
-            Tool::Structure => "Structure",
-            Tool::Terminal => "Terminal",
-            Tool::Problems => "Problems",
-            Tool::Git => "Git",
-            Tool::Run => "Run",
-            Tool::Debug => "Debug",
-            Tool::Notifications => "Notifications",
-        }
-    }
-    pub fn is_bottom(self) -> bool {
-        matches!(self, Tool::Terminal | Tool::Problems | Tool::Git | Tool::Run | Tool::Debug)
-    }
+/// A balloon notification, kept in the Notifications tool window.
+#[derive(Clone)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    /// 0 info, 1 warning, 2 error.
+    pub kind: u8,
+    pub time: String,
+    pub actions: Vec<(String, Action)>,
+    pub read: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -103,6 +88,20 @@ pub enum Hit {
     FindClose,
     WelcomeOpen,
     Popup,
+    /// The ⋯ "More tool windows" button of a stripe.
+    More,
+    SplitRight,
+    PanelAction(Tool, u32),
+    /// A clickable area registered by a tool window.
+    Panel(Tool, u32),
+    MenuItem(u8, u16),
+    MenuArea(u8),
+    Dialog(u32),
+    DialogClose,
+    DialogArea,
+    BalloonAction(u16),
+    BalloonClose,
+    Balloon,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,6 +111,8 @@ pub enum Focus {
     Console,
     Popup,
     Find,
+    Panel(Tool),
+    Dialog,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -120,6 +121,9 @@ pub enum Drag {
     Select,
     SplitProject { x0: f32, w0: f32 },
     SplitBottom { y0: f32, h0: f32 },
+    SplitRight { x0: f32, w0: f32 },
+    Panel(Tool),
+    Dialog,
     VThumb { y0: f32, s0: f32 },
 }
 
@@ -153,9 +157,30 @@ pub struct App {
 
     pub focus: Focus,
     pub left_tool: Option<Tool>,
+    pub right_tool: Option<Tool>,
     pub bottom_tool: Option<Tool>,
     pub project_w: f32,
+    pub right_w: f32,
     pub bottom_h: f32,
+    /// Tools opened from the ⋯ menu stay on their stripe.
+    pub stripe_extra: Vec<Tool>,
+    pub panels: HashMap<Tool, Box<dyn Panel>>,
+    pub menu: Option<Menu>,
+    pub dialog: Option<Box<dyn Dialog>>,
+    pub focus_before_dialog: Option<Focus>,
+    /// Run by the window procedure after the current event (may open system dialogs).
+    pub pending_action: Option<Action>,
+    pub notices: Vec<Notice>,
+    pub balloon: Option<(usize, Instant)>,
+    /// View modes: hide stripes/tool windows (zen, distraction free) and full screen.
+    pub zen: bool,
+    pub distraction_free: bool,
+    pub full_screen: bool,
+    pub last_ctrl: Option<Instant>,
+    /// Project view Cut/Copy: (path, is_cut).
+    pub tree_clipboard: Option<(PathBuf, bool)>,
+    /// Folder chosen with "Find in Files" on a Project view row.
+    pub find_scope: Option<PathBuf>,
 
     pub hits: Vec<(R, Hit)>,
     pub hover: Option<Hit>,
@@ -205,9 +230,25 @@ impl App {
             tab_scroll: 0.0,
             focus: Focus::Tree,
             left_tool: Some(Tool::Project),
+            right_tool: None,
             bottom_tool: None,
             project_w: 240.0,
+            right_w: crate::state::get("right_w").and_then(|v| v.parse().ok()).unwrap_or(360.0),
             bottom_h: 280.0,
+            stripe_extra: crate::state::get("stripe_extra").map(|v| v.split(',').filter_map(Tool::from_key).collect()).unwrap_or_default(),
+            panels: HashMap::new(),
+            menu: None,
+            dialog: None,
+            focus_before_dialog: None,
+            pending_action: None,
+            notices: Vec::new(),
+            balloon: None,
+            zen: false,
+            distraction_free: false,
+            full_screen: false,
+            last_ctrl: None,
+            tree_clipboard: None,
+            find_scope: None,
             hits: Vec::new(),
             hover: None,
             pressed: None,
@@ -243,6 +284,20 @@ impl App {
 
     pub fn flash(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), Instant::now()));
+    }
+
+    /// Shows a balloon and keeps it in the Notifications tool window.
+    pub fn notice(&mut self, title: impl Into<String>, body: impl Into<String>, kind: u8, actions: Vec<(String, Action)>) {
+        let now = local_time();
+        self.notices.push(Notice { title: title.into(), body: body.into(), kind, time: now, actions, read: false });
+        if self.notices.len() > 200 {
+            self.notices.remove(0);
+        }
+        self.balloon = Some((self.notices.len() - 1, Instant::now()));
+    }
+
+    pub fn unread_notices(&self) -> usize {
+        self.notices.iter().filter(|n| !n.read).count()
     }
 
     fn update_title(&self) {
@@ -522,7 +577,7 @@ impl App {
             return;
         }
         let cwd = self.terminal_cwd();
-        let (prog, args) = if cfg!(windows) { ("cmd".into(), vec!["/C".to_string(), line.clone()]) } else { ("sh".into(), vec!["-c".to_string(), line.clone()]) };
+        let (prog, args) = shell_command(&line);
         self.terminal.start(line, prog, args, &cwd, self.notify());
         self.console_follow = true;
     }
@@ -585,6 +640,33 @@ impl App {
 }
 
 pub use crate::model::fuzzy_score as fuzzy;
+
+/// The configured shell (Settings > Tools > Terminal) running one command line.
+pub fn shell_command(line: &str) -> (PathBuf, Vec<String>) {
+    let shell = crate::state::get("terminal.shell").unwrap_or_default();
+    let lower = shell.to_lowercase();
+    if lower.contains("powershell") || lower.contains("pwsh") {
+        (PathBuf::from(shell), vec!["-NoProfile".into(), "-NoLogo".into(), "-Command".into(), line.to_string()])
+    } else if lower.contains("bash") || lower.ends_with("sh") || lower.ends_with("sh.exe") {
+        (PathBuf::from(shell), vec!["-lc".into(), line.to_string()])
+    } else if cfg!(windows) {
+        (PathBuf::from(if shell.is_empty() { "cmd".to_string() } else { shell }), vec!["/C".into(), line.to_string()])
+    } else {
+        (PathBuf::from("sh"), vec!["-c".into(), line.to_string()])
+    }
+}
+
+/// "YYYY-MM-DD" local date.
+pub fn local_date() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+}
+
+/// "HH:MM" local time for notifications.
+pub fn local_time() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}:{:02}", st.wHour, st.wMinute)
+}
 
 fn read_branch(dir: &Path) -> Option<String> {
     let head = std::fs::read_to_string(dir.join(".git").join("HEAD")).ok()?;

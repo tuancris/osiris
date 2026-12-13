@@ -6,6 +6,7 @@ pub mod lsp;
 pub mod wire;
 pub mod highlight;
 pub mod run;
+pub mod runconfig;
 pub mod tree;
 
 /// Subsequence match on a file name: prefix and consecutive hits score higher.

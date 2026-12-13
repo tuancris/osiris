@@ -47,6 +47,22 @@ pub fn set(key: &str, value: &str) {
 
 pub fn remember_project(p: &Path) {
     set("project", &p.to_string_lossy());
+    let mut recent = recent_projects();
+    recent.retain(|r| r != p);
+    recent.insert(0, p.to_path_buf());
+    recent.truncate(20);
+    let v: Vec<String> = recent.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    set("recent", &v.join("|"));
+}
+
+/// Recently opened projects, newest first (only those that still exist).
+pub fn recent_projects() -> Vec<PathBuf> {
+    get("recent").map(|v| v.split('|').map(PathBuf::from).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+}
+
+/// `%APPDATA%\Osiris` (created on demand by callers).
+pub fn data_dir() -> Option<PathBuf> {
+    dir()
 }
 
 pub fn last_project() -> Option<PathBuf> {

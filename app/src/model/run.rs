@@ -4,7 +4,8 @@
 use parking_lot::Mutex;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::io::Write;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,7 @@ impl Console {
 pub struct Runner {
     pub console: Arc<Mutex<Console>>,
     child: Arc<Mutex<Option<Child>>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
 }
 
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -47,6 +49,7 @@ impl Runner {
         Self {
             console: Arc::new(Mutex::new(Console { lines: Vec::new(), running: false, title: String::new(), revision: 0 })),
             child: Arc::new(Mutex::new(None)),
+            stdin: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -61,7 +64,38 @@ impl Runner {
     }
 
     pub fn start(&self, title: String, program: PathBuf, args: Vec<String>, cwd: &Path, notify: Notify) {
+        self.start_opts(title, program, args, cwd, &[], false, notify);
+    }
+
+    pub fn start_env(&self, title: String, program: PathBuf, args: Vec<String>, cwd: &Path, env: &[(String, String)], notify: Notify) {
+        self.start_opts(title, program, args, cwd, env, false, notify);
+    }
+
+    /// Writes a line to the process's stdin (only for processes started `interactive`).
+    pub fn write_line(&self, line: &str) -> bool {
+        let mut g = self.stdin.lock();
+        match g.as_mut() {
+            Some(w) => {
+                let ok = w.write_all(line.as_bytes()).and_then(|_| w.write_all(b"
+")).and_then(|_| w.flush()).is_ok();
+                if !ok {
+                    *g = None;
+                }
+                ok
+            }
+            None => false,
+        }
+    }
+
+    /// Echoes a line into the console as if typed.
+    pub fn echo(&self, s: Stream, line: String) {
+        self.console.lock().push(s, line);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_opts(&self, title: String, program: PathBuf, args: Vec<String>, cwd: &Path, env: &[(String, String)], interactive: bool, notify: Notify) {
         self.stop();
+        *self.stdin.lock() = None;
         {
             let mut c = self.console.lock();
             c.lines.clear();
@@ -71,8 +105,11 @@ impl Runner {
             c.push(Stream::System, cmd);
         }
         let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(&args).current_dir(cwd).stdin(if interactive { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -88,6 +125,7 @@ impl Runner {
                 notify();
             }
             Ok(mut child) => {
+                *self.stdin.lock() = child.stdin.take();
                 let out = child.stdout.take();
                 let err = child.stderr.take();
                 *self.child.lock() = Some(child);
@@ -147,6 +185,12 @@ impl Runner {
 
 /// Picks the interpreter IDEA would: the project's virtualenv, else `python` on PATH.
 pub fn python_for(project: &Path) -> PathBuf {
+    // Settings > Python Interpreter (per project, then global).
+    for key in [format!("python.interpreter:{}", project.display()), "python.interpreter".to_string()] {
+        if let Some(p) = crate::state::get(&key).map(PathBuf::from).filter(|p| p.is_file()) {
+            return p;
+        }
+    }
     for venv in [".venv", "venv", "env", ".env"] {
         let win = project.join(venv).join("Scripts").join("python.exe");
         if win.is_file() {

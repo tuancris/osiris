@@ -1,6 +1,7 @@
 //! Keyboard and mouse: IDEA's default Windows keymap for the parts that exist.
 
-use super::app::{App, Drag, Focus, Hit, Tool};
+use super::app::{Anchor, App, Drag, Focus, Hit, Tool};
+use super::menu::Action;
 use super::gfx::wide;
 use super::paint::TITLE_H;
 use super::sys;
@@ -28,13 +29,20 @@ pub enum Command {
     OpenProject,
     OpenFile,
     MainMenu,
+    Action(Action),
     Repaint,
     None,
 }
 
 impl App {
     pub fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
-        // Topmost first: the popup, then widgets painted later.
+        // Topmost first: menus, the dialog, the popup, then widgets painted later.
+        if self.menu.is_some() {
+            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::MenuItem(..) | Hit::MenuArea(_))).map(|(_, h)| *h);
+        }
+        if self.dialog.is_some() {
+            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::Dialog(_) | Hit::DialogClose | Hit::DialogArea)).map(|(_, h)| *h);
+        }
         if self.popup.is_some() {
             return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)).map(|(_, h)| *h);
         }
@@ -118,6 +126,18 @@ impl App {
                 self.bottom_h = (h0 - (y - y0)).max(90.0);
                 return true;
             }
+            Drag::SplitRight { x0, w0 } => {
+                self.right_w = (w0 - (x - x0)).max(160.0);
+                return true;
+            }
+            Drag::Panel(t) => {
+                self.with_panel(t, |p, app| p.drag(app, x, y));
+                return true;
+            }
+            Drag::Dialog => {
+                self.with_dialog(|d, app| d.drag(app, x, y));
+                return true;
+            }
             Drag::VThumb { y0, s0 } => {
                 let body = self.editor_rect;
                 let lines = self.doc().map(|d| d.doc.line_count()).unwrap_or(1) as f32;
@@ -132,6 +152,9 @@ impl App {
             Drag::None => {}
         }
         let h = self.hit_at(x, y);
+        if let Some(Hit::MenuItem(d, i)) = h {
+            self.menu_hover(d, i as usize);
+        }
         let header_hover_changed = true; // header buttons fade with the pointer
         if h != self.hover || header_hover_changed {
             self.hover = h;
@@ -148,6 +171,15 @@ impl App {
         self.last_click = (now, x, y, clicks);
         let h = self.hit_at(x, y);
         self.pressed = h;
+        if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(..) | Hit::MenuArea(_))) {
+            // A click outside closes the menu and does nothing else.
+            self.menu = None;
+            self.pressed = None;
+            return Command::Repaint;
+        }
+        if self.dialog.is_some() && h.is_none() {
+            return Command::Repaint;
+        }
         if self.popup.is_some() && !matches!(h, Some(Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)) {
             self.popup = None;
             self.focus = Focus::Editor;
@@ -164,6 +196,16 @@ impl App {
                 }
             }
             Some(Hit::TreeArea) => self.focus = Focus::Tree,
+            Some(Hit::Panel(t, id)) => {
+                self.focus = Focus::Panel(t);
+                self.drag = Drag::Panel(t);
+                self.with_panel(t, |p, app| p.click(app, id, x, y, clicks));
+            }
+            Some(Hit::Dialog(id)) => {
+                self.drag = Drag::Dialog;
+                self.with_dialog(|d, app| d.click(app, id, x, y, clicks));
+            }
+            Some(Hit::SplitRight) => self.drag = Drag::SplitRight { x0: x, w0: self.right_w },
             Some(Hit::DebugVar(i)) => {
                 if let Some(k) = self.ide.var_keys.get(i).cloned() {
                     self.debug_cmd(|d| d.toggle(&k));
@@ -255,8 +297,40 @@ impl App {
             return Command::Repaint;
         }
         match h {
+            Some(Hit::MenuItem(d, i)) => {
+                if let Some(a) = self.menu_click(d, i as usize) {
+                    return Command::Action(a);
+                }
+            }
+            Some(Hit::More) => {
+                let items = self.more_tools_menu();
+                if !items.is_empty() {
+                    self.open_menu(items, 40.0, y - 10.0);
+                }
+            }
+            Some(Hit::PanelAction(t, id)) => {
+                self.with_panel(t, |p, app| p.action(app, id));
+            }
+            Some(Hit::DialogClose) => self.close_dialog(),
+            Some(Hit::BalloonClose) => self.balloon = None,
+            Some(Hit::BalloonAction(k)) => {
+                let a = self.balloon.and_then(|(i, _)| self.notices.get(i)).and_then(|n| n.actions.get(k as usize)).map(|(_, a)| a.clone());
+                self.balloon = None;
+                if let Some(a) = a {
+                    return Command::Action(a);
+                }
+            }
+            Some(Hit::Balloon) => {
+                self.balloon = None;
+                self.show_tool(Tool::Notifications);
+            }
             Some(Hit::MainMenu) => return Command::MainMenu,
-            Some(Hit::ProjectWidget) | Some(Hit::WelcomeOpen) => return Command::OpenProject,
+            Some(Hit::WelcomeOpen) => return Command::OpenProject,
+            Some(Hit::ProjectWidget) => {
+                let r = self.hit_rect(Hit::ProjectWidget);
+                let items = self.project_menu();
+                self.open_menu_below(items, r);
+            }
             Some(Hit::Run) => self.run_current(),
             Some(Hit::Debug) => {
                 self.debug_current();
@@ -264,7 +338,11 @@ impl App {
             Some(Hit::Stop) | Some(Hit::BottomStop) => self.stop_all(),
             Some(Hit::BottomRerun) => self.run_current(),
             Some(Hit::Search) => self.open_popup(),
-            Some(Hit::Settings) => self.toggle_theme(),
+            Some(Hit::Settings) => {
+                let r = self.hit_rect(Hit::Settings);
+                let items = self.settings_menu();
+                self.open_menu(items, r.r() - 260.0, r.b() + 4.0);
+            }
             Some(Hit::Stripe(t)) => self.toggle_tool(t),
             Some(Hit::PanelHide(t)) => self.hide_tool(t),
             Some(Hit::ProjLocate) => self.locate_active(),
@@ -281,8 +359,16 @@ impl App {
                     od.doc.version += 1;
                 }
             }
-            Some(Hit::RunConfig) => self.run_current(),
-            Some(Hit::Branch) => self.flash("Git branches are not available in the native build yet"),
+            Some(Hit::RunConfig) => {
+                let r = self.hit_rect(Hit::RunConfig);
+                let items = self.run_config_menu();
+                self.open_menu_below(items, r);
+            }
+            Some(Hit::Branch) => {
+                let r = self.hit_rect(Hit::Branch);
+                let items = self.branch_menu();
+                self.open_menu_below(items, r);
+            }
             _ => {}
         }
         Command::Repaint
@@ -290,7 +376,24 @@ impl App {
 
     pub fn on_wheel(&mut self, x: f32, y: f32, delta: f32, horizontal: bool) {
         let lines = -delta / 120.0 * 3.0;
+        if self.menu.is_some() {
+            return;
+        }
+        if self.dialog.is_some() {
+            self.with_dialog(|d, app| d.wheel(app, x, y, lines));
+            return;
+        }
         let lay = self.layout();
+        let panel_at = [(lay.left, self.left_tool), (lay.right, self.right_tool), (lay.bottom, self.bottom_tool)]
+            .into_iter()
+            .find(|(r, _)| r.is_some_and(|r| r.contains(x, y)))
+            .and_then(|(_, t)| t)
+            .filter(|t| App::has_panel(*t));
+        if let Some(t) = panel_at {
+            let l = if horizontal { -lines } else { lines };
+            self.with_panel(t, |p, app| p.wheel(app, x, y, l));
+            return;
+        }
         if self.popup.is_some() {
             if let Some(p) = self.popup.as_mut() {
                 let max = p.results.len().saturating_sub(14);
@@ -317,41 +420,66 @@ impl App {
         }
     }
 
-    pub fn toggle_tool(&mut self, t: Tool) {
-        if t.is_bottom() {
-            if self.bottom_tool == Some(t) {
-                self.bottom_tool = None;
-                if self.focus == Focus::Console {
-                    self.focus = Focus::Editor;
-                }
-            } else {
-                self.bottom_tool = Some(t);
-                if t == Tool::Terminal {
-                    self.focus = Focus::Console;
-                }
-            }
-        } else if t == Tool::Notifications {
-            self.flash("No notifications");
-        } else if self.left_tool == Some(t) {
-            self.left_tool = None;
-            if self.focus == Focus::Tree {
-                self.focus = Focus::Editor;
-            }
-        } else {
-            self.left_tool = Some(t);
-            if t == Tool::Project {
-                self.focus = Focus::Tree;
-            }
+    fn slot(&mut self, a: Anchor) -> &mut Option<Tool> {
+        match a {
+            Anchor::Left => &mut self.left_tool,
+            Anchor::Right => &mut self.right_tool,
+            Anchor::Bottom => &mut self.bottom_tool,
         }
     }
 
-    fn hide_tool(&mut self, t: Tool) {
-        if t.is_bottom() {
-            self.bottom_tool = None;
+    pub fn hit_rect(&self, h: Hit) -> super::gfx::R {
+        self.hits.iter().find(|(_, x)| *x == h).map(|(r, _)| *r).unwrap_or_default()
+    }
+
+    pub fn toggle_tool(&mut self, t: Tool) {
+        if *self.slot(t.anchor()) == Some(t) {
+            self.hide_tool(t);
         } else {
-            self.left_tool = None;
+            self.show_tool(t);
         }
-        self.focus = Focus::Editor;
+    }
+
+    /// Shows a tool window (adding it to its stripe) and focuses it.
+    pub fn show_tool(&mut self, t: Tool) {
+        if !t.default_on_stripe() && !self.stripe_extra.contains(&t) {
+            self.stripe_extra.push(t);
+            let v: Vec<String> = self.stripe_extra.iter().map(|t| t.key()).collect();
+            crate::state::set("stripe_extra", &v.join(","));
+        }
+        *self.slot(t.anchor()) = Some(t);
+        self.focus = match t {
+            Tool::Project => Focus::Tree,
+            Tool::Terminal => Focus::Console,
+            Tool::Run | Tool::Debug | Tool::Problems => self.focus,
+            Tool::Git => {
+                self.git_refresh();
+                Focus::Console
+            }
+            _ if App::has_panel(t) => Focus::Panel(t),
+            _ => self.focus,
+        };
+        if t == Tool::Notifications {
+            self.balloon = None;
+        }
+        self.with_panel(t, |p, app| p.opened(app));
+    }
+
+    pub fn hide_tool(&mut self, t: Tool) {
+        if *self.slot(t.anchor()) == Some(t) {
+            *self.slot(t.anchor()) = None;
+        }
+        if matches!(self.focus, Focus::Panel(_) | Focus::Console | Focus::Tree) {
+            self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
+        }
+    }
+
+    /// Removes a tool opened from the ... menu from its stripe.
+    pub fn remove_from_stripe(&mut self, t: Tool) {
+        self.hide_tool(t);
+        self.stripe_extra.retain(|x| *x != t);
+        let v: Vec<String> = self.stripe_extra.iter().map(|t| t.key()).collect();
+        crate::state::set("stripe_extra", &v.join(","));
     }
 
     pub fn toggle_theme(&mut self) {
@@ -368,6 +496,33 @@ impl App {
         let m = mods();
         let key = VIRTUAL_KEY(vk);
         self.caret_on = true;
+        if self.menu.is_some() {
+            if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
+                return (Command::None, true);
+            }
+            return match self.menu_key(vk) {
+                Some(a) => (Command::Action(a), true),
+                None => (Command::Repaint, true),
+            };
+        }
+        if self.dialog.is_some() {
+            let used = self.with_dialog(|d, app| d.key(app, vk, &m)).unwrap_or(false);
+            if !used && key == VK_ESCAPE {
+                self.close_dialog();
+            }
+            return (Command::Repaint, true);
+        }
+        // Double Ctrl: Run Anything.
+        if key == VK_CONTROL {
+            let now = Instant::now();
+            if self.last_ctrl.is_some_and(|t| now.duration_since(t).as_millis() < 400) {
+                self.last_ctrl = None;
+                return (Command::Action(Action::RunAnything), true);
+            }
+            self.last_ctrl = Some(now);
+            return (Command::None, false);
+        }
+        self.last_ctrl = None;
         // Double Shift: Search Everywhere.
         if key == VK_SHIFT {
             let now = Instant::now();
@@ -385,6 +540,32 @@ impl App {
 
         // Global shortcuts.
         match (m.ctrl, m.shift, m.alt, key) {
+            (true, false, true, VK_S) => return (Command::Action(Action::Settings(None)), true),
+            (true, true, true, VK_S) => return (Command::Action(Action::ProjectStructure), true),
+            (false, false, true, VK_2) => {
+                self.toggle_tool(Tool::Bookmarks);
+                return (Command::Repaint, true);
+            }
+            (false, false, true, VK_3) => {
+                self.toggle_tool(Tool::Find);
+                return (Command::Repaint, true);
+            }
+            (false, false, true, VK_7) => {
+                self.toggle_tool(Tool::Structure);
+                return (Command::Repaint, true);
+            }
+            (false, false, true, VK_8) => {
+                self.toggle_tool(Tool::Services);
+                return (Command::Repaint, true);
+            }
+            (false, false, true, VK_0) => {
+                self.toggle_tool(Tool::Commit);
+                return (Command::Repaint, true);
+            }
+            (true, true, false, VK_F) => {
+                self.show_tool(Tool::Find);
+                return (Command::Repaint, true);
+            }
             (true, true, false, VK_O) => return (Command::OpenProject, true),
             (true, false, false, VK_O) => return (Command::OpenFile, true),
             (true, true, false, VK_N) | (true, false, false, VK_E) => {
@@ -543,7 +724,24 @@ impl App {
         if key == VK_ESCAPE {
             self.ide.hover = None;
         }
+        if let Focus::Panel(t) = self.focus {
+            let used = self.with_panel(t, |p, app| p.key(app, vk, &m)).unwrap_or(false);
+            if !used && key == VK_ESCAPE {
+                self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
+            }
+            return (Command::Repaint, used || key == VK_ESCAPE);
+        }
+        if self.focus == Focus::Editor {
+            // Tool windows may claim editor keys (Ctrl+Enter in a SQL console, F11 bookmarks...).
+            let tools: Vec<Tool> = Tool::ALL.into_iter().filter(|t| App::has_panel(*t)).collect();
+            for t in tools {
+                if self.with_panel(t, |p, app| p.editor_key(app, vk, &m)).unwrap_or(false) {
+                    return (Command::Repaint, true);
+                }
+            }
+        }
         let consumed = match self.focus {
+            Focus::Panel(_) | Focus::Dialog => false,
             Focus::Popup => self.key_popup(key),
             Focus::Find => self.key_find(key, &m),
             Focus::Tree => self.key_tree(key, &m),
@@ -823,7 +1021,21 @@ impl App {
         if m.ctrl && !m.alt {
             return false;
         }
+        if self.menu.is_some() {
+            return false;
+        }
+        if self.dialog.is_some() {
+            let r = self.with_dialog(|d, app| d.char(app, ch)).unwrap_or(false);
+            self.caret_on = true;
+            return r;
+        }
         match self.focus {
+            Focus::Panel(t) => {
+                let r = self.with_panel(t, |p, app| p.char(app, ch)).unwrap_or(false);
+                self.caret_on = true;
+                return r;
+            }
+            Focus::Dialog => return false,
             Focus::Popup => {
                 if let Some(p) = self.popup.as_mut() {
                     p.query.push(ch);

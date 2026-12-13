@@ -3,7 +3,7 @@
 //! corners, 41px tool window headers, 40px editor tab strip, 32px status bar).
 
 use std::path::PathBuf;
-use super::app::{App, Focus, Hit, Tool};
+use super::app::{Anchor, App, Focus, Hit, Tool};
 use super::gfx::{Align, Font, R, wide};
 use crate::icons;
 use crate::model::run::Stream;
@@ -55,16 +55,26 @@ pub fn project_color(name: &str) -> (u32, u32) {
 
 pub struct Layout {
     pub left: Option<R>,
+    pub right: Option<R>,
     pub editor: R,
     pub bottom: Option<R>,
 }
 
 impl App {
+    pub fn stripes_visible(&self) -> bool {
+        !(self.zen || self.distraction_free)
+    }
+
+    pub fn status_visible(&self) -> bool {
+        !self.distraction_free && !self.zen
+    }
+
     pub fn layout(&self) -> Layout {
-        let x0 = STRIPE_W;
-        let x1 = self.width - STRIPE_W;
+        let sw = if self.stripes_visible() { STRIPE_W } else { GAP };
+        let x0 = sw;
+        let x1 = self.width - sw;
         let y0 = TITLE_H;
-        let mut y1 = self.height - STATUS_H;
+        let mut y1 = self.height - if self.status_visible() { STATUS_H } else { GAP };
         let mut bottom = None;
         if self.bottom_tool.is_some() {
             let h = self.bottom_h.clamp(90.0, (y1 - y0 - 120.0).max(90.0));
@@ -72,24 +82,31 @@ impl App {
             y1 -= h + GAP;
         }
         let mut ex = x0;
+        let mut ex1 = x1;
         let mut left = None;
         if self.left_tool.is_some() {
             let w = self.project_w.clamp(120.0, (x1 - x0 - 200.0).max(120.0));
             left = Some(R::new(x0, y0, w, y1 - y0));
             ex += w + GAP;
         }
-        Layout { left, editor: R::new(ex, y0, x1 - ex, y1 - y0), bottom }
+        let mut right = None;
+        if self.right_tool.is_some() {
+            let w = self.right_w.clamp(160.0, (ex1 - ex - 200.0).max(160.0));
+            right = Some(R::new(x1 - w, y0, w, y1 - y0));
+            ex1 -= w + GAP;
+        }
+        Layout { left, right, editor: R::new(ex, y0, ex1 - ex, y1 - y0), bottom }
     }
 
-    fn hit(&mut self, r: R, h: Hit) {
+    pub fn hit(&mut self, r: R, h: Hit) {
         self.hits.push((r, h));
     }
 
-    fn is_hover(&self, h: Hit) -> bool {
+    pub fn is_hover(&self, h: Hit) -> bool {
         self.hover == Some(h)
     }
 
-    fn button_bg(&self, r: R, h: Hit, radius: f32) {
+    pub fn button_bg(&self, r: R, h: Hit, radius: f32) {
         let t = &self.theme;
         if self.pressed == Some(h) && self.is_hover(h) {
             self.gfx.fill_round(r, radius, t.toolbar_pressed);
@@ -112,15 +129,28 @@ impl App {
             self.paint_left_panel(r);
             self.hit(R::new(r.r(), r.y, GAP, r.h), Hit::SplitProject);
         }
+        if let Some(r) = lay.right {
+            self.gfx.fill_round(r, RADIUS, self.theme.island);
+            let tool = self.right_tool.unwrap_or(Tool::Notifications);
+            self.paint_tool(r, tool);
+            self.hit(R::new(r.x - GAP, r.y, GAP, r.h), Hit::SplitRight);
+        }
         self.paint_editor(lay.editor);
         if let Some(r) = lay.bottom {
             self.paint_bottom(r);
             self.hit(R::new(r.x, r.y - GAP, r.w, GAP), Hit::SplitBottom);
         }
-        self.paint_status();
+        if self.status_visible() {
+            self.paint_status();
+        }
+        self.paint_balloon();
         if self.popup.is_some() {
             self.paint_popup();
         }
+        if self.dialog.is_some() {
+            self.paint_dialog();
+        }
+        self.paint_menus();
         self.gfx.end();
     }
 
@@ -228,33 +258,62 @@ impl App {
 
     // -------------------------------------------------------------- stripes
 
-    fn paint_stripes(&mut self) {
-        let dark = self.theme.dark;
-        let has_git = self.branch.is_some();
-        let mut left_top = vec![(Tool::Project, icons::TW_PROJECT)];
-        if has_git {
-            left_top.push((Tool::Commit, icons::TW_COMMIT));
+    pub fn on_stripe(&self, t: Tool) -> bool {
+        if matches!(t, Tool::Commit | Tool::Git) && self.branch.is_none() {
+            return false;
         }
+        t.default_on_stripe() || self.stripe_extra.contains(&t) || self.left_tool == Some(t) || self.right_tool == Some(t) || self.bottom_tool == Some(t)
+    }
+
+    fn paint_stripes(&mut self) {
+        if !self.stripes_visible() {
+            return;
+        }
+        let dark = self.theme.dark;
         let mut y = TITLE_H + 6.0;
-        for (tool, ic) in left_top {
-            self.stripe_button(5.0, y, tool, ic, dark);
+        let left: Vec<Tool> = Tool::ALL.into_iter().filter(|t| t.anchor() == Anchor::Left && self.on_stripe(*t)).collect();
+        for (i, tool) in left.iter().enumerate() {
+            // A separator after the Project/Commit group, as in the original.
+            let prev = if i > 0 { Some(left[i - 1]) } else { None };
+            if matches!(prev, Some(Tool::Project | Tool::Commit)) && !matches!(tool, Tool::Commit) {
+                self.gfx.fill(R::new(8.0, y - 5.0, 24.0, 1.0), self.theme.border_popup);
+                y += 1.0;
+            }
+            self.stripe_button(5.0, y, *tool, tool.icon(), dark);
             y += 40.0;
         }
-        self.gfx.fill(R::new(8.0, y - 5.0, 24.0, 1.0), self.theme.border_popup);
-        y += 1.0;
-        self.stripe_button(5.0, y, Tool::Structure, icons::TW_STRUCTURE, dark);
-
-        let mut bottom = vec![(Tool::Run, icons::TW_RUN), (Tool::Debug, icons::DEBUG), (Tool::Terminal, icons::TW_TERMINAL), (Tool::Problems, icons::TW_PROBLEMS)];
-        if has_git {
-            bottom.push((Tool::Git, icons::TW_VCS));
+        let more = R::new(5.0, y, 30.0, 30.0);
+        if self.is_hover(Hit::More) {
+            self.gfx.fill_round(more, 6.0, self.theme.toolbar_hover);
         }
-        let mut y = self.height - STATUS_H - 6.0 - 30.0;
-        for (tool, ic) in bottom.into_iter().rev() {
-            self.stripe_button(5.0, y, tool, ic, dark);
+        self.gfx.icon(icons::MORE_H, dark, 10.0, y + 5.0, 20.0);
+        self.hit(more, Hit::More);
+
+        let order = [Tool::Run, Tool::Terminal, Tool::Debug, Tool::Problems, Tool::Git];
+        let mut bottom: Vec<Tool> = Tool::ALL.into_iter().filter(|t| t.anchor() == Anchor::Bottom && !order.contains(t) && self.on_stripe(*t)).collect();
+        bottom.extend(order.into_iter().filter(|t| self.on_stripe(*t)));
+        let mut y = self.height - if self.status_visible() { STATUS_H } else { GAP } - 6.0 - 30.0;
+        for tool in bottom.into_iter().rev() {
+            self.stripe_button(5.0, y, tool, tool.icon(), dark);
             y -= 40.0;
         }
         let rx = self.width - STRIPE_W + 5.0;
-        self.stripe_button(rx, TITLE_H + 6.0, Tool::Notifications, icons::TW_NOTIFICATIONS, dark);
+        let mut y = TITLE_H + 6.0;
+        let right: Vec<Tool> = Tool::ALL.into_iter().filter(|t| t.anchor() == Anchor::Right && self.on_stripe(*t)).collect();
+        for tool in right {
+            self.stripe_button(rx, y, tool, tool.icon(), dark);
+            if tool == Tool::Notifications && self.unread_notices() > 0 {
+                self.gfx.ellipse(rx + 24.0, y + 6.0, 4.0, self.theme.accent);
+            }
+            y += 40.0;
+        }
+    }
+
+    /// Items of the ⋯ menu: tool windows that aren't on a stripe yet.
+    pub fn more_tools_menu(&self) -> Vec<super::menu::MenuItem> {
+        let mut tools: Vec<Tool> = Tool::ALL.into_iter().filter(|t| !self.on_stripe(*t) && !matches!(t, Tool::Commit | Tool::Git)).collect();
+        tools.sort_by_key(|t| t.title());
+        tools.into_iter().map(|t| super::menu::MenuItem::new(t.title(), super::menu::Action::Tool(t)).icon(t.icon()).key(t.shortcut())).collect()
     }
 
     fn stripe_button(&mut self, x: f32, y: f32, tool: Tool, ic: icons::Icon, dark: bool) {
@@ -271,7 +330,7 @@ impl App {
 
     // ----------------------------------------------------------- left panel
 
-    fn panel_header(&mut self, r: R, tool: Tool, buttons: &[(Hit, icons::Icon)]) {
+    pub fn panel_header(&mut self, r: R, tool: Tool, buttons: &[(Hit, icons::Icon)]) {
         let t = self.theme;
         let title = tool.title();
         let tw = self.gfx.measure(title, Font::Ui13Bold);
@@ -301,8 +360,7 @@ impl App {
         self.gfx.fill_round(r, RADIUS, t.island);
         let tool = self.left_tool.unwrap_or(Tool::Project);
         if tool != Tool::Project {
-            self.panel_header(r, tool, &[]);
-            self.empty_state(R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H), &format!("{} is not available in the native build yet", tool.title()));
+            self.paint_tool(r, tool);
             return;
         }
         self.panel_header(r, Tool::Project, &[(Hit::ProjLocate, icons::LOCATE), (Hit::ProjExpand, icons::EXPAND_ALL), (Hit::ProjCollapse, icons::COLLAPSE_ALL)]);
@@ -351,7 +409,7 @@ impl App {
         self.vscroll(body, self.rows.len() as f32 * ROW_H + 8.0, self.tree_scroll, None);
     }
 
-    fn empty_state(&self, r: R, text: &str) {
+    pub fn empty_state(&self, r: R, text: &str) {
         self.gfx.text(text, R::new(r.x + 12.0, r.y + r.h / 2.0 - 20.0, r.w - 24.0, 20.0), Font::Ui13, self.theme.fg_muted, Align::Center);
     }
 
@@ -681,10 +739,7 @@ impl App {
                 let body = R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H - 4.0);
                 self.paint_git(body);
             }
-            other => {
-                self.panel_header(r, other, &[]);
-                self.empty_state(R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H), &format!("{} is not available in the native build yet", other.title()));
-            }
+            other => self.paint_tool(r, other),
         }
     }
 
@@ -1056,5 +1111,104 @@ impl App {
             self.gfx.text(l, R::new(lr.x + 10.0, y, lr.w - 20.0, 18.0), Font::Code12, c, Align::Left);
         }
         self.gfx.unclip();
+    }
+}
+
+// ------------------------------------------------------- panels, dialogs
+
+impl App {
+    /// Header and body of a tool window implemented as a [`super::panel::Panel`].
+    pub fn paint_tool(&mut self, r: R, tool: Tool) {
+        let t = self.theme;
+        let actions = self.with_panel(tool, |p, app| p.actions(app)).unwrap_or_default();
+        let btns: Vec<(Hit, icons::Icon)> = actions.iter().map(|(id, ic, _)| (Hit::PanelAction(tool, *id), *ic)).collect();
+        self.panel_header(r, tool, &btns);
+        let sub = self.with_panel(tool, |p, app| p.subtitle(app)).unwrap_or_default();
+        if !sub.is_empty() {
+            let tx = r.x + 8.0 + self.gfx.measure(tool.title(), Font::Ui13Bold) + 36.0;
+            let right = r.r() - 8.0 - (btns.len() as f32 + 1.0) * 28.0;
+            self.gfx.text(&sub, R::new(tx, r.y + 8.5, (right - tx).max(0.0), 24.0), Font::Ui13, t.fg_muted, Align::Left);
+        }
+        let body = R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H - 4.0);
+        if App::has_panel(tool) {
+            self.with_panel(tool, |p, app| p.paint(app, tool, body));
+        } else {
+            self.empty_state(body, &format!("{} is not available yet", tool.title()));
+        }
+    }
+
+    fn paint_dialog(&mut self) {
+        let t = self.theme;
+        self.gfx.fill(R::new(0.0, 0.0, self.width, self.height), if t.dark { 0x00000070 } else { 0x00000040 });
+        let Some(d) = self.dialog.as_ref() else { return };
+        let (w, h) = d.size();
+        let title = d.title();
+        let w = w.min(self.width - 40.0);
+        let h = h.min(self.height - 60.0);
+        let r = R::new(((self.width - w) / 2.0).round(), ((self.height - h) / 2.0).max(TITLE_H / 2.0).round(), w, h);
+        for i in 1..=6 {
+            let s = i as f32 * 2.0;
+            self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 3.0, r.w + s, r.h + s), RADIUS + s / 2.0, 0x00000012);
+        }
+        self.gfx.fill_round(r, RADIUS, t.popup);
+        self.gfx.stroke_round(r, RADIUS, t.border_popup, 1.0);
+        self.hit(r, Hit::DialogArea);
+        self.gfx.text(&title, R::new(r.x + 16.0, r.y, r.w - 60.0, 44.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+        let close = R::new(r.r() - 38.0, r.y + 10.0, 24.0, 24.0);
+        self.button_bg(close, Hit::DialogClose, 6.0);
+        self.gfx.icon(icons::CLOSE, t.dark, close.x + 4.0, close.y + 4.0, 16.0);
+        self.hit(close, Hit::DialogClose);
+        let body = R::new(r.x, r.y + 44.0, r.w, r.h - 44.0);
+        self.with_dialog(|d, app| d.paint(app, body));
+    }
+
+    fn paint_balloon(&mut self) {
+        let Some((i, at)) = self.balloon else { return };
+        if at.elapsed().as_secs() >= 10 && !matches!(self.hover, Some(Hit::Balloon | Hit::BalloonAction(_) | Hit::BalloonClose)) {
+            self.balloon = None;
+            return;
+        }
+        let Some(n) = self.notices.get(i).cloned() else {
+            self.balloon = None;
+            return;
+        };
+        let t = self.theme;
+        let lines: Vec<&str> = n.body.lines().take(4).collect();
+        let w = 380.0f32.min(self.width - 80.0);
+        let h = 34.0 + lines.len() as f32 * 18.0 + if n.actions.is_empty() { 10.0 } else { 30.0 };
+        let r = R::new(self.width - STRIPE_W - GAP - w - 8.0, self.height - STATUS_H - h - 12.0, w, h);
+        for k in 1..=4 {
+            let s = k as f32 * 2.0;
+            self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 2.0, r.w + s, r.h + s), 10.0 + s / 2.0, 0x00000012);
+        }
+        self.gfx.fill_round(r, 10.0, t.popup);
+        self.gfx.stroke_round(r, 10.0, t.border_popup, 1.0);
+        self.hit(r, Hit::Balloon);
+        let color = match n.kind {
+            2 => t.danger,
+            1 => t.warning,
+            _ => t.accent,
+        };
+        self.gfx.fill_round(R::new(r.x + 14.0, r.y + 14.0, 8.0, 8.0), 4.0, color);
+        self.gfx.text(&n.title, R::new(r.x + 30.0, r.y + 6.0, r.w - 70.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+        let close = R::new(r.r() - 30.0, r.y + 6.0, 22.0, 22.0);
+        self.button_bg(close, Hit::BalloonClose, 4.0);
+        self.gfx.icon(icons::CLOSE, t.dark, close.x + 3.0, close.y + 3.0, 16.0);
+        self.hit(close, Hit::BalloonClose);
+        for (k, l) in lines.iter().enumerate() {
+            self.gfx.text(l, R::new(r.x + 30.0, r.y + 30.0 + k as f32 * 18.0, r.w - 44.0, 18.0), Font::Ui13, t.fg, Align::Left);
+        }
+        let mut ax = r.x + 30.0;
+        let ay = r.y + 34.0 + lines.len() as f32 * 18.0;
+        for (k, (label, _)) in n.actions.iter().enumerate() {
+            let lw = self.gfx.measure(label, Font::Ui13);
+            let ar = R::new(ax, ay, lw, 20.0);
+            self.gfx.text(label, ar, Font::Ui13, t.link, Align::Left);
+            if self.is_hover(Hit::BalloonAction(k as u16)) {
+                self.gfx.fill(R::new(ar.x, ar.b() - 2.0, lw, 1.0), t.link);
+            }
+            self.hit(ar, Hit::BalloonAction(k as u16));
+            ax += lw + 16.0;
+        }
     }
 }

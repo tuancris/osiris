@@ -40,7 +40,7 @@ fn is_ident(c: char) -> bool {
 
 /// Runs a short git command and returns its stdout+stderr lines.
 pub fn git(dir: &Path, args: &[&str]) -> (bool, Vec<String>) {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = std::process::Command::new(crate::state::get("git.path").unwrap_or_else(|| "git".into()));
     cmd.args(args).current_dir(dir);
     #[cfg(windows)]
     {
@@ -420,7 +420,8 @@ impl App {
     /// Long-running git commands stream into the terminal.
     pub fn git_stream(&mut self, args: &[&str]) {
         let Some(p) = self.project.clone() else { return };
-        self.terminal.start(format!("git {}", args.join(" ")), "git".into(), args.iter().map(|s| s.to_string()).collect(), &p, self.notify());
+        let git = crate::state::get("git.path").unwrap_or_else(|| "git".into());
+        self.terminal.start(format!("git {}", args.join(" ")), git.into(), args.iter().map(|s| s.to_string()).collect(), &p, self.notify());
         self.bottom_tool = Some(Tool::Terminal);
     }
 

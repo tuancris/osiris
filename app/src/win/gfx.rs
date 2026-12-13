@@ -163,6 +163,16 @@ impl Gfx {
         }
     }
 
+    /// Editor font (Settings > Editor > Font). Unknown families fall back to the current one.
+    pub fn set_code_font(&mut self, family: &str, size: f32, spacing: f32) {
+        if family_installed(&self.dwrite, family) {
+            self.code_family = wide(family).into_iter().chain(Some(0)).collect();
+        }
+        self.code_size = size.clamp(8.0, 36.0);
+        self.line_h = (self.code_size * spacing.clamp(1.0, 2.5)).round();
+        let _ = self.build_formats();
+    }
+
     fn ensure_target(&mut self) -> windows::core::Result<()> {
         if self.target.is_some() {
             return Ok(());

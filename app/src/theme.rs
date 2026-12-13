@@ -5,6 +5,22 @@ use ide_language::SyntaxHighlightKind as K;
 
 /// Every token is kept, even those no native view paints yet, so themes stay complete.
 #[allow(dead_code)]
+/// Windows "app mode" (Settings > Personalization > Colors).
+#[cfg(windows)]
+pub fn system_dark() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let mut v = 1u32;
+    let mut len = 4u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut len)) };
+    r.is_ok() && v == 0
+}
+
+#[cfg(not(windows))]
+pub fn system_dark() -> bool {
+    false
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub dark: bool,

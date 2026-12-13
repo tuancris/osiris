@@ -1,12 +1,22 @@
 //! Rust + Win32 front end: one top-level window, custom frame, everything
 //! painted with Direct2D. No WebView, no JavaScript, no UI framework.
 
+mod actions;
 mod app;
+mod dialogs;
 mod gfx;
 mod ide;
 mod input;
+mod menu;
 mod paint;
+mod panel;
+mod panels;
+mod runconfigs;
+mod settings;
 mod sys;
+mod tools;
+mod ui;
+mod update;
 
 use app::{App, Focus, Hit, WM_FILES_INDEXED, WM_RUN_OUTPUT};
 use input::Command;
@@ -33,8 +43,52 @@ const TIMER_CARET: usize = 1;
 const TIMER_HIGHLIGHT: usize = 2;
 const ICO: &[u8] = include_bytes!("../../../assets/osiris.ico");
 
-fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+pub(super) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+/// Read access while the app may already be borrowed mutably (dialog constructors).
+pub(super) fn with_app_ref<R>(f: impl FnOnce(&App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(f)))
+}
+
+thread_local! {
+    static FULLSCREEN: std::cell::Cell<Option<WINDOWPLACEMENT>> = const { std::cell::Cell::new(None) };
+}
+
+impl App {
+    /// Borderless full screen on the window's monitor (View Mode > Full Screen).
+    pub fn set_full_screen(&mut self, on: bool) {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+        let hwnd = self.hwnd;
+        unsafe {
+            if on && FULLSCREEN.with(|f| f.get()).is_none() {
+                let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let _ = GetWindowPlacement(hwnd, &mut wp);
+                FULLSCREEN.with(|f| f.set(Some(wp)));
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW.0 | WS_POPUP.0) as i32);
+                let r = mi.rcMonitor;
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+                self.full_screen = true;
+            } else if !on && let Some(wp) = FULLSCREEN.with(|f| f.take()) {
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_POPUP.0 | WS_OVERLAPPEDWINDOW.0) as i32);
+                let _ = SetWindowPlacement(hwnd, &wp);
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+                self.full_screen = false;
+            }
+        }
+    }
+
+    pub fn apply_editor_font(&mut self) {
+        let family = crate::state::get("editor.font").unwrap_or_else(|| "JetBrains Mono".into());
+        let size: f32 = crate::state::get("editor.size").and_then(|v| v.parse().ok()).unwrap_or(13.0);
+        let spacing: f32 = crate::state::get("editor.spacing").and_then(|v| v.parse().ok()).unwrap_or(1.7);
+        self.gfx.set_code_font(&family, size, spacing);
+    }
 }
 
 pub fn set_dark_frame(hwnd: HWND, dark: bool) {
@@ -82,13 +136,15 @@ pub fn run(initial: Option<PathBuf>) {
         let gfx = gfx::Gfx::new(hwnd, dpi).expect("Direct2D");
         let dark = match crate::state::get("theme").as_deref() {
             Some("dark") => true,
-            Some("light") => false,
+            Some("system") => crate::theme::system_dark(),
             _ => false, // Islands Light is the default, as in the original.
         };
         let mut app = App::new(hwnd, gfx, dark);
+        app.apply_editor_font();
         set_dark_frame(hwnd, dark);
         // A file opens inside the last project when it belongs to it, else in its folder.
-        let last = crate::state::last_project();
+        let reopen = crate::state::get("startup.reopen").as_deref() != Some("0");
+        let last = crate::state::last_project().filter(|_| reopen);
         let project = match &initial {
             Some(p) if p.is_dir() => Some(p.clone()),
             Some(f) => match last {
@@ -103,6 +159,7 @@ pub fn run(initial: Option<PathBuf>) {
         if let Some(f) = initial.filter(|p| p.is_file()) {
             app.open_file(&f);
         }
+        update::auto_check(&mut app);
         APP.with(|a| *a.borrow_mut() = Some(app));
         let m = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
@@ -163,116 +220,40 @@ fn run_command(hwnd: HWND, cmd: Command) {
                 });
             }
         }
-        Command::MainMenu => show_main_menu(hwnd),
+        Command::MainMenu => {
+            with_app(|a| {
+                let items = a.main_menu();
+                a.open_menu(items, 5.0, TITLE_H - 2.0);
+            });
+        }
+        Command::Action(act) => actions::run_action(hwnd, act),
         Command::Repaint | Command::None => {}
     }
+    flush_pending(hwnd);
     invalidate(hwnd);
 }
 
-// Menu command ids.
-const ID_OPEN_PROJECT: usize = 100;
-const ID_OPEN_FILE: usize = 101;
-const ID_SAVE_ALL: usize = 102;
-const ID_CLOSE_TAB: usize = 103;
-const ID_CLOSE_PROJECT: usize = 104;
-const ID_EXIT: usize = 105;
-const ID_UNDO: usize = 200;
-const ID_REDO: usize = 201;
-const ID_CUT: usize = 202;
-const ID_COPY: usize = 203;
-const ID_PASTE: usize = 204;
-const ID_SELECT_ALL: usize = 205;
-const ID_FIND: usize = 206;
-const ID_DUPLICATE: usize = 207;
-const ID_COMMENT: usize = 208;
-const ID_TW_PROJECT: usize = 300;
-const ID_TW_RUN: usize = 301;
-const ID_TW_TERMINAL: usize = 302;
-const ID_THEME: usize = 303;
-const ID_GOTO_FILE: usize = 400;
-const ID_LOCATE: usize = 401;
-const ID_RUN: usize = 500;
-const ID_STOP: usize = 501;
-const ID_ABOUT: usize = 900;
-
-fn show_main_menu(hwnd: HWND) {
-    unsafe {
-        let Ok(bar) = CreatePopupMenu() else { return };
-        let add = |m: HMENU, id: usize, text: &str| {
-            let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-            let _ = AppendMenuW(m, MF_STRING, id, PCWSTR(w.as_ptr()));
-        };
-        let sep = |m: HMENU| {
-            let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        };
-        let sub = |title: &str, build: &dyn Fn(HMENU)| {
-            if let Ok(m) = CreatePopupMenu() {
-                build(m);
-                let w: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(bar, MF_POPUP, m.0 as usize, PCWSTR(w.as_ptr()));
-            }
-        };
-        sub("&File", &|m| {
-            add(m, ID_OPEN_PROJECT, "&Open Project…\tCtrl+Shift+O");
-            add(m, ID_OPEN_FILE, "Open &File…\tCtrl+O");
-            sep(m);
-            add(m, ID_SAVE_ALL, "&Save All\tCtrl+S");
-            add(m, ID_CLOSE_TAB, "&Close Tab\tCtrl+F4");
-            add(m, ID_CLOSE_PROJECT, "Close &Project");
-            sep(m);
-            add(m, ID_EXIT, "E&xit");
-        });
-        sub("&Edit", &|m| {
-            add(m, ID_UNDO, "&Undo\tCtrl+Z");
-            add(m, ID_REDO, "&Redo\tCtrl+Shift+Z");
-            sep(m);
-            add(m, ID_CUT, "Cu&t\tCtrl+X");
-            add(m, ID_COPY, "&Copy\tCtrl+C");
-            add(m, ID_PASTE, "&Paste\tCtrl+V");
-            add(m, ID_SELECT_ALL, "Select &All\tCtrl+A");
-            sep(m);
-            add(m, ID_FIND, "&Find…\tCtrl+F");
-            add(m, ID_DUPLICATE, "&Duplicate Line or Selection\tCtrl+D");
-            add(m, ID_COMMENT, "Comment with &Line Comment\tCtrl+/");
-        });
-        sub("&View", &|m| {
-            add(m, ID_TW_PROJECT, "&Project\tAlt+1");
-            add(m, ID_TW_RUN, "&Run\tAlt+4");
-            add(m, ID_TW_TERMINAL, "&Terminal\tAlt+F12");
-            sep(m);
-            add(m, ID_THEME, "Switch &Theme (Islands Light / Dark)");
-        });
-        sub("&Navigate", &|m| {
-            add(m, ID_GOTO_FILE, "&File…\tCtrl+Shift+N");
-            add(m, ID_LOCATE, "&Select in Project View\tAlt+F1");
-        });
-        sub("&Run", &|m| {
-            add(m, ID_RUN, "&Run\tShift+F10");
-            add(m, ID_STOP, "&Stop\tCtrl+F2");
-        });
-        sub("&Help", &|m| add(m, ID_ABOUT, "&About Osiris"));
-        let mut pt = POINT::default();
-        let dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
-        pt.x = (5.0 * dpi) as i32;
-        pt.y = (TITLE_H * dpi) as i32;
-        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
-        let id = TrackPopupMenu(bar, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, Some(0), hwnd, None);
-        let _ = DestroyMenu(bar);
-        on_menu(hwnd, id.0 as usize);
+/// Runs actions queued by panels and dialogs (they can't open system dialogs mid-borrow).
+fn flush_pending(hwnd: HWND) {
+    for _ in 0..8 {
+        let Some(a) = with_app(|a| a.pending_action.take()).flatten() else { return };
+        actions::run_action(hwnd, a);
     }
 }
 
-fn on_menu(hwnd: HWND, id: usize) {
+use actions::id::*;
+
+pub(super) fn on_menu(hwnd: HWND, id: usize) {
     match id {
-        ID_OPEN_PROJECT => run_command(hwnd, Command::OpenProject),
-        ID_OPEN_FILE => run_command(hwnd, Command::OpenFile),
-        ID_SAVE_ALL => {
+        OPEN_PROJECT => run_command(hwnd, Command::OpenProject),
+        OPEN_FILE => run_command(hwnd, Command::OpenFile),
+        SAVE_ALL => {
             with_app(|a| a.save_all());
         }
-        ID_CLOSE_TAB => {
+        CLOSE_TAB => {
             with_app(|a| a.close_tab(a.active));
         }
-        ID_CLOSE_PROJECT => {
+        CLOSE_PROJECT => {
             with_app(|a| {
                 a.save_all();
                 a.project = None;
@@ -280,20 +261,22 @@ fn on_menu(hwnd: HWND, id: usize) {
                 a.rows.clear();
                 a.docs.clear();
                 a.branch = None;
+                a.right_tool = None;
+                a.bottom_tool = None;
                 crate::state::set("project", "");
             });
         }
-        ID_EXIT => unsafe {
+        EXIT => unsafe {
             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
         // Edit commands reuse the editor keymap with a synthetic Ctrl state.
-        ID_UNDO => {
+        UNDO => {
             with_app(|a| a.doc_mut().map(|d| d.doc.undo()));
         }
-        ID_REDO => {
+        REDO => {
             with_app(|a| a.doc_mut().map(|d| d.doc.redo()));
         }
-        ID_CUT => {
+        CUT => {
             with_app(|a| {
                 let hwnd = a.hwnd;
                 if let Some(d) = a.doc_mut().filter(|d| d.doc.has_selection()) {
@@ -302,7 +285,7 @@ fn on_menu(hwnd: HWND, id: usize) {
                 }
             });
         }
-        ID_COPY => {
+        COPY => {
             with_app(|a| {
                 let hwnd = a.hwnd;
                 if let Some(d) = a.doc().filter(|d| d.doc.has_selection()) {
@@ -310,7 +293,7 @@ fn on_menu(hwnd: HWND, id: usize) {
                 }
             });
         }
-        ID_PASTE => {
+        PASTE => {
             with_app(|a| {
                 if let Some(t) = sys::clipboard_get(a.hwnd)
                     && let Some(d) = a.doc_mut()
@@ -319,10 +302,10 @@ fn on_menu(hwnd: HWND, id: usize) {
                 }
             });
         }
-        ID_SELECT_ALL => {
+        SELECT_ALL => {
             with_app(|a| a.doc_mut().map(|d| d.doc.select_all()));
         }
-        ID_FIND => {
+        FIND => {
             with_app(|a| {
                 if !a.docs.is_empty() {
                     a.find = Some(a.find.clone().unwrap_or_default());
@@ -330,10 +313,10 @@ fn on_menu(hwnd: HWND, id: usize) {
                 }
             });
         }
-        ID_DUPLICATE => {
+        DUPLICATE => {
             with_app(|a| a.doc_mut().map(|d| d.doc.duplicate()));
         }
-        ID_COMMENT => {
+        COMMENT => {
             with_app(|a| {
                 if let Some(d) = a.doc_mut() {
                     let prefix = d.comment.clone();
@@ -341,31 +324,22 @@ fn on_menu(hwnd: HWND, id: usize) {
                 }
             });
         }
-        ID_TW_PROJECT => {
-            with_app(|a| a.toggle_tool(app::Tool::Project));
-        }
-        ID_TW_RUN => {
-            with_app(|a| a.toggle_tool(app::Tool::Run));
-        }
-        ID_TW_TERMINAL => {
-            with_app(|a| a.toggle_tool(app::Tool::Terminal));
-        }
-        ID_THEME => {
+        THEME => {
             with_app(|a| a.toggle_theme());
         }
-        ID_GOTO_FILE => {
+        GOTO_FILE => {
             with_app(|a| a.open_popup());
         }
-        ID_LOCATE => {
+        LOCATE => {
             with_app(|a| a.locate_active());
         }
-        ID_RUN => {
+        RUN => {
             with_app(|a| a.run_current());
         }
-        ID_STOP => {
+        STOP => {
             with_app(|a| a.runner.stop());
         }
-        ID_ABOUT => sys::info(
+        ABOUT => sys::info(
             hwnd,
             "About Osiris",
             &format!(
@@ -379,8 +353,21 @@ fn on_menu(hwnd: HWND, id: usize) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let r = unsafe { wndproc_inner(hwnd, msg, wp, lp) };
+    if matches!(msg, WM_LBUTTONUP | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_RUN_OUTPUT) {
+        let had = with_app(|a| a.pending_action.is_some()).unwrap_or(false);
+        if had {
+            flush_pending(hwnd);
+            invalidate(hwnd);
+        }
+    }
+    r
+}
+
+unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCCALCSIZE if wp.0 != 0 && FULLSCREEN.with(|f| f.get()).is_some() => LRESULT(0),
             WM_NCCALCSIZE if wp.0 != 0 => {
                 // Remove the system caption; keep resize borders. When maximized
                 // Windows overhangs the frame, so pull the client back on screen.
@@ -551,6 +538,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 invalidate(hwnd);
                 LRESULT(0)
             }
+            WM_RBUTTONDOWN => {
+                let (px, py) = lparam_xy(lp);
+                let (x, y) = dips(hwnd, px, py);
+                with_app(|a| a.on_right_click(x, y));
+                invalidate(hwnd);
+                LRESULT(0)
+            }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32;
                 let (sx, sy) = lparam_xy(lp);
@@ -568,7 +562,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let (x, y) = dips(hwnd, pt.x, pt.y);
                 let cursor = with_app(|a| match a.hit_at(x, y) {
                     Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
-                    Some(Hit::SplitProject) => IDC_SIZEWE,
+                    Some(Hit::Panel(t, id)) => {
+                        if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
+                    }
+                    Some(Hit::Dialog(id)) => {
+                        if a.dialog.as_ref().is_some_and(|d| d.text_cursor(id)) { IDC_IBEAM } else { IDC_ARROW }
+                    }
+                    Some(Hit::SplitProject) | Some(Hit::SplitRight) => IDC_SIZEWE,
                     Some(Hit::SplitBottom) => IDC_SIZENS,
                     _ => IDC_ARROW,
                 })
@@ -639,7 +639,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_RUN_OUTPUT | WM_FILES_INDEXED => {
                 if msg == WM_RUN_OUTPUT {
-                    with_app(|a| a.poll_ide());
+                    with_app(|a| {
+                        a.poll_ide();
+                        a.poll_panels();
+                        update::poll(a);
+                    });
+                    if with_app(update::poll_download).unwrap_or(false) {
+                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(1), LPARAM(0));
+                    }
                 }
                 if msg == WM_FILES_INDEXED {
                     with_app(|a| {
@@ -655,7 +662,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_app(|a| {
                     a.active_window = active;
                     // IDEA saves when the frame loses focus.
-                    if !active {
+                    if !active && crate::state::get("save.on_deactivate").as_deref() != Some("0") {
                         a.save_all();
                     }
                 });
@@ -690,7 +697,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_CLOSE => {
+                // wp == 1: closing for an update, never ask.
+                if wp.0 == 0 && crate::state::get("exit.confirm").as_deref() == Some("1") {
+                    let r = MessageBoxW(Some(hwnd), &windows::core::HSTRING::from("Are you sure you want to exit Osiris?"), &windows::core::HSTRING::from("Confirm Exit"), MB_YESNO | MB_ICONQUESTION);
+                    if r != IDYES {
+                        return LRESULT(0);
+                    }
+                }
                 with_app(|a| {
+                    crate::state::set("right_w", &format!("{}", a.right_w as i32));
+                    if let Some(mut d) = a.ide.dap.take() {
+                        d.stop();
+                    }
                     a.save_all();
                     a.runner.stop();
                     a.terminal.stop();

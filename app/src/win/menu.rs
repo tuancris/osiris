@@ -1,0 +1,369 @@
+//! Islands-style popup menus (main menu, ⚙ menu, ⋯ tool windows, context
+//! menus), painted like every other widget so they match the workbench.
+//! Submenus open on hover; the keyboard works as in IDEA (arrows, Enter, Esc).
+
+use super::app::{App, Hit};
+use super::gfx::{Align, Font, R};
+use super::tools::Tool;
+use crate::icons::{self, Icon};
+use std::path::PathBuf;
+
+/// What a menu item does. Kept as data so menus can be built anywhere and run
+/// later from the window procedure (some actions open system dialogs).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    None,
+    /// A command of the main menu (ids in `win/mod.rs`).
+    Menu(usize),
+    /// Show (or focus) a tool window.
+    Tool(Tool),
+    /// Open Settings, optionally on a page (by title).
+    Settings(Option<String>),
+    ProjectStructure,
+    Plugins,
+    RunAnything,
+    CheckUpdates,
+    /// Theme by name (see `Theme::by_name`).
+    Theme(String),
+    /// View › Appearance modes: "zen", "distraction", "fullscreen", "presentation".
+    ViewMode(String),
+    /// Main toolbar visibility flags.
+    Toolbar(String),
+    OpenRecent(PathBuf),
+    /// Routed to the tool window's `Panel::action`.
+    Panel(Tool, u32),
+    /// Routed to the open dialog's `Dialog::action`.
+    Dialog(u32),
+    /// A named workbench command (see `actions.rs`).
+    Cmd(&'static str),
+    /// A named command on a file or folder (Project view context menu).
+    PathCmd(&'static str, PathBuf),
+    /// `git <args>` streamed into the terminal.
+    Git(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub label: String,
+    pub shortcut: String,
+    pub icon: Option<Icon>,
+    pub action: Action,
+    pub enabled: bool,
+    pub checked: bool,
+    pub children: Vec<MenuItem>,
+    pub separator: bool,
+}
+
+impl std::fmt::Debug for Icon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Icon")
+    }
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, action: Action) -> Self {
+        Self { label: label.into(), shortcut: String::new(), icon: None, action, enabled: true, checked: false, children: Vec::new(), separator: false }
+    }
+    pub fn sep() -> Self {
+        Self { separator: true, ..Self::new("", Action::None) }
+    }
+    pub fn sub(label: impl Into<String>, children: Vec<MenuItem>) -> Self {
+        Self { children, ..Self::new(label, Action::None) }
+    }
+    pub fn key(mut self, s: &str) -> Self {
+        self.shortcut = s.into();
+        self
+    }
+    pub fn icon(mut self, i: Icon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+    pub fn checked(mut self, c: bool) -> Self {
+        self.checked = c;
+        self
+    }
+    pub fn enabled(mut self, e: bool) -> Self {
+        self.enabled = e;
+        self
+    }
+    fn selectable(&self) -> bool {
+        !self.separator && self.enabled
+    }
+}
+
+pub struct Menu {
+    pub items: Vec<MenuItem>,
+    pub x: f32,
+    pub y: f32,
+    pub sel: Option<usize>,
+    pub child: Option<Box<Menu>>,
+    /// Laid out on the last paint.
+    pub rect: R,
+    pub min_w: f32,
+}
+
+const ROW: f32 = 26.0;
+const SEP: f32 = 9.0;
+const PAD: f32 = 6.0;
+
+impl Menu {
+    pub fn new(items: Vec<MenuItem>, x: f32, y: f32) -> Self {
+        Self { items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0 }
+    }
+
+    fn row_y(&self, i: usize) -> f32 {
+        let mut y = self.rect.y + PAD;
+        for it in &self.items[..i] {
+            y += if it.separator { SEP } else { ROW };
+        }
+        y
+    }
+
+    fn height(&self) -> f32 {
+        PAD * 2.0 + self.items.iter().map(|i| if i.separator { SEP } else { ROW }).sum::<f32>()
+    }
+
+    /// The deepest open menu.
+    pub fn deepest(&mut self) -> &mut Menu {
+        if self.child.is_some() {
+            return self.child.as_mut().unwrap().deepest();
+        }
+        self
+    }
+
+    fn at_depth(&mut self, depth: usize) -> Option<&mut Menu> {
+        if depth == 0 {
+            return Some(self);
+        }
+        self.child.as_mut()?.at_depth(depth - 1)
+    }
+
+    fn open_child(&mut self, i: usize) {
+        let Some(it) = self.items.get(i) else { return };
+        if it.children.is_empty() || !it.enabled {
+            self.child = None;
+            return;
+        }
+        if self.child.as_ref().is_some_and(|c| c.y == self.row_y(i) - PAD) {
+            return;
+        }
+        let mut c = Menu::new(it.children.clone(), self.rect.r() - 2.0, self.row_y(i) - PAD);
+        c.min_w = 0.0;
+        self.child = Some(Box::new(c));
+    }
+
+    fn step(&mut self, down: bool) {
+        let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        let mut i = self.sel.unwrap_or(if down { n - 1 } else { 0 });
+        for _ in 0..n {
+            i = if down { (i + 1) % n } else { (i + n - 1) % n };
+            if self.items[i].selectable() {
+                self.sel = Some(i);
+                return;
+            }
+        }
+    }
+}
+
+impl App {
+    pub fn open_menu(&mut self, items: Vec<MenuItem>, x: f32, y: f32) {
+        self.ide.comp = None;
+        self.menu = Some(Menu::new(items, x, y));
+    }
+
+    /// Opens a menu under a widget rectangle, like IDEA's dropdowns.
+    pub fn open_menu_below(&mut self, items: Vec<MenuItem>, r: R) {
+        self.open_menu(items, r.x, r.b() + 2.0);
+        if let Some(m) = self.menu.as_mut() {
+            m.min_w = r.w;
+        }
+    }
+
+    pub fn paint_menus(&mut self) {
+        let Some(mut m) = self.menu.take() else { return };
+        self.paint_menu(&mut m, 0);
+        self.menu = Some(m);
+    }
+
+    fn paint_menu(&mut self, m: &mut Menu, depth: u8) {
+        let t = self.theme;
+        let has_icons = m.items.iter().any(|i| i.icon.is_some() || i.checked);
+        let icon_w = if has_icons { 24.0 } else { 0.0 };
+        let mut label_w: f32 = 0.0;
+        let mut key_w: f32 = 0.0;
+        for it in &m.items {
+            label_w = label_w.max(self.gfx.measure(&it.label, Font::Ui13));
+            if !it.shortcut.is_empty() {
+                key_w = key_w.max(self.gfx.measure(&it.shortcut, Font::Ui13));
+            }
+        }
+        let has_sub = m.items.iter().any(|i| !i.children.is_empty());
+        let w = (PAD + 10.0 + icon_w + label_w + if key_w > 0.0 { 32.0 + key_w } else { 0.0 } + if has_sub { 28.0 } else { 16.0 } + PAD).max(m.min_w).max(160.0);
+        let h = m.height();
+        let mut x = m.x;
+        let mut y = m.y;
+        if x + w > self.width - 4.0 {
+            // Submenus flip to the parent's left side; roots slide in.
+            x = if depth > 0 { (m.x - w - (self.menu_parent_w(depth) - 4.0)).max(4.0) } else { (self.width - 4.0 - w).max(4.0) };
+        }
+        if y + h > self.height - 4.0 {
+            y = (self.height - 4.0 - h).max(4.0);
+        }
+        m.rect = R::new(x, y, w, h);
+        let r = m.rect;
+        for i in 1..=4 {
+            let s = i as f32 * 2.0;
+            self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 2.0, r.w + s, r.h + s), 10.0 + s / 2.0, 0x00000010);
+        }
+        self.gfx.fill_round(r, 8.0, t.popup);
+        self.gfx.stroke_round(r, 8.0, t.border_popup, 1.0);
+        self.hits.push((r, Hit::MenuArea(depth)));
+        let mut yy = r.y + PAD;
+        for (i, it) in m.items.iter().enumerate() {
+            if it.separator {
+                self.gfx.fill(R::new(r.x + PAD + 8.0, yy + SEP / 2.0, r.w - 2.0 * PAD - 16.0, 1.0), t.border_popup);
+                yy += SEP;
+                continue;
+            }
+            let row = R::new(r.x + PAD, yy, r.w - 2.0 * PAD, ROW);
+            if m.sel == Some(i) && it.enabled {
+                self.gfx.fill_round(row, 4.0, t.tree_selected);
+            }
+            let fg = if it.enabled { t.fg_strong } else { t.fg_faint };
+            let mut tx = row.x + 10.0;
+            if has_icons {
+                if let Some(ic) = it.icon {
+                    self.gfx.icon(ic, t.dark, tx, row.y + 5.0, 16.0);
+                } else if it.checked {
+                    self.gfx.icon(icons::CHECKED, t.dark, tx, row.y + 5.0, 16.0);
+                }
+                tx += icon_w;
+            }
+            self.gfx.text(&it.label, R::new(tx, row.y, row.r() - tx - 8.0, ROW), Font::Ui13, fg, Align::Left);
+            if !it.shortcut.is_empty() {
+                let sr = R::new(row.r() - 12.0 - key_w - if has_sub { 12.0 } else { 0.0 }, row.y, key_w + 2.0, ROW);
+                self.gfx.text(&it.shortcut, sr, Font::Ui13, t.fg_muted, Align::Right);
+            }
+            if !it.children.is_empty() {
+                self.gfx.icon(icons::CHEVRON_RIGHT, t.dark, row.r() - 22.0, row.y + 5.0, 16.0);
+            }
+            self.hits.push((row, Hit::MenuItem(depth, i as u16)));
+            yy += ROW;
+        }
+        if let Some(c) = m.child.as_mut() {
+            c.x = r.r() - 2.0;
+            self.paint_menu(c, depth + 1);
+        }
+    }
+
+    fn menu_parent_w(&self, depth: u8) -> f32 {
+        let mut m = self.menu.as_ref();
+        for _ in 0..depth.saturating_sub(1) {
+            m = m.and_then(|m| m.child.as_deref());
+        }
+        m.map(|m| m.rect.w).unwrap_or(0.0)
+    }
+
+    /// Pointer over a menu row: select it and open its submenu.
+    pub fn menu_hover(&mut self, depth: u8, i: usize) -> bool {
+        let Some(root) = self.menu.as_mut() else { return false };
+        let Some(m) = root.at_depth(depth as usize) else { return false };
+        if m.sel == Some(i) && (m.items[i].children.is_empty() || m.child.is_some()) {
+            return false;
+        }
+        m.sel = m.items.get(i).filter(|it| it.selectable()).map(|_| i);
+        m.open_child(i);
+        true
+    }
+
+    /// Click on a row. Returns the action to run once the menu is closed.
+    pub fn menu_click(&mut self, depth: u8, i: usize) -> Option<Action> {
+        let root = self.menu.as_mut()?;
+        let m = root.at_depth(depth as usize)?;
+        let it = m.items.get(i)?.clone();
+        if !it.selectable() {
+            return None;
+        }
+        if !it.children.is_empty() {
+            m.sel = Some(i);
+            m.open_child(i);
+            if let Some(c) = m.child.as_mut() {
+                c.step(true);
+            }
+            return None;
+        }
+        self.menu = None;
+        Some(it.action)
+    }
+
+    /// Keyboard while a menu is open. Returns an action to run, if any.
+    pub fn menu_key(&mut self, vk: u16) -> Option<Action> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let key = VIRTUAL_KEY(vk);
+        let root = self.menu.as_mut()?;
+        // Depth of the deepest menu, to close it with Left / Esc.
+        let mut depth = 0;
+        {
+            let mut m: &Menu = root;
+            while let Some(c) = m.child.as_deref() {
+                m = c;
+                depth += 1;
+            }
+        }
+        match key {
+            VK_DOWN | VK_UP => root.deepest().step(key == VK_DOWN),
+            VK_RIGHT => {
+                let d = root.deepest();
+                if let Some(i) = d.sel {
+                    d.open_child(i);
+                    if let Some(c) = d.child.as_mut() {
+                        c.step(true);
+                    }
+                }
+            }
+            VK_LEFT | VK_ESCAPE => {
+                if depth == 0 {
+                    if key == VK_ESCAPE {
+                        self.menu = None;
+                    }
+                } else if let Some(p) = root.at_depth(depth - 1) {
+                    p.child = None;
+                }
+            }
+            VK_RETURN | VK_SPACE => {
+                let d = root.deepest();
+                if let Some(i) = d.sel {
+                    let it = d.items[i].clone();
+                    if !it.children.is_empty() {
+                        d.open_child(i);
+                        if let Some(c) = d.child.as_mut() {
+                            c.step(true);
+                        }
+                    } else {
+                        self.menu = None;
+                        return Some(it.action);
+                    }
+                }
+            }
+            _ => {
+                // Mnemonic-free type-ahead: first item starting with the letter.
+                let ch = char::from_u32(vk as u32).filter(|c| c.is_ascii_alphanumeric())?;
+                let d = root.deepest();
+                let lc = ch.to_ascii_lowercase();
+                let start = d.sel.map(|s| s + 1).unwrap_or(0);
+                let n = d.items.len();
+                for k in 0..n {
+                    let i = (start + k) % n;
+                    if d.items[i].selectable() && d.items[i].label.to_lowercase().starts_with(lc) {
+                        d.sel = Some(i);
+                        break;
+                    }
+                }
+            }
+        }
+        None
+    }
+}
