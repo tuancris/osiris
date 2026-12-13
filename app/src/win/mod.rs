@@ -4,6 +4,7 @@
 mod actions;
 mod app;
 mod dialogs;
+mod diff;
 mod gfx;
 mod ide;
 mod input;
@@ -17,6 +18,7 @@ mod sys;
 mod tools;
 mod ui;
 mod update;
+mod vcs;
 
 use app::{App, Focus, Hit, WM_FILES_INDEXED, WM_RUN_OUTPUT};
 use input::Command;
