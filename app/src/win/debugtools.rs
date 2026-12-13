@@ -1,0 +1,455 @@
+//! Debugging chores that must not block the UI thread: one-click installs of missing debug
+//! adapters (like OpenIDEA's Language Servers page) and build-before-debug for Rust, C/C++ and
+//! Java projects, the way JetBrains IDEs build before launching. Each job runs on one thread,
+//! reports through `notify()` and is picked up by [`poll`] on the next wake-up.
+
+use super::app::{App, Tool};
+use super::menu::Action;
+use crate::model::adapters::{self, Missing};
+use crate::model::dap::{Dap, JavaProject};
+use parking_lot::Mutex;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// What to start again once an install finishes.
+#[derive(Clone, Copy, Debug)]
+pub enum Retry {
+    Current,
+    Config(usize),
+}
+
+enum Outcome {
+    Installed(Missing),
+    InstallFailed(Missing, String),
+    Built(Launch),
+    BuildFailed(String, String),
+}
+
+/// A build finished: what the debugger launches.
+pub struct Launch {
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    pub java: JavaProject,
+}
+
+static BUSY: Mutex<Option<String>> = Mutex::new(None);
+static PROGRESS: Mutex<Option<String>> = Mutex::new(None);
+static RESULT: Mutex<Vec<Outcome>> = Mutex::new(Vec::new());
+static RETRY: Mutex<Option<Retry>> = Mutex::new(None);
+
+/// `Action::Cmd` name that installs `tool` (commands are `&'static str`).
+pub fn install_cmd(tool: &str) -> &'static str {
+    match tool {
+        "delve" => "debugger.install:delve",
+        "netcoredbg" => "debugger.install:netcoredbg",
+        "codelldb" => "debugger.install:codelldb",
+        "js-debug" => "debugger.install:js-debug",
+        "php-debug" => "debugger.install:php-debug",
+        "debugpy" => "debugger.install:debugpy",
+        _ => "debugger.install:osiris-java-debug",
+    }
+}
+
+fn missing_for(tool: &str) -> Missing {
+    use adapters::*;
+    [DELVE, NETCOREDBG, CODELLDB, JS_DEBUG, PHP_DEBUG, DEBUGPY, JAVA_DEBUG]
+        .into_iter()
+        .find(|m| m.tool == tool)
+        .unwrap_or(JAVA_DEBUG)
+}
+
+fn spawn(app: &App, label: String, job: impl FnOnce(&(dyn Fn(String) + Sync)) -> Outcome + Send + 'static) -> bool {
+    {
+        let mut busy = BUSY.lock();
+        if busy.is_some() {
+            return false;
+        }
+        *busy = Some(label);
+    }
+    let notify = app.notify();
+    std::thread::spawn(move || {
+        let n = notify.clone();
+        let progress = move |line: String| {
+            let line = line.trim();
+            if !line.is_empty() {
+                *PROGRESS.lock() = Some(line.chars().take(160).collect());
+                n();
+            }
+        };
+        let r = job(&progress);
+        *BUSY.lock() = None;
+        RESULT.lock().push(r);
+        notify();
+    });
+    true
+}
+
+impl App {
+    /// Reports a failed debugger start; a missing adapter gets an Install button.
+    pub fn debug_failed(&mut self, e: std::io::Error, retry: Retry) {
+        if let Some(m) = adapters::missing_in(&e) {
+            *RETRY.lock() = Some(retry);
+            self.notice(
+                format!("{} is required", m.display),
+                "Osiris downloads it into its own tools folder (no admin rights) and starts debugging when it is ready.",
+                1,
+                vec![("Install".into(), Action::Cmd(install_cmd(m.tool)))],
+            );
+        } else {
+            self.notice("Cannot start debugger", e.to_string(), 2, vec![]);
+        }
+    }
+
+    pub fn install_debugger(&mut self, tool: &str) {
+        let m = missing_for(tool);
+        let started = spawn(self, format!("Installing {}", m.display), move |p| match adapters::install(m.tool, p) {
+            Ok(()) => Outcome::Installed(m),
+            Err(e) => Outcome::InstallFailed(m, e),
+        });
+        self.flash(if started { format!("Installing {}…", m.display) } else { "Another debugger job is running".into() });
+    }
+
+    /// Builds `file` with debug info, then debugs the result. `false` when `file` needs no build.
+    pub fn build_then_debug(&mut self, file: &Path, project: &Path) -> bool {
+        let Some(job) = build_job(file, project) else { return false };
+        let label = format!("Building {}", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let started = spawn(self, label.clone(), move |p| match job.run(p) {
+            Ok(l) => Outcome::Built(l),
+            Err(e) => Outcome::BuildFailed(label, e),
+        });
+        self.flash(if started { "Building for debugging…" } else { "Another debugger job is running" });
+        true
+    }
+}
+
+/// Wake-up hook: progress into the status bar, finished jobs into notifications / sessions.
+pub fn poll(app: &mut App) {
+    if let Some(line) = PROGRESS.lock().take() {
+        if let Some(label) = BUSY.lock().clone() {
+            app.flash(format!("{label}: {line}"));
+        }
+    }
+    let done: Vec<Outcome> = std::mem::take(&mut *RESULT.lock());
+    for r in done {
+        match r {
+            Outcome::Installed(m) => {
+                app.notice(format!("{} installed", m.display), "Ready for debugging.", 0, vec![]);
+                match RETRY.lock().take() {
+                    Some(Retry::Current) => app.debug_current(),
+                    Some(Retry::Config(i)) => app.run_config(i, true),
+                    None => {}
+                }
+            }
+            Outcome::InstallFailed(m, e) => {
+                app.notice(
+                    format!("Could not install {}", m.display),
+                    e,
+                    2,
+                    vec![("Retry".into(), Action::Cmd(install_cmd(m.tool)))],
+                );
+            }
+            Outcome::Built(l) => {
+                if let Some(mut d) = app.ide.dap.take() {
+                    d.stop();
+                }
+                let bps = app.ide.breakpoints.clone();
+                match Dap::compiled_with(&l.program, &[], &[], &l.cwd, bps, app.notify(), &l.java) {
+                    Ok(d) => {
+                        app.ide.dap = Some(d);
+                        app.bottom_tool = Some(Tool::Debug);
+                    }
+                    Err(e) => app.debug_failed(e, Retry::Current),
+                }
+            }
+            Outcome::BuildFailed(label, log) => {
+                app.notice(format!("{label} failed"), log, 2, vec![]);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ builds
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BuildJob {
+    Cargo { dir: PathBuf, file: PathBuf },
+    Rustc { file: PathBuf, cwd: PathBuf },
+    Cc { compiler: PathBuf, file: PathBuf, cwd: PathBuf },
+    Maven { dir: PathBuf, file: PathBuf },
+    Gradle { dir: PathBuf, file: PathBuf },
+}
+
+fn find_up(file: &Path, stop: &Path, name: &str) -> Option<PathBuf> {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d.join(name).is_file() {
+            return Some(d.to_path_buf());
+        }
+        if d == stop {
+            break;
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// How `file` is built for debugging, `None` when it is debugged as it is.
+pub fn build_job(file: &Path, project: &Path) -> Option<BuildJob> {
+    let ext = file.extension()?.to_string_lossy().to_ascii_lowercase();
+    let cwd = project.to_path_buf();
+    match ext.as_str() {
+        "rs" => Some(match find_up(file, project, "Cargo.toml") {
+            Some(dir) => BuildJob::Cargo { dir, file: file.into() },
+            None => BuildJob::Rustc { file: file.into(), cwd },
+        }),
+        "c" | "cpp" | "cc" | "cxx" | "c++" => {
+            let cpp = ext != "c";
+            let names: &[&str] = if cpp { &["clang++", "g++"] } else { &["clang", "gcc"] };
+            let compiler =
+                names.iter().find_map(|n| adapters::on_path(n)).unwrap_or_else(|| PathBuf::from(names[0]));
+            Some(BuildJob::Cc { compiler, file: file.into(), cwd })
+        }
+        "java" => {
+            if let Some(dir) = find_up(file, project, "pom.xml") {
+                return Some(BuildJob::Maven { dir, file: file.into() });
+            }
+            ["build.gradle", "build.gradle.kts"]
+                .iter()
+                .find_map(|n| find_up(file, project, n))
+                .map(|dir| BuildJob::Gradle { dir, file: file.into() })
+        }
+        _ => None,
+    }
+}
+
+fn quiet(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.stdin(Stdio::null())
+}
+
+/// Runs `c`, streaming stderr lines to `progress`; returns stdout, or the last error lines.
+fn run(c: &mut Command, progress: &(dyn Fn(String) + Sync)) -> Result<String, String> {
+    use std::io::BufRead;
+    let mut child = quiet(c).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| {
+        format!("{}: {e}", c.get_program().to_string_lossy())
+    })?;
+    let mut out = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut s);
+        s
+    });
+    let mut tail: Vec<String> = Vec::new();
+    for line in std::io::BufReader::new(child.stderr.take().unwrap()).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line).trim_end().to_owned();
+        progress(line.clone());
+        tail.push(line);
+        if tail.len() > 400 {
+            tail.drain(..200);
+        }
+    }
+    let stdout = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        return Ok(stdout);
+    }
+    let mut lines: Vec<&str> = tail.iter().map(String::as_str).filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        lines = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    }
+    let start = lines.len().saturating_sub(20);
+    Err(lines[start..].join("\n"))
+}
+
+fn debug_dir() -> PathBuf {
+    let d = std::env::temp_dir().join("osiris-debug");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn tool(name: &str) -> PathBuf {
+    adapters::on_path(name).unwrap_or_else(|| PathBuf::from(name))
+}
+
+impl BuildJob {
+    pub fn run(&self, progress: &(dyn Fn(String) + Sync)) -> Result<Launch, String> {
+        let plain = |program: PathBuf, cwd: &Path| Launch { program, cwd: cwd.to_path_buf(), java: JavaProject::default() };
+        match self {
+            BuildJob::Cargo { dir, file } => {
+                let out = run(
+                    Command::new(tool("cargo"))
+                        .args(["build", "--message-format=json-render-diagnostics"])
+                        .current_dir(dir),
+                    progress,
+                )?;
+                let exe = cargo_executable(&out, file).ok_or("cargo built no executable for this file (is it a library?)")?;
+                Ok(plain(exe, dir))
+            }
+            BuildJob::Rustc { file, cwd } => {
+                let exe = debug_dir().join(format!("{}{}", stem(file), std::env::consts::EXE_SUFFIX));
+                run(Command::new(tool("rustc")).args(["-g", "-C", "opt-level=0", "-o"]).arg(&exe).arg(file), progress)?;
+                Ok(plain(exe, cwd))
+            }
+            BuildJob::Cc { compiler, file, cwd } => {
+                let exe = debug_dir().join(format!("{}{}", stem(file), std::env::consts::EXE_SUFFIX));
+                run(Command::new(compiler).args(["-g", "-O0", "-o"]).arg(&exe).arg(file), progress)?;
+                Ok(plain(exe, cwd))
+            }
+            BuildJob::Maven { dir, file } => {
+                let cp_file = debug_dir().join(format!("maven-cp-{}.txt", std::process::id()));
+                run(
+                    Command::new(tool("mvn"))
+                        .args(["-q", "-B", "-DskipTests", "test-compile", "dependency:build-classpath", "-Dmdep.includeScope=test"])
+                        .arg(format!("-Dmdep.outputFile={}", cp_file.display()))
+                        .current_dir(dir),
+                    progress,
+                )?;
+                let deps = std::fs::read_to_string(&cp_file).unwrap_or_default();
+                let _ = std::fs::remove_file(&cp_file);
+                let classes = [dir.join("target").join("classes"), dir.join("target").join("test-classes")];
+                Ok(java_launch(file, dir, &classes, deps.trim(), &[dir.join("src/main/java"), dir.join("src/test/java")]))
+            }
+            BuildJob::Gradle { dir, file } => {
+                let init = debug_dir().join("osiris-classpath.gradle");
+                std::fs::write(&init, GRADLE_INIT).map_err(|e| e.to_string())?;
+                let wrapper = dir.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
+                let gradle = if wrapper.is_file() { wrapper } else { tool("gradle") };
+                let out = run(
+                    Command::new(gradle)
+                        .args(["-q", "--console=plain", "--init-script"])
+                        .arg(&init)
+                        .args(["testClasses", "osirisClasspath"])
+                        .current_dir(dir),
+                    progress,
+                )?;
+                let cp = out.lines().find_map(|l| l.strip_prefix("OSIRIS_CP=")).unwrap_or("").trim().to_owned();
+                Ok(java_launch(file, dir, &[], &cp, &[dir.join("src/main/java"), dir.join("src/test/java")]))
+            }
+        }
+    }
+}
+
+const GRADLE_INIT: &str = r#"allprojects {
+    plugins.withId('java') {
+        tasks.register('osirisClasspath') {
+            doLast {
+                def cp = project.sourceSets.test.runtimeClasspath.files + project.sourceSets.main.runtimeClasspath.files
+                println('OSIRIS_CP=' + cp.findAll { it.exists() }.join(File.pathSeparator))
+            }
+        }
+    }
+}
+"#;
+
+fn java_launch(file: &Path, dir: &Path, classes: &[PathBuf], deps: &str, roots: &[PathBuf]) -> Launch {
+    let mut parts: Vec<PathBuf> = classes.iter().filter(|c| c.is_dir()).cloned().collect();
+    parts.extend(std::env::split_paths(deps).filter(|p| !p.as_os_str().is_empty()));
+    let classpath = std::env::join_paths(&parts).ok().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
+    Launch {
+        program: file.to_path_buf(),
+        cwd: dir.to_path_buf(),
+        java: JavaProject {
+            classpath,
+            source_roots: roots.iter().filter(|r| r.is_dir()).cloned().collect(),
+            main_class: None,
+        },
+    }
+}
+
+fn stem(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "main".into())
+}
+
+/// The executable cargo built for `file`: the bin whose source is `file`, else the only (or
+/// first) bin. `cargo --message-format=json` prints one artifact object per line.
+pub fn cargo_executable(json_lines: &str, file: &Path) -> Option<PathBuf> {
+    let norm = |p: &str| PathBuf::from(p.replace('/', "\\").to_ascii_lowercase());
+    let want = norm(&file.to_string_lossy());
+    let mut bins: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for line in json_lines.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["reason"] != "compiler-artifact" {
+            continue;
+        }
+        let (Some(exe), Some(src)) = (v["executable"].as_str(), v["target"]["src_path"].as_str()) else { continue };
+        if !v["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin")) {
+            continue;
+        }
+        bins.push((norm(src), PathBuf::from(exe)));
+    }
+    bins.iter().find(|(src, _)| *src == want).or_else(|| bins.first()).map(|(_, exe)| exe.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_artifact_picks_the_files_bin() {
+        let out = r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"src_path":"C:\\p\\src\\lib.rs"},"executable":null}
+{"reason":"compiler-artifact","target":{"kind":["bin"],"src_path":"C:\\p\\src\\main.rs"},"executable":"C:\\p\\target\\debug\\p.exe"}
+{"reason":"compiler-artifact","target":{"kind":["bin"],"src_path":"C:\\p\\src\\bin\\tool.rs"},"executable":"C:\\p\\target\\debug\\tool.exe"}
+{"reason":"build-finished","success":true}"#;
+        assert_eq!(cargo_executable(out, Path::new(r"C:\p\src\bin\tool.rs")).unwrap(), PathBuf::from(r"C:\p\target\debug\tool.exe"));
+        assert_eq!(cargo_executable(out, Path::new(r"C:\p\src\lib.rs")).unwrap(), PathBuf::from(r"C:\p\target\debug\p.exe"));
+        assert_eq!(cargo_executable("", Path::new("x.rs")), None);
+    }
+
+    #[test]
+    fn build_jobs_by_project_kind() {
+        let root = std::env::temp_dir().join(format!("osiris-buildjob-{}", std::process::id()));
+        let src = root.join("crate").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(root.join("crate").join("Cargo.toml"), "[package]\nname='x'").unwrap();
+        let mvn = root.join("m").join("src").join("main").join("java").join("a");
+        std::fs::create_dir_all(&mvn).unwrap();
+        std::fs::write(root.join("m").join("pom.xml"), "<project/>").unwrap();
+        let main = src.join("main.rs");
+        let job = build_job(&main, &root);
+        let loose = build_job(&root.join("one.rs"), &root);
+        let java = build_job(&mvn.join("App.java"), &root);
+        let plain_java = build_job(&root.join("Probe.java"), &root);
+        let c = build_job(&root.join("t.c"), &root);
+        let py = build_job(&root.join("t.py"), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(job, Some(BuildJob::Cargo { dir: root.join("crate"), file: main }));
+        assert!(matches!(loose, Some(BuildJob::Rustc { .. })));
+        assert!(matches!(java, Some(BuildJob::Maven { dir, .. }) if dir == root.join("m")));
+        assert_eq!(plain_java, None);
+        assert!(matches!(c, Some(BuildJob::Cc { .. })));
+        assert_eq!(py, None);
+    }
+
+    #[test]
+    fn failed_build_reports_the_compiler_errors() {
+        let root = std::env::temp_dir().join(format!("osiris-rustc-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("bad.rs");
+        std::fs::write(&file, "fn main() { let x: u32 = \"no\"; }\n").unwrap();
+        let r = BuildJob::Rustc { file, cwd: root.clone() }.run(&|_| {});
+        let _ = std::fs::remove_dir_all(&root);
+        let e = r.err().expect("must fail");
+        assert!(e.contains("mismatched types"), "{e}");
+    }
+
+    #[test]
+    fn rustc_builds_a_loose_file_with_debug_info() {
+        let root = std::env::temp_dir().join(format!("osiris-rustc-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("osiris_loose_probe.rs");
+        std::fs::write(&file, "fn main() { let answer = 41; println!(\"{}\", answer + 1); }\n").unwrap();
+        let l = BuildJob::Rustc { file, cwd: root.clone() }.run(&|_| {}).unwrap();
+        let out = Command::new(&l.program).output().unwrap();
+        let pdb = l.program.with_extension("pdb");
+        let has_debug = !cfg!(windows) || pdb.is_file();
+        let _ = std::fs::remove_file(&l.program);
+        let _ = std::fs::remove_file(&pdb);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+        assert!(has_debug, "no PDB next to the executable");
+    }
+}

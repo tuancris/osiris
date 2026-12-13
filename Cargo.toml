@@ -28,6 +28,7 @@ ide-vcs = { path = "crates/ide-vcs" }
 ide-svn = { path = "crates/ide-svn" }
 ide-github = { path = "crates/ide-github" }
 ide-terminal = { path = "crates/ide-terminal" }
+ide-tools = { path = "crates/ide-tools" }
 ide-run = { path = "crates/ide-run" }
 ide-workspace = { path = "crates/ide-workspace" }
 ide-sdk = { path = "crates/ide-sdk" }

@@ -94,6 +94,72 @@ pub struct Dap {
     partial: String,
     started_ok: bool,
     pub adapter_python: PathBuf,
+    /// (real dir, the spelling the debuggee sees): Ruby on Windows mangles non-ASCII paths, so
+    /// it runs from the 8.3 short name and breakpoints / frames are translated both ways.
+    path_map: Option<(PathBuf, PathBuf)>,
+}
+
+/// A Java project's build output for debugging a file inside it.
+#[derive(Clone, Debug, Default)]
+pub struct JavaProject {
+    /// Dependencies and compiled classes (`;`-joined on Windows).
+    pub classpath: Option<String>,
+    pub source_roots: Vec<PathBuf>,
+    pub main_class: Option<String>,
+}
+
+fn quiet(c: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.stdin(std::process::Stdio::null())
+}
+
+#[cfg(windows)]
+fn short_path(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe {
+        windows::Win32::Storage::FileSystem::GetShortPathNameW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            Some(&mut buf),
+        )
+    } as usize;
+    (n > 0 && n < buf.len()).then(|| std::ffi::OsString::from_wide(&buf[..n]).to_string_lossy().into_owned()).filter(|s| s.is_ascii())
+}
+#[cfg(not(windows))]
+fn short_path(_: &Path) -> Option<String> {
+    None
+}
+
+/// php-debug only listens; without Xdebug loaded the script runs straight through.
+fn check_php_xdebug() -> std::io::Result<()> {
+    let php = super::adapters::php()?;
+    let out = quiet(&mut std::process::Command::new(&php)).arg("-m").output()?;
+    if String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("xdebug") {
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!(
+        "Xdebug is not enabled for {}. Add zend_extension=xdebug to php.ini (https://xdebug.org/wizard)",
+        php.display()
+    )))
+}
+
+/// Ruby 3.1+ ships the `debug` gem; older ones need `gem install debug`.
+fn check_ruby_debug(ruby: &Path) -> std::io::Result<()> {
+    let ok = quiet(&mut std::process::Command::new(ruby))
+        .args(["-e", "gem 'debug'; require 'debug/session'"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        return Ok(());
+    }
+    Err(std::io::Error::other("Ruby's debug gem is missing. Run: gem install debug"))
 }
 
 impl Dap {
@@ -120,13 +186,15 @@ impl Dap {
         just_my_code: bool,
         adapter: Option<&Path>,
     ) -> std::io::Result<Dap> {
-        let wire = Wire::spawn(
-            adapter.unwrap_or(python),
-            &["-m".into(), "debugpy.adapter".into()],
-            cwd,
-            &[("PYTHONIOENCODING", "utf-8".into())],
-            notify,
-        )?;
+        let adapter_python = adapter.unwrap_or(python);
+        let mut adapter_env = vec![("PYTHONIOENCODING", "utf-8".to_owned())];
+        if let Some(lib) = super::adapters::debugpy_path(adapter_python)? {
+            let mut paths = vec![lib];
+            paths.extend(std::env::var_os("PYTHONPATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
+            let joined = std::env::join_paths(paths).map_err(std::io::Error::other)?;
+            adapter_env.push(("PYTHONPATH", joined.to_string_lossy().into_owned()));
+        }
+        let wire = Wire::spawn(adapter_python, &["-m".into(), "debugpy.adapter".into()], cwd, &adapter_env, notify)?;
         let title = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let console = Arc::new(Mutex::new(Console {
             lines: Vec::new(),
@@ -170,91 +238,124 @@ impl Dap {
         breakpoints: Breakpoints,
         notify: Notify,
     ) -> std::io::Result<Dap> {
+        Self::compiled_with(program, args, env, cwd, breakpoints, notify, &JavaProject::default())
+    }
+    /// [`Self::compiled`] with a Java project's classpath and source roots (Maven/Gradle).
+    pub fn compiled_with(
+        program: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        cwd: &Path,
+        breakpoints: Breakpoints,
+        notify: Notify,
+        java: &JavaProject,
+    ) -> std::io::Result<Dap> {
+        use super::adapters as ad;
         let ext = program.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        let (id, exe) = match ext.as_str() {
-            "go" => ("go", "dlv.exe"),
-            "dll" => ("coreclr", "netcoredbg.exe"),
-            "rb" => ("rdbg", "ruby.exe"),
-            "php" => ("php", "node.exe"),
-            "java" => ("java", "java.exe"),
-            "exe" => ("lldb", "codelldb.exe"),
-            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => ("pwa-node", "node.exe"),
+        let (id, exe): (&str, PathBuf) = match ext.as_str() {
+            "go" => ("go", ad::dlv()?),
+            "dll" => ("coreclr", ad::netcoredbg()?),
+            "rb" => ("rdbg", ad::ruby()?),
+            "php" => {
+                ad::php_debug()?;
+                ("php", ad::node()?)
+            }
+            "java" => {
+                ad::java_bridge()?;
+                ("java", ad::java("java")?)
+            }
+            "exe" => ("lldb", ad::codelldb()?),
+            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => {
+                ad::js_debug()?;
+                ("pwa-node", ad::node()?)
+            }
             _ => return Err(std::io::Error::other("Unsupported debug target")),
         };
+        if id == "php" {
+            check_php_xdebug()?;
+        }
+        if id == "rdbg" {
+            check_ruby_debug(&exe)?;
+        }
         let mut classes = None;
+        let mut path_map = None;
         let wire = match id {
             "rdbg" => {
-                let mut argv = vec!["-rdebug/open".into(), "--".into(), program.display().to_string()];
+                // ruby.exe reads argv and `__FILE__` in the ANSI code page: a Vietnamese folder
+                // name arrives as `?`. Run it from the short 8.3 name and translate paths.
+                let shown = match program.parent().filter(|_| !program.to_string_lossy().is_ascii()) {
+                    Some(dir) => match short_path(dir) {
+                        Some(short) => {
+                            path_map = Some((dir.to_path_buf(), PathBuf::from(&short)));
+                            Path::new(&short).join(program.file_name().unwrap_or_default()).display().to_string()
+                        }
+                        None => program.display().to_string(),
+                    },
+                    None => program.display().to_string(),
+                };
+                let mut argv = vec!["-rdebug/open".into(), "--".into(), shown];
                 argv.extend_from_slice(args);
                 Wire::spawn(
-                    Path::new(exe),
+                    &exe,
                     &argv,
                     cwd,
                     &[("RUBY_DEBUG_HOST", "127.0.0.1".into()), ("RUBY_DEBUG_PORT", "0".into())],
                     notify,
                 )
             }
-            "php" => {
-                let adapter = std::env::var_os("OSIRIS_PHP_DEBUG")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute() && p.is_file())
-                    .ok_or_else(|| std::io::Error::other("Set OSIRIS_PHP_DEBUG to the full path of out/phpDebug.js"))?;
-                Wire::spawn(Path::new(exe), &[adapter.display().to_string()], cwd, &[], notify)
-            }
+            "php" => Wire::spawn(&exe, &[ad::php_debug()?.display().to_string()], cwd, &[], notify),
             "java" => {
-                let home = std::env::var_os("OSIRIS_JAVA_DEBUG")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute() && p.join("OsirisJava.class").is_file())
-                    .ok_or_else(|| {
-                        std::io::Error::other("Set OSIRIS_JAVA_DEBUG to the compiled OsirisJava adapter directory")
-                    })?;
+                let home = ad::java_bridge()?;
                 let out = std::env::temp_dir().join(format!("osiris-java-{}", super::runconfig::fresh_id()));
                 let cp = std::env::join_paths([home.clone(), home.join("*")]).map_err(std::io::Error::other)?;
                 classes = Some(out.clone());
+                let mut jenv = vec![
+                    // The JDK 21 Windows launcher converts argv through the system code page.
+                    ("OSIRIS_JAVA_SOURCE", program.display().to_string()),
+                    ("OSIRIS_JAVA_CLASSES", out.display().to_string()),
+                ];
+                if let Some(cp) = &java.classpath {
+                    jenv.push(("OSIRIS_JAVA_CLASSPATH", cp.clone()));
+                }
+                if !java.source_roots.is_empty() {
+                    let sp = std::env::join_paths(&java.source_roots).map_err(std::io::Error::other)?;
+                    jenv.push(("OSIRIS_JAVA_SOURCEPATH", sp.to_string_lossy().into_owned()));
+                }
                 Wire::spawn(
-                    Path::new(exe),
+                    &exe,
                     &["-cp".into(), cp.to_string_lossy().into_owned(), "OsirisJava".into()],
                     cwd,
-                    // The JDK 21 Windows launcher converts argv through the system code page.
-                    &[
-                        ("OSIRIS_JAVA_SOURCE", program.display().to_string()),
-                        ("OSIRIS_JAVA_CLASSES", out.display().to_string()),
-                    ],
+                    &jenv,
                     notify,
                 )
             }
-            "go" => Wire::delve(cwd, notify),
-            "lldb" => Wire::native(cwd, notify),
-            "pwa-node" => {
-                let server = std::env::var_os("OSIRIS_JS_DEBUG")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute() && p.is_file())
-                    .or_else(|| {
-                        std::env::split_paths(&std::env::var_os("PATH")?)
-                            .filter(|p| p.is_absolute())
-                            .map(|p| p.join("dapDebugServer.js"))
-                            .find(|p| p.is_file())
-                    })
-                    .ok_or_else(|| {
-                        std::io::Error::other("Set OSIRIS_JS_DEBUG to the full path of js-debug/src/dapDebugServer.js")
-                    })?;
-                Wire::spawn(
-                    Path::new(exe),
-                    &[server.display().to_string(), "0".into(), "127.0.0.1".into()],
-                    cwd,
-                    &[],
-                    notify,
-                )
-            }
-            _ => Wire::spawn(Path::new(exe), &["--interpreter=vscode".into()], cwd, &[], notify),
+            "go" => Wire::delve(&exe, cwd, notify),
+            "lldb" => Wire::native(&exe, cwd, notify),
+            "pwa-node" => Wire::spawn(
+                &exe,
+                &[ad::js_debug()?.display().to_string(), "0".into(), "127.0.0.1".into()],
+                cwd,
+                &[],
+                notify,
+            ),
+            _ => Wire::spawn(&exe, &["--interpreter=vscode".into()], cwd, &[], notify),
         }
-        .map_err(|e| std::io::Error::new(e.kind(), format!("{exe}: {e}")))?;
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", exe.display())))?;
+        let exe = exe.as_path();
         let mut launch = json!({"name":"Osiris","type":id,"request":"launch","program":program,"args":args,"cwd":cwd,"stopAtEntry":false});
         let mut breakpoints = breakpoints;
         if let Some(out) = classes {
-            breakpoints.retain(|p, _| p == program);
+            let roots = &java.source_roots;
+            breakpoints.retain(|p, _| p == program || (p.extension().is_some_and(|e| e == "java") && roots.iter().any(|r| p.starts_with(r))));
             breakpoints.entry(program.to_owned()).or_default();
-            launch = json!({"name":"Osiris","type":"java","request":"launch","mainClass":program.file_stem().unwrap().to_string_lossy(),"cwd":cwd,"classPaths":[out],"sourcePaths":[program.parent()],"console":"internalConsole","stopOnEntry":false});
+            let mut class_paths = vec![out.display().to_string()];
+            if let Some(cp) = &java.classpath {
+                class_paths.extend(std::env::split_paths(cp).map(|p| p.display().to_string()));
+            }
+            let main = java.main_class.clone().unwrap_or_else(|| super::adapters::java_main_class(program));
+            // java-debug takes program arguments as one command-line string, not an array.
+            let line = args.iter().map(|a| if a.is_empty() || a.contains([' ', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.clone() }).collect::<Vec<_>>().join(" ");
+            launch = json!({"name":"Osiris","type":"java","request":"launch","mainClass":main,"args":line,"cwd":cwd,"classPaths":class_paths,"console":"internalConsole","stopOnEntry":false});
         }
         if id == "php" {
             launch["port"] = json!(0);
@@ -287,8 +388,10 @@ impl Dap {
             title: program.display().to_string(),
             revision: 0,
         }));
-        console.lock().push(Stream::System, format!("{exe} {}", program.display()));
-        Self::begin(wire, launch, breakpoints, console, Path::new(exe), id)
+        console.lock().push(Stream::System, format!("{} {}", exe.display(), program.display()));
+        let mut d = Self::begin(wire, launch, breakpoints, console, exe, id)?;
+        d.path_map = path_map;
+        Ok(d)
     }
     fn begin(
         wire: Wire,
@@ -323,6 +426,7 @@ impl Dap {
             partial: String::new(),
             started_ok: false,
             adapter_python: python.to_path_buf(),
+            path_map: None,
         };
         d.request(
             "initialize",
@@ -460,6 +564,26 @@ impl Dap {
         }
     }
 
+    fn to_debuggee(&self, path: &Path) -> PathBuf {
+        match &self.path_map {
+            Some((real, seen)) => path.strip_prefix(real).map(|rel| seen.join(rel)).unwrap_or_else(|_| path.to_path_buf()),
+            None => path.to_path_buf(),
+        }
+    }
+
+    fn from_debuggee(&self, path: &str) -> PathBuf {
+        if let Some((real, seen)) = &self.path_map {
+            let norm = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
+            let (p, prefix) = (norm(path), norm(&seen.to_string_lossy()));
+            if let Some(rest) = p.strip_prefix(&prefix) {
+                // Keep the debuggee's own spelling of the remainder (file names are ASCII here).
+                let rest = &path.replace('/', "\\")[path.len() - rest.len()..];
+                return real.join(rest.trim_start_matches('\\'));
+            }
+        }
+        PathBuf::from(path)
+    }
+
     fn send_breakpoints(&mut self, path: PathBuf, lines: BTreeSet<usize>) {
         // netcoredbg on Windows compares against the PDB path. Mixed separators
         // can give a successful launch with a silently unbound breakpoint.
@@ -472,6 +596,7 @@ impl Dap {
         } else {
             path
         };
+        let path = self.to_debuggee(&path);
         let bps: Vec<Value> = lines.iter().map(|l| json!({ "line": l + 1 })).collect();
         self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }, "breakpoints": bps, "sourceModified": false }), Req::Other);
     }
@@ -618,11 +743,22 @@ impl Dap {
                     let ok = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
                     let body = msg.get("body").cloned().unwrap_or(Value::Null);
                     if !ok {
-                        let m = msg
-                            .get("message")
+                        // `error.format` carries the reason ("Failed to launch: build failed: …");
+                        // `message` is often just the request's short summary.
+                        let m = body
+                            .pointer("/error/format")
                             .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .or_else(|| body.pointer("/error/format").and_then(Value::as_str).map(str::to_owned))
+                            .map(|f| {
+                                let mut f = f.to_owned();
+                                if let Some(vars) = body.pointer("/error/variables").and_then(Value::as_object) {
+                                    for (k, v) in vars {
+                                        f = f.replace(&format!("{{{k}}}"), v.as_str().unwrap_or(&v.to_string()));
+                                    }
+                                }
+                                f
+                            })
+                            .filter(|f| !f.trim().is_empty())
+                            .or_else(|| msg.get("message").and_then(Value::as_str).map(str::to_owned))
                             .unwrap_or_else(|| "request failed".into());
                         match req {
                             Req::Launch | Req::Initialize => {
@@ -736,7 +872,7 @@ impl Dap {
                             .map(|f| Frame {
                                 id: f.get("id").and_then(Value::as_i64).unwrap_or(0),
                                 name: f.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                                path: f.pointer("/source/path").and_then(Value::as_str).map(PathBuf::from),
+                                path: f.pointer("/source/path").and_then(Value::as_str).map(|p| self.from_debuggee(p)),
                                 line: f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
                             })
                             .collect()
@@ -956,15 +1092,24 @@ fn node_breakpoints() {
 }
 #[cfg(test)]
 fn probe(root: &Path, file: &str, program: &str, line: usize) {
-    let mut d = Dap::compiled(
+    probe_with(root, file, program, line, &JavaProject::default())
+}
+#[cfg(test)]
+fn probe_with(root: &Path, file: &str, program: &str, line: usize, java: &JavaProject) {
+    let d = Dap::compiled_with(
         &root.join(program),
         &[],
         &[],
         &root,
         BTreeMap::from([(root.join(file), BTreeSet::from([line]))]),
         Arc::new(|| {}),
+        java,
     )
     .unwrap();
+    drive(d, file, line);
+}
+#[cfg(test)]
+fn drive(mut d: Dap, file: &str, line: usize) {
     d.add_watch(if file.ends_with(".php") { "$answer" } else { "answer" }.into());
     let mut stops = 0;
     for _ in 0..2000 {
@@ -1004,4 +1149,130 @@ fn php_breakpoint() {
 fn ruby_breakpoint() {
     let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
     probe(&root, "probe.rb", "probe.rb", 1);
+}
+
+/// Installs each adapter through the same code the Install button runs (into `OSIRIS_DATA`),
+/// builds what needs building and debugs every language: breakpoint, watch 41, step, watch 42,
+/// run to the end. Runtimes (node, go, dotnet, ruby, php + Xdebug, clang, JDK, Python) on PATH.
+#[test]
+#[ignore = "end-to-end: downloads adapters into OSIRIS_DATA; needs every runtime on PATH"]
+fn e2e_install_and_debug_every_language() {
+    use crate::win::debugtools::BuildJob;
+    assert!(std::env::var_os("OSIRIS_DATA").is_some(), "set OSIRIS_DATA to a scratch folder");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("fixtures").join("osiris-dap");
+    // A Vietnamese folder name: paths must survive every adapter's argv/URI handling.
+    let leaf = if std::env::var_os("OSIRIS_E2E_ASCII").is_some_and(|v| !v.is_empty()) { "project" } else { "dự án thử" };
+    let root = std::env::temp_dir().join(format!("osiris-e2e-{}", std::process::id())).join(leaf);
+    copy_dir(&src, &root);
+    let only = std::env::var("OSIRIS_E2E_ONLY").unwrap_or_default();
+    let wanted = |k: &str| only.is_empty() || only.split(',').any(|o| o == k);
+    let tools = ["js-debug", "codelldb", "netcoredbg", "php-debug", "osiris-java-debug", "delve", "debugpy"];
+    for t in tools {
+        let need = match t {
+            "js-debug" => wanted("js") || wanted("ts"),
+            "codelldb" => wanted("rust") || wanted("c") || wanted("cpp"),
+            "netcoredbg" => wanted("csharp"),
+            "php-debug" => wanted("php"),
+            "osiris-java-debug" => wanted("java") || wanted("javapkg"),
+            "delve" => wanted("go"),
+            _ => wanted("python"),
+        };
+        if need {
+            let t0 = std::time::Instant::now();
+            super::adapters::install(t, &|l| eprintln!("[install {t}] {l}")).unwrap_or_else(|e| panic!("install {t}: {e}"));
+            eprintln!("[install {t}] done in {:?}", t0.elapsed());
+        }
+    }
+    let mut failed = Vec::new();
+    let mut check = |name: &str, f: &dyn Fn()| {
+        if !wanted(name) {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        eprintln!("=== {name}: {} in {:?}", if r.is_ok() { "PASS" } else { "FAIL" }, t0.elapsed());
+        if r.is_err() {
+            failed.push(name.to_owned());
+        }
+    };
+    check("js", &|| probe(&root, "test.js", "test.js", 1));
+    check("ts", &|| probe(&root, "test.ts", "test.ts", 1));
+    check("go", &|| probe(&root, "main.go", "main.go", 4));
+    check("java", &|| probe(&root, "Probe.java", "Probe.java", 3));
+    check("javapkg", &|| {
+        let pkg = root.join("javapkg");
+        probe(&pkg, "com/acme/App.java", "com/acme/App.java", 5)
+    });
+    for kind in ["maven", "gradle"] {
+        check(kind, &|| {
+            // A real build with a dependency: the classpath must reach both javac and the JVM.
+            let proj = root.join(kind);
+            let pkg = proj.join("src").join("main").join("java").join("com").join("acme");
+            std::fs::create_dir_all(&pkg).unwrap();
+            if kind == "maven" {
+                std::fs::write(proj.join("pom.xml"), r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+<groupId>com.acme</groupId><artifactId>probe</artifactId><version>1</version>
+<properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.14.0</version></dependency></dependencies>
+</project>"#).unwrap();
+            } else {
+                std::fs::write(proj.join("build.gradle"), "plugins { id 'java' }\nrepositories { mavenCentral() }\ndependencies { implementation 'org.apache.commons:commons-lang3:3.14.0' }\n").unwrap();
+                std::fs::write(proj.join("settings.gradle"), "rootProject.name = 'probe'\n").unwrap();
+            }
+            std::fs::write(pkg.join("Main.java"), "package com.acme;\n\nimport org.apache.commons.lang3.StringUtils;\n\npublic class Main {\n    public static void main(String[] args) {\n        int answer = StringUtils.length(\"abc\") + 38;\n        answer++;\n        System.out.println(answer);\n    }\n}\n").unwrap();
+            let file = pkg.join("Main.java");
+            let job = crate::win::debugtools::build_job(&file, &root).unwrap();
+            let l = job.run(&|line| eprintln!("[{kind}] {line}")).unwrap_or_else(|e| panic!("{kind} build: {e}"));
+            assert!(l.java.classpath.as_deref().is_some_and(|c| c.contains("commons-lang3")), "{:?}", l.java.classpath);
+            let rel = file.strip_prefix(&proj).unwrap().to_string_lossy().into_owned();
+            probe_with(&proj, &rel, &rel, 7, &l.java)
+        });
+    }
+    check("php", &|| probe(&root, "probe.php", "probe.php", 2));
+    check("ruby", &|| probe(&root, "probe.rb", "probe.rb", 1));
+    check("csharp", &|| {
+        let out = std::process::Command::new("dotnet")
+            .args(["build", "-c", "Debug", "-nologo", "-v", "q"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        probe(&root, "Program.cs", "bin/Debug/net8.0/probe.dll", 1)
+    });
+    for (name, file, line) in [("rust", "probe.rs", 2), ("c", "ctest.c", 3), ("cpp", "cpptest.cpp", 3)] {
+        check(name, &|| {
+            let job = crate::win::debugtools::build_job(&root.join(file), &root).unwrap();
+            assert!(matches!(job, BuildJob::Rustc { .. } | BuildJob::Cc { .. }));
+            let l = job.run(&|_| {}).unwrap_or_else(|e| panic!("build {file}: {e}"));
+            probe(&root, file, &l.program.to_string_lossy(), line)
+        });
+    }
+    check("python", &|| {
+        // A fresh venv has no debugpy: the managed copy must be picked up.
+        let venv = root.join("venv");
+        let py = std::env::var_os("OSIRIS_E2E_PYTHON").map(PathBuf::from).unwrap_or_else(|| "python".into());
+        let ok = std::process::Command::new(&py).args(["-m", "venv"]).arg(&venv).status().unwrap();
+        assert!(ok.success());
+        let vpy = venv.join("Scripts").join("python.exe");
+        assert!(super::adapters::debugpy_path(&vpy).unwrap().is_some(), "venv unexpectedly has debugpy");
+        let file = root.join("probe.py");
+        let d = Dap::start_python(&vpy, &file, &[], &root, BTreeMap::from([(file.clone(), BTreeSet::from([1]))]), Arc::new(|| {}))
+            .unwrap();
+        drive(d, "probe.py", 1)
+    });
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+#[cfg(test)]
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
 }

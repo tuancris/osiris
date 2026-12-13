@@ -110,11 +110,11 @@ impl Wire {
     ) -> std::io::Result<Wire> {
         Self::open(program, args, cwd, env, notify, None)
     }
-    pub fn delve(cwd: &Path, notify: Notify) -> std::io::Result<Wire> {
+    pub fn delve(dlv: &Path, cwd: &Path, notify: Notify) -> std::io::Result<Wire> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         Self::open(
-            Path::new("dlv.exe"),
+            dlv,
             &["dap".into(), format!("--client-addr={addr}")],
             cwd,
             &[],
@@ -122,10 +122,10 @@ impl Wire {
             Some(listener),
         )
     }
-    pub fn native(cwd: &Path, notify: Notify) -> std::io::Result<Self> {
+    pub fn native(codelldb: &Path, cwd: &Path, notify: Notify) -> std::io::Result<Self> {
         let l = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = l.local_addr()?.port();
-        Self::open(Path::new("codelldb.exe"), &["--connect".into(), port.to_string()], cwd, &[], notify, Some(l))
+        Self::open(codelldb, &["--connect".into(), port.to_string()], cwd, &[], notify, Some(l))
     }
 
     pub fn js_child(&self) -> std::io::Result<Self> {

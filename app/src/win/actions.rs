@@ -502,6 +502,10 @@ pub fn run_action(hwnd: HWND, a: Action) {
 }
 
 fn run_cmd(hwnd: HWND, c: &'static str) {
+    if let Some(tool) = c.strip_prefix("debugger.install:") {
+        super::with_app(|app| app.install_debugger(tool));
+        return;
+    }
     if let Some(i) = c.strip_prefix("rm.").and_then(|s| s.parse::<usize>().ok()) {
         super::with_app(|app| app.remove_from_stripe(Tool::ALL[i]));
         return;

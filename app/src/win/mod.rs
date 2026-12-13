@@ -3,6 +3,7 @@
 
 mod actions;
 mod app;
+pub(crate) mod debugtools;
 mod dialogs;
 mod diff;
 mod gfx;
@@ -656,6 +657,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         a.poll_ide();
                         a.poll_panels();
                         update::poll(a);
+                        debugtools::poll(a);
                     });
                     if with_app(update::poll_download).unwrap_or(false) {
                         let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(1), LPARAM(0));

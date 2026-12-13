@@ -1061,7 +1061,7 @@ impl App {
                 if !path.is_file(){self.flash(format!("Missing debug entry point: {}",path.display()));return}
                 match Dap::compiled(&path,rest,&env,&cwd,self.ide.breakpoints.clone(),self.notify()){
                     Ok(d)=>{self.note_config_started(c);self.ide.dap=Some(d);self.bottom_tool=Some(Tool::Debug);}
-                    Err(e)=>self.flash(format!("Cannot start debugger: {e}")),
+                    Err(e)=>self.debug_failed(e, super::debugtools::Retry::Config(i)),
                 }
                 return;
             }
@@ -1096,7 +1096,7 @@ impl App {
                     self.note_config_started(c); self.ide.dap = Some(d);
                     self.bottom_tool = Some(Tool::Debug);
                 }
-                Err(e) => self.flash(format!("Cannot start debugger: {e}")),
+                Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
             }
             return;
         }

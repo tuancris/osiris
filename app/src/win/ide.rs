@@ -361,15 +361,24 @@ impl App {
             let o = project.join("odoo-bin");
             o.is_file().then_some(o)
         });
-        if let Some(path)=file.as_ref().filter(|p|p.extension().is_some_and(|e|matches!(e.to_string_lossy().to_ascii_lowercase().as_str(),"go"|"dll"|"rb"|"php"|"java"|"js"|"mjs"|"cjs"|"ts"|"mts"|"cts"))){
+        // Rust, C/C++ and Maven/Gradle Java are built with debug info first (off the UI thread).
+        if let Some(path) = file.clone() {
+            if self.build_then_debug(&path, &project) {
+                return;
+            }
+        }
+        if let Some(path)=file.as_ref().filter(|p|p.extension().is_some_and(|e|matches!(e.to_string_lossy().to_ascii_lowercase().as_str(),"go"|"dll"|"exe"|"rb"|"php"|"java"|"js"|"mjs"|"cjs"|"ts"|"mts"|"cts"))){
+            if let Some(mut d) = self.ide.dap.take() {
+                d.stop();
+            }
             match Dap::compiled(path,&[],&[],&project,self.ide.breakpoints.clone(),self.notify()){
                 Ok(d)=>{self.ide.dap=Some(d);self.bottom_tool=Some(Tool::Debug);}
-                Err(e)=>self.flash(format!("Cannot start debugger: {e}")),
+                Err(e)=>self.debug_failed(e, super::debugtools::Retry::Current),
             }
             return
         }
         let Some(file) = file.filter(|p| p.extension().is_some_and(|e| e == "py") || p.ends_with("odoo-bin")) else {
-            self.flash("Debug Python, Ruby, PHP, Java, Node.js, Go or a .NET DLL. For Rust/C/C++ select the .exe in Program.");
+            self.flash("Open a Python, Java, JavaScript/TypeScript, Go, C#, Rust, C/C++, PHP or Ruby file to debug it");
             return;
         };
         let Some((_, mut args)) = command_for(&project, &file) else { return };
@@ -385,7 +394,7 @@ impl App {
                 self.ide.dap = Some(d);
                 self.bottom_tool = Some(Tool::Debug);
             }
-            Err(e) => self.flash(format!("Cannot start debugger: {e}")),
+            Err(e) => self.debug_failed(e, super::debugtools::Retry::Current),
         }
     }
 
