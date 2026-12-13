@@ -6574,6 +6574,7 @@ dependencies = [
  "embed-resource",
  "ide-core",
  "ide-language",
+ "ide-run",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

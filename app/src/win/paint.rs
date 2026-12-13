@@ -184,7 +184,8 @@ impl App {
         self.hit(pr, Hit::ProjectWidget);
         x += pw + 10.0;
 
-        if let Some(branch) = self.branch.clone() {
+        let tb = |k: &str| crate::state::get(&format!("toolbar.{k}")).as_deref() != Some("0");
+        if let Some(branch) = self.branch.clone().filter(|_| tb("vcs")) {
             let tw = self.gfx.measure(&branch, Font::Ui13);
             let bw = 10.0 + 16.0 + 6.0 + tw + 6.0 + 12.0 + 6.0;
             let br = R::new(x, by, bw, 30.0);
@@ -218,11 +219,16 @@ impl App {
         self.button_bg(sr, Hit::Settings, 6.0);
         self.gfx.icon(icons::SETTINGS, dark, rx + 5.0, by + 5.0, 20.0);
         self.hit(sr, Hit::Settings);
-        rx -= 10.0 + 30.0;
-        let qr = R::new(rx, by, 30.0, 30.0);
-        self.button_bg(qr, Hit::Search, 6.0);
-        self.gfx.icon(icons::SEARCH, dark, rx + 5.0, by + 5.0, 20.0);
-        self.hit(qr, Hit::Search);
+        if tb("search") {
+            rx -= 10.0 + 30.0;
+            let qr = R::new(rx, by, 30.0, 30.0);
+            self.button_bg(qr, Hit::Search, 6.0);
+            self.gfx.icon(icons::SEARCH, dark, rx + 5.0, by + 5.0, 20.0);
+            self.hit(qr, Hit::Search);
+        }
+        if !tb("run") {
+            return;
+        }
 
         let running = self.runner.is_running();
         // Debug, then Run (or Stop + Rerun while running), then the config chooser.

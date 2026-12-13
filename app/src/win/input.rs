@@ -1087,6 +1087,10 @@ impl App {
     }
 
     pub fn is_caption(&self, x: f32, y: f32) -> bool {
+        // While a menu or dialog is open the title bar must still deliver clicks (to close it).
+        if self.menu.is_some() || self.dialog.is_some() {
+            return false;
+        }
         y < TITLE_H && matches!(self.hit_at(x, y), Some(Hit::Caption) | None)
     }
 }
