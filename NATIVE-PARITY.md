@@ -4,16 +4,34 @@ Mốc kiểm tra 13/12/2026. Phạm vi là giao diện Windows trong app/src/win
 
 ## Cửa sổ công cụ
 
-Đối chiếu Tool::ALL trong tools.rs với các nhánh vẽ riêng trong paint.rs và hàm create trong panels/*.rs. Trong 35 mục của Osiris, 21 có giao diện riêng, 14 còn thiếu panel. Một vài thao tác tương ứng vẫn có thể dùng qua menu hoặc editor.
+Cả 35 mục trong Tool::ALL đều có giao diện Win32. Project, Run, Debug và Problems có nhánh vẽ riêng. 31 mục khác sử dụng Panel. Bài kiểm thử registry kiểm tra việc tạo panel, không đo độ tương đồng giao diện.
 
-| Nhóm | Đã có giao diện | Chưa nối panel |
+| Nhóm | Cửa sổ |
+| --- | --- |
+| Workbench | Project, Notifications |
+| Chạy và kiểm tra | Run, Debug, Terminal, Problems, Unit Tests, Build, Services, Coverage, Profiler |
+| Database | Database, Database Output |
+| Điều hướng | Find, Find Usages, TODO, Bookmarks, Structure, Hierarchy, Documentation, Duplicates, Inspection Results |
+| Python | Python Console, Python Packages, Plots, Jupyter Variables |
+| VCS và tích hợp | Git, Commit, Pull Requests, GitHub Issues, GitHub Actions, Remote Host, GraphQL, Logcat, NuGet |
+
+### Phạm vi 13 panel mới
+
+Mở từ menu hoặc dấu … trên thanh bên. Bấm nút trong panel để chạy. Lệnh dùng thư mục project và công cụ trên PATH. Chỉ chạy mã và kết nối kernel mà bạn tin cậy. Khi đổi project, Osiris dừng các phiên của 13 panel và xóa kết quả khỏi giao diện.
+
+| Công cụ | Đã nối | Còn thiếu so với bản gốc |
 | --- | --- | --- |
-| Workbench | Project, Notifications | |
-| Chạy và kiểm tra | Run, Debug, Terminal, Problems, Unit Tests | Build, Services, Coverage, Profiler |
-| Database | Database, Database Output | |
-| Điều hướng | Find, Find Usages, TODO, Bookmarks, Structure, Hierarchy, Documentation, Duplicates, Inspection Results | |
-| Python | Python Console, Python Packages | Plots, Jupyter Variables |
-| VCS và tích hợp | Git | Commit, Pull Requests, GitHub Issues, GitHub Actions, Remote Host, GraphQL, Logcat, NuGet |
+| Build | Nhận dạng project, nhập lệnh trực tiếp, xem log và dừng | Cây lỗi và nhảy tới vị trí lỗi |
+| Services | Trạng thái Run và danh sách Docker qua docker ps | Quản lý container, thống kê |
+| Coverage | Chạy file Python với coverage.py và xem bảng theo file, nhấp đúp mở file | Nhiều bộ kết quả, tô dòng trong editor |
+| Profiler | Bảng hàm cProfile theo tổng thời gian | Flame graph và cây lời gọi |
+| Plots | Chạy script riêng với matplotlib Agg, xem tối đa 8 hình đang mở khi kết thúc | Tự nhận hình từ Run, Debug, Console và phóng to |
+| Jupyter Variables | Đọc biến kernel Python cục bộ đang chạy bằng jupyter_client, nhập đường dẫn JSON | Tự nhận kernel của notebook đang chọn |
+| Pull Requests, GitHub Issues, GitHub Actions | gh CLI đã đăng nhập, lấy tối đa 100 mục của repo, tìm hoặc lọc, nhấp đúp sao chép ô | Review, thay đổi trạng thái và job logs |
+| Remote Host | Liệt kê một thư mục máy POSIX qua OpenSSH dùng khóa hoặc agent | Cây SFTP, FTP, tải tệp lên và xuống |
+| GraphQL | POST truy vấn qua curl, Ctrl+Enter để gửi, xem JSON | Schema, biến và quản lý xác thực |
+| Logcat | adb, serial tùy chọn, lọc tag và mức log, Start và Stop | Chọn thiết bị từ danh sách, lọc theo tiến trình |
+| NuGet | dotnet list package và dotnet package search | Cài đặt, cập nhật và gỡ |
 
 Các đăng ký registerToolWindow trong src/features của bản gốc còn có Agents, Endpoints, Maven, Gradle, sbt, Flutter Property Editor, Flutter Widget Preview, Ports và Compare. Các mục này chưa có mục riêng trong Tool::ALL. Một số mục chỉ xuất hiện theo dự án hoặc plugin.
 
@@ -58,3 +76,102 @@ Chạy cargo test --locked -p osiris. Để chạy cả ba bài tích hợp Pyth
 - SQLite có General, Options và Advanced. JDBC, DuckDB và Snowflake có thêm Schemas. Các loại còn lại có cả SSH/SSL.
 - DuckDB cần hồ sơ JDBC đã cài. Có thể nhập đường dẫn, chọn tệp, mở in-memory, khai báo DuckLake hiện có hoặc nhập URL. Chưa có quy trình tạo catalog DuckLake mới.
 - Chưa đối chiếu đầy đủ quản lý driver JDBC, gợi ý thuộc tính, mẫu chọn schema trên server và cấu hình tunnel ngoài.
+
+## Kiểm tra luồng native ngày 13/12/2026
+
+- Run widget theo ConfigChooser.tsx. Chọn cấu hình trên thanh tiêu đề, tìm kiếm, ghim, Recent, Edit và Delete. Alt+Shift+F10/F9 mở danh sách Run/Debug. Shift+F10/F9 dùng cấu hình đã chọn.
+- Commit (Ctrl+K) hiển thị thay đổi và cho chọn từng tệp. Nhấp đúp để xem Diff. Commit dùng toàn bộ nội dung đã lưu của tệp được chọn, kể cả khi chỉ một phần tệp đã stage. Chưa có chọn từng hunk, stash hay kiểm tra trước commit như bản tham chiếu.
+- Git (Alt+9) hiển thị tối đa 300 commit, lọc nhánh cục bộ và xem tệp trong commit. Diff hỗ trợ hai cột, unified và bỏ qua khoảng trắng. Chưa hỗ trợ sửa trực tiếp trong Diff, đồ thị merge hay diff nhị phân.
+- Terminal (Alt+F12) dùng ide-terminal và bộ phân tích vte, tạo phiên khi mở. Có nhiều tab và cuộn lịch sử. Chưa hỗ trợ đầy đủ màu ANSI, alternate screen và chọn văn bản bằng chuột.
+- Editor hỗ trợ Alt+J, Alt+Shift+J, Ctrl+Alt+Shift+J, Alt+Shift+click, Ctrl +/- và Ctrl+Shift +/-. Gấp khối dựa trên thụt lề hoặc dấu ngoặc. Chưa có đầy đủ hành vi của CodeMirror.
+
+## Kiểm thử Windows mở rộng ngày 13/12/2026
+
+`native_tool_frames` tạo cửa sổ Win32 ẩn và vẽ từng công cụ bằng Direct2D ở 900×640 và 1440×900, sáng và tối. Bài này kiểm tra tiêu đề trong khung và tọa độ hữu hạn. Nó không bấm tất cả nút, không gọi `opened` và không so sánh ảnh từng pixel.
+
+| Công cụ | Đã kiểm tra ngoài bước vẽ | Phạm vi còn thiếu |
+| --- | --- | --- |
+| Project, Find, TODO, Duplicates | Thứ tự tệp, tìm và thay, dò comment, phân tích cả nội dung chưa lưu | Dự án rất lớn, ổ mạng |
+| Structure, Documentation, Hierarchy, Find Usages | basedpyright trả symbol, hover, hàm gọi và tham chiếu | Language server ngoài Python |
+| Bookmarks, Notifications, Problems, Inspection Results | Vẽ khung | Cần kiểm thử tương tác và lưu trạng thái |
+| Run, Debug | Runner chạy Java, JS, PHP, Python, Go, Rust, npm. debugpy dừng breakpoint | Debug ngoài Python, không đảm bảo mọi framework |
+| Terminal, Commit, Git | Shell giữ trạng thái, Git thật bảo toàn staging tệp khác | Terminal toàn màn hình, Git remote |
+| Build | Lệnh Cargo, đọc vị trí Rust, Java, C# | Chưa hỗ trợ mọi định dạng compiler, chưa so pixel |
+| Database, Database Output | SQLite, PostgreSQL 16, MariaDB 11.4, DuckDB, H2. Mẫu MySQL chạy trên MariaDB | Chưa thử máy chủ MySQL riêng hoặc toàn bộ 22 đích |
+| Python Console, Python Packages, Unit Tests | Python, danh sách package, pytest | Các môi trường conda, nhiều interpreter |
+| Coverage, Plots, Profiler, Jupyter Variables | Script thử và kernel cục bộ | Cần kiểm tra tương tác trên dữ liệu lớn |
+| GraphQL, NuGet | HTTP loopback và lệnh .NET SDK tìm package, liệt kê package | Auth và nguồn riêng |
+| Pull Requests, GitHub Issues, GitHub Actions, Services | Lệnh và JSON mẫu | Tài khoản gh và Docker Engine thật |
+| Remote Host, Logcat | Tham số SSH và adb | Chưa thử máy SSH, thiết bị Android |
+
+Chạy `cargo test --locked -p osiris` để kiểm tra cơ bản. Bài `polyglot_live` cần JDK 11+, PHP, Python, Node, npm, Go và Cargo trong PATH của tiến trình test. Bài `maria_live_connection` dùng MariaDB thử riêng ở 127.0.0.1 với database probe và user formtest, biến OSIRIS_TEST_MARIA_PORT và OSIRIS_TEST_MARIA_PASSWORD. Chỉ chạy `--include-ignored` khi các môi trường thử đã sẵn sàng.
+
+DuckLake cần driver hỗ trợ AUTOMATIC_MIGRATION false. JDBC 1.4.2.0 không nhận tùy chọn này. Đã kiểm tra thành công tạo catalog mới, từ chối tạo đè và mở lại chỉ đọc với JDBC 1.5.6.0 và JDK 21. Đặt DUCKDB_JDBC_JAR rồi chạy `cargo test -p ide-db --locked --test integration jdbc::duck -- --ignored`. Kết quả này áp dụng cho backend.
+
+Kiểm tra bổ sung trong native_tool_frames dùng một project Rust tạm có lỗi kiểu dữ liệu ở dòng 2. Bài test chạy Cargo qua panel Build, đợi mục lỗi xuất hiện, gọi xử lý nhấp đúp và xác nhận editor mở đúng tệp, đúng dòng. Với Notifications, bài test tạo thông báo, mở panel để đánh dấu đã đọc và xóa lịch sử. Còn thiếu thử từng hành động trong thông báo.
+
+Trong 28 bài backend bị bỏ qua theo mặc định, đã chạy riêng 14 bài với môi trường phù hợp, gồm DuckDB, DuckLake, JDBC, phiên PostgreSQL, truy vấn workspace và .NET F# / VB. Một số bài backend tự trả về nếu thiếu máy chủ, nên số báo đạt của cargo không dùng để xác nhận kết nối từng nhà cung cấp.
+
+## Kiểm thử mở rộng trên Windows ngày 13/12/2026
+
+Kết quả dưới đây cập nhật các hàng Run, Debug, Remote và Database ở trên. Kiểm thử tự động gọi logic Rust của Osiris, chưa kiểm tra thủ công mọi nút trên Win32.
+
+| Phạm vi | Kết quả và giới hạn |
+| --- | --- |
+| Debug Python | debugpy dừng trong module, tiếp tục đến khi kết thúc. |
+| Debug Go | Delve 1.25.2 và Go 1.24.5. Tệp .go đơn lẻ hoặc Go Build có Run after build và không có Go tool arguments. Cần dlv.exe và go.exe trên PATH. |
+| Debug C# | netcoredbg 3.2 và .NET 8. Dùng Program với executable dotnet, đối số đầu tiên là đường dẫn DLL đã build và có PDB. Cần netcoredbg.exe và runtime tương ứng. Chưa tự build từ .csproj. |
+| Kiểm thử DAP | Với Go và C#, dừng đúng dòng, đọc Watch answer bằng 41, Step Over, đọc 42, Continue đến khi kết thúc. Chưa xác nhận Debug Java, Node.js, PHP hay các runtime khác. |
+| SSH | OpenSSH kết nối máy chủ AsyncSSH trên loopback, kiểm tra host key, khóa người dùng và dấu nháy trong đường dẫn. Máy chủ kiểm tra câu lệnh và trả danh sách mẫu. Chưa thử truyền tệp. |
+| Docker | Docker CLI 27.5.1 gọi API mô phỏng 1.47 để liệt kê, lọc theo tên và trả danh sách rỗng. Chưa chạy container, build image hay Compose trên Engine thật. |
+| GitHub | Kiểm tra cờ và trường JSON theo gh 2.78, đọc API công khai của cli/cli riêng. Chưa có phiên gh đã đăng nhập để kiểm tra end-to-end. |
+
+### Mức kiểm tra 22 mẫu Database
+
+Tất cả 22 mẫu đã qua kiểm tra tạo, sửa và mở lại. Các thử nghiệm tương thích bên dưới tắt SSL, dùng cổng loopback và tài khoản ngắn hạn. Chúng không xác nhận TLS, đăng nhập hoặc SQL đặc thù của nhà cung cấp.
+
+| Mẫu | Đích đã dùng |
+| --- | --- |
+| PostgreSQL, MariaDB, MySQL | PostgreSQL 16, MariaDB 11.4.5, MySQL Community 8.4.11 tương ứng. Thử mật khẩu sai và đúng, kiểm tra Test không tự lưu, lưu và đọc lại, SELECT 42, schema, ngắt kết nối. |
+| SQLite, DuckDB, Custom JDBC | SQLite cục bộ, DuckDB JDBC 1.5.6.0 và JDBC với H2, SQLite. Bao gồm kiểm thử backend riêng. |
+| Amazon Redshift, CockroachDB, Greenplum, Neon, Supabase, TimescaleDB, YugabyteDB | PostgreSQL 16 tạm, cùng chuỗi thao tác trên. |
+| Amazon Aurora MySQL, OceanBase, SingleStore, StarRocks, TiDB | MariaDB 11.4.5 tạm, cùng chuỗi thao tác trên. |
+| Microsoft SQL Server, Oracle, Snowflake | Chưa xác nhận kết nối thành công tới máy chủ thật. |
+
+### Kết quả chạy lại
+
+- 105 bài ứng dụng gồm 104 bài chạy tuần tự và 1 bài CLI dùng máy chủ tạm riêng. Bài Diff 60.000 dòng vượt ngưỡng 3 giây một lần khi chạy song song với build, sau đó đạt ba lần độc lập và trong bộ tuần tự. Không thay đổi ngưỡng.
+- Backend có 873 bài đạt trong lượt mặc định. 19 bài bổ sung đạt với môi trường riêng, gồm 10 JDBC, 2 DuckDB và workspace, 2 phiên PostgreSQL, 1 F# và VB, 3 Maven và Gradle, 1 Windows Credential Manager. Tổng 892 bài backend. Lượt sau đã đạt thêm 8 bài, còn 2 bài Snowflake cần tài khoản thật.
+- Maven 3.9.11 và Gradle 8.14.3 trên JDK 21 đã đóng gói WAR thành công khi cache có ký tự Unicode. Trên Windows, thư mục cache dùng bí danh ngắn nếu hệ thống tệp hỗ trợ. Chưa xác nhận trên ổ đĩa tắt tên 8.3.
+- Kiểm thử máy chủ dùng dữ liệu tạm. Không dùng thông tin kết nối của người dùng. Các adapter, CLI và bộ máy chủ tải riêng cho đợt kiểm thử không nằm trong gói ứng dụng.
+
+### Kiểm thử bổ sung ngày 13/12/2026
+
+- ClickHouse 25.8.12.129 chạy trong QEMU. Hai bài có tên cloud dùng HTTPS qua proxy TLS cục bộ với CA riêng qua CLICKHOUSE_TEST_CA_FILE. Chưa kiểm thử dịch vụ ClickHouse Cloud.
+- Đã thử trạng thái phiên HTTP, bảng tạm và DDL, hai console đồng thời, hủy truy vấn, đọc metadata và kết quả qua JDBC 0.9.2 kèm slf4j-api 2.0.17.
+- Ba bài workspace kiểm tra giới hạn, độ chính xác và JOIN giữa ClickHouse, PostgreSQL 16, SQLite và DuckDB JDBC 1.5.6.0. Đã chạy cả fixture_writer và fixture_strict cho bài đọc nguồn.
+- Bộ mặc định ide-db đạt 294 bài unit và 76 bài tích hợp. Chạy riêng 8 bài ClickHouse đều đạt.
+- Hai bài Snowflake dừng ở bước đọc OSIRIS_TEST_SNOWFLAKE_ACCOUNT. Cần thêm OSIRIS_TEST_SNOWFLAKE_USER và OSIRIS_TEST_SNOWFLAKE_KEY_FILE trỏ tới khóa đã đăng ký cho tài khoản thử. Không lưu khóa vào kho mã.
+## Native Debug on Windows
+
+Adapters start only when debugging. No adapter is bundled with the editor.
+
+| Entry point | Runtime and adapter | Tested scope |
+|---|---|---|
+| Current .js or .ts, Node configuration with default interpreter and options | Node 22.16 and standalone js-debug 1.100.0, OSIRIS_JS_DEBUG points to src/dapDebugServer.js | Single Node target, erasable TypeScript syntax |
+| Program with absolute path to a native .exe | CodeLLDB 1.12.3, codelldb.exe on PATH with sibling LLVM distribution | C, C++ and Rust built with debug symbols, no automatic rebuild |
+| Current .java | JDK 21, OSIRIS_JAVA_DEBUG points to the folder built with python java/osiris-debug/build.py NEW_DIRECTORY | Single default-package class named after the file, local variable names in Watch |
+| Current .php | PHP CLI 8.3 with Xdebug 3, Node, OSIRIS_PHP_DEBUG points to out/phpDebug.js from xdebug.php-debug 1.40.2 | Local CLI, Watch uses $answer |
+| Current .rb | Ruby 4.0.10 with debug 1.11.1 | Local script via rdbg loopback |
+| Current .go | Go and Delve on PATH | Single source file |
+| Program with dotnet followed by DLL path | .NET 8 and netcoredbg on PATH | C# Debug assembly and portable PDB |
+| Python | Python interpreter with debugpy | Module breakpoint and environment |
+
+To rerun, copy fixtures/osiris-dap to a clean temporary directory. Set OSIRIS_DAP_FIXTURES to that absolute path and OSIRIS_TEST_PYTHON to the Python executable. In that directory run these commands in an x64 MSVC developer shell.
+
+    cl /Zi /Od ctest.c
+    cl /Zi /Od cpptest.cpp
+    rustc -g probe.rs
+    dotnet build probe.csproj --disable-build-servers
+
+From the repository root run cargo test --locked -p osiris model::dap -- --ignored --test-threads=1. The probes check breakpoint location, Watch 41, Step Over, Watch 42 and Continue to termination. The separate Python probe checks a breakpoint and continuation. These exercise the Rust DAP client independently of the Windows UI. They do not cover every project type, remote debugging, exception handling or multiple simultaneous targets.

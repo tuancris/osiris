@@ -172,7 +172,7 @@ fn windows_child_path_with(
 
 /// The 8.3 form of `dir`, when the volume has one.
 #[cfg(windows)]
-fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
+pub fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 

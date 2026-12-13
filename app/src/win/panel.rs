@@ -63,6 +63,7 @@ pub trait Panel: Any {
 }
 
 pub trait Dialog: Any {
+    fn chromeless(&self)->bool{false}
     fn source_form(&self) -> bool { false }
     fn floating(&self) -> Option<R> { None }
     fn title(&self) -> String;
@@ -114,7 +115,7 @@ impl App {
         self.popup = None;
         self.ide.comp = None;
         self.dialog = Some(d);
-        self.focus_before_dialog = Some(self.focus);
+        if self.focus != Focus::Dialog { self.focus_before_dialog = Some(self.focus); }
         self.focus = Focus::Dialog;
     }
 

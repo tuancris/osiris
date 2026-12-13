@@ -103,6 +103,12 @@ fn groovy_literal(s: &str) -> String {
 
 pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResult<WebBuild> {
     fs::create_dir_all(cache)?;
+    // Older Windows Java launchers replace non-ANSI command line characters with '?'.
+    // Pass an existing directory alias to Maven and Gradle, retaining the original cache.
+    #[cfg(windows)]
+    let alias = (!cache.to_string_lossy().is_ascii()).then(|| ide_core::process::short_path(cache)).flatten();
+    #[cfg(windows)]
+    let cache = alias.as_deref().unwrap_or(cache);
     let manifest = cache.join("artifact-path.txt");
     // A failed build must never silently reuse an older archive manifest.
     if manifest.exists() {

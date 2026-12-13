@@ -22,7 +22,7 @@ tracing.workspace = true
 parking_lot.workspace = true
 notify.workspace = true
 futures.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["mysql-rsa"] }
 tiberius.workspace = true
 oracledb.workspace = true
 bb8.workspace = true

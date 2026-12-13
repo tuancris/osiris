@@ -31,7 +31,8 @@ impl Console {
     pub fn push(&mut self, s: Stream, line: String) {
         self.lines.push((s, line));
         if self.lines.len() > MAX_LINES {
-            let drop = self.lines.len() - MAX_LINES;
+            // Amortize shifting the contiguous log during sustained output.
+            let drop = (self.lines.len() - MAX_LINES).max(256);
             self.lines.drain(..drop);
         }
         self.revision += 1;
@@ -193,6 +194,18 @@ impl Runner {
                     .join(" ");
                 c.push(Stream::System, format!("{prefix}{cmd}"));
             }
+            // CreateProcess does not search PATHEXT for Windows package-manager shims.
+            #[cfg(windows)]
+            let program = match program.to_str() {
+                Some(name @ ("npm" | "pnpm" | "yarn" | "mvn" | "gradle" | "composer"))
+                    if std::env::var_os("PATH").is_some_and(|paths| {
+                        std::env::split_paths(&paths).any(|dir| dir.join(format!("{name}.cmd")).is_file())
+                    }) =>
+                {
+                    PathBuf::from(format!("{name}.cmd"))
+                }
+                _ => program,
+            };
             let mut cmd = Command::new(&program);
             cmd.args(&args)
                 .current_dir(cwd)
@@ -347,6 +360,13 @@ pub fn command_for(project: &Path, file: &Path) -> Option<(PathBuf, Vec<String>)
     match ext.as_str() {
         "rs" if project.join("Cargo.toml").is_file() => Some(("cargo".into(), vec!["run".into()])),
         "js" | "mjs" | "cjs" => Some(("node".into(), vec![f])),
+        "java" => Some(("java".into(), vec![f])),
+        "jar" => Some(("java".into(), vec!["-jar".into(), f])),
+        "php" => Some(("php".into(), vec![f])),
+        "rb" => Some(("ruby".into(), vec![f])),
+        "go" => Some(("go".into(), vec!["run".into(), f])),
+        "lua" => Some(("lua".into(), vec![f])),
+        "pl" => Some(("perl".into(), vec![f])),
         "ps1" => Some(("powershell".into(), vec!["-NoProfile".into(), "-File".into(), f])),
         "bat" | "cmd" => Some(("cmd".into(), vec!["/C".into(), f])),
         "sh" => Some(("bash".into(), vec![f])),
@@ -423,4 +443,75 @@ fn compound_stop_restart_and_failed_spawn() {
     assert!(c.lines.iter().any(|(_, l)| l == "[ok] 123"));
     assert!(c.lines.iter().any(|(_, l)| l.starts_with("[bad] Cannot start")));
     assert!(!c.lines.iter().any(|(_, l)| l.starts_with("[old]")));
+}
+
+#[test]
+#[ignore = "requires JDK 11+, PHP, Node, npm, Ruby, Go, .NET 8 SDK and Cargo on PATH"]
+fn polyglot_live() {
+    let dir = std::env::temp_dir().join(format!("osiris live {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |prog: PathBuf, args: Vec<String>| {
+        let r = Runner::new();
+        r.start("smoke".into(), prog.clone(), args, &dir, Arc::new(|| {}));
+        for _ in 0..1200 {
+            if !r.is_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if r.is_running() {
+            r.stop();
+            panic!("timeout {prog:?}")
+        }
+        let c = r.console.lock();
+        for expected in ["probe42", "Process finished with exit code 0"] {
+            assert!(
+                c.lines.iter().any(|(_, l)| l.trim() == expected),
+                "{prog:?}: {:?}",
+                c.lines.iter().map(|x| &x.1).collect::<Vec<_>>()
+            );
+        }
+    };
+    for (name, src) in [
+        ("Main.java", r#"class Main { public static void main(String[] a){System.out.println("probe42");} }"#),
+        ("test script.php", r#"<?php echo "probe42\n";"#),
+        ("test script.js", "console.log('probe42')"),
+        ("test script.rb", "puts 'probe42'"),
+        ("test.mjs", "console.log('probe42')"),
+        ("test.cjs", "console.log('probe42')"),
+        ("test.py", "print('probe42')"),
+        ("main.go", "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"probe42\")}"),
+        ("main.rs", "fn main(){println!(\"probe42\");}"),
+    ] {
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='probe'\nversion='0.1.0'\n[[bin]]\nname='probe'\npath='main.rs'\n",
+        )
+        .unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, src).unwrap();
+        let (exe, args) = command_for(&dir, &file).unwrap();
+        run(exe, args);
+    }
+    std::fs::write(dir.join("package.json"), r#"{"scripts":{"build":"node test.cjs"}}"#).unwrap();
+    run("npm".into(), vec!["run".into(), "build".into()]);
+    std::fs::write(
+        dir.join("probe.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>"#,
+    ).unwrap();
+    std::fs::write(dir.join("Program.cs"), r#"System.Console.WriteLine("probe" + (41 + 1));"#).unwrap();
+    run("dotnet".into(), vec!["run".into(), "--disable-build-servers".into(), "--project".into(), "probe.csproj".into()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bounded_console_preserves_tail() {
+    let r = Runner::new();
+    let mut c = r.console.lock();
+    for i in 0..100_000 {
+        c.push(Stream::Out, i.to_string());
+    }
+    assert!((MAX_LINES - 255..=MAX_LINES).contains(&c.lines.len()));
+    assert_eq!(c.revision, 100_000);
+    assert_eq!(c.lines.last().unwrap().1, "99999");
 }

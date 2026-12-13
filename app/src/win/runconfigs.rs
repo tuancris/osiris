@@ -60,7 +60,11 @@ pub(super) fn debuggable(c: &RunConfig) -> bool {
         && if c.kind.is_empty() {
             true
         } else {
-            c.kind == "python" && c.values.get("runnerArgs").is_none_or(|v| v.trim().is_empty())
+            (c.kind=="program" && c.values.get("program").is_some_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"dotnet"|"dotnet.exe")) && c.values.get("arguments").is_some_and(|v|parse_args(v).first().is_some_and(|a|a.to_ascii_lowercase().ends_with(".dll"))))
+            || (c.kind=="program" && c.values.get("program").is_some_and(|p|p.to_lowercase().ends_with(".exe") && !p.eq_ignore_ascii_case("dotnet.exe") && std::path::Path::new(p).is_absolute()))
+            || (c.kind=="node" && c.values.get("nodeOptions").is_none_or(|v|v.trim().is_empty()) && c.values.get("interpreter").is_none_or(|v|matches!(v.trim(),"node"|"node.exe"|"")) && c.values.get("file").is_some_and(|p|matches!(p.rsplit('.').next(),Some("js"|"ts"|"cjs"|"mjs"|"mts"|"cts"))))
+            || (c.kind=="go" && c.values.get("target").is_some_and(|v|v.ends_with(".go")) && c.values.get("toolArgs").is_none_or(|v|v.trim().is_empty()) && c.values.get("runAfterBuild").is_some_and(|v|v=="true"))
+            || c.kind == "python" && c.values.get("runnerArgs").is_none_or(|v| v.trim().is_empty())
         }
 }
 fn icon(t: &RunType) -> icons::Icon {
@@ -126,7 +130,14 @@ impl Drop for RunConfigsDialog {
         }
     }
 }
+pub(super) fn config_icon(c:&RunConfig)->icons::Icon {by_id(&c.kind).map(icon).unwrap_or(icons::RUN)}
 impl RunConfigsDialog {
+    pub(super) fn select_key(&mut self,key:&str){
+        if let Some(i)=self.configs.iter().position(|c|super::runchooser::key_of(c)==key){
+            self.sel=i;
+            self.load_fields();
+        }
+    }
     // Repainting during a drag should never probe the filesystem for interpreters.
     fn validate(&mut self, project: &std::path::Path) {
         if self.parent.is_some() {
@@ -386,6 +397,9 @@ impl RunConfigsDialog {
         }
         self.baseline = self.configs.clone();
         self.done = id != APPLY;
+        if self.folder.is_none() && let Some(c)=self.configs.get(self.sel){
+            super::runchooser::select_config(&p,&super::runchooser::key_of(c));
+        }
         if matches!(id, RUN | DEBUG) {
             app.run_config(self.sel, id == DEBUG)
         }
@@ -1013,7 +1027,7 @@ impl App {
                             return;
                         }
                     };
-                    self.runner.configured(c.name.clone(), jobs, false, self.notify(), &configs, &project);
+                    self.note_config_started(c); self.runner.configured(c.name.clone(), jobs, false, self.notify(), &configs, &project);
                     self.bottom_tool = Some(Tool::Run);
                     self.console_follow = true;
                 }
@@ -1029,12 +1043,27 @@ impl App {
             }
         };
         if debug && !debuggable(&c) {
-            self.flash("Debug requires a local Python configuration with debugpy and no stream redirection or runner arguments");
+            self.flash("Debug a local Python script, Node file with default options, Go file, dotnet DLL or absolute native .exe without stream redirection");
             return;
         }
         if debug {
             if let Some(mut d) = self.ide.dap.take() {
                 d.stop();
+            }
+            if matches!(c.kind.as_str(),"go"|"program"|"node") {
+                let (path,rest)=if c.kind=="program" && py.is_absolute() {
+                    (py.clone(),args.as_slice())
+                }else{
+                    let i=usize::from(c.kind=="go");
+                    let Some(entry)=args.get(i) else {self.flash("Missing debug entry point");return};
+                    (cwd.join(entry),&args[i+1..])
+                };
+                if !path.is_file(){self.flash(format!("Missing debug entry point: {}",path.display()));return}
+                match Dap::compiled(&path,rest,&env,&cwd,self.ide.breakpoints.clone(),self.notify()){
+                    Ok(d)=>{self.note_config_started(c);self.ide.dap=Some(d);self.bottom_tool=Some(Tool::Debug);}
+                    Err(e)=>self.flash(format!("Cannot start debugger: {e}")),
+                }
+                return;
             }
             let module = args.first().is_some_and(|s| s == "-m");
             let Some(script) = args.get(module as usize) else {
@@ -1064,14 +1093,14 @@ impl App {
                 adapter,
             ) {
                 Ok(d) => {
-                    self.ide.dap = Some(d);
+                    self.note_config_started(c); self.ide.dap = Some(d);
                     self.bottom_tool = Some(Tool::Debug);
                 }
                 Err(e) => self.flash(format!("Cannot start debugger: {e}")),
             }
             return;
         }
-        self.runner.configured(
+        self.note_config_started(c); self.runner.configured(
             c.name.clone(),
             vec![(c.name.clone(), (py, args, cwd, env))],
             false,
@@ -1105,4 +1134,24 @@ mod dialog_tests {
         assert_eq!(resized(r, MOVE, -400., 900., 1200., 800.), R::new(0., 208., 860., 592.));
         assert_eq!(resized(r, RIGHT, 900., 900., 1200., 800.).w, 1150.);
     }
+}
+
+#[test]
+fn debug_routes_preserve_runtime_and_target(){
+    let mut c=RunConfig{kind:"node".into(),..Default::default()};
+    c.values.insert("file".into(),"src/test.ts".into());
+    assert!(debuggable(&c));
+    c.values.insert("nodeOptions".into(),"--inspect".into());
+    assert!(!debuggable(&c));
+    c.values.clear();
+    c.kind="program".into();
+    c.values.insert("program".into(),r"C:\sample app\test.exe".into());
+    assert!(debuggable(&c));
+    c.values.insert("$target".into(),"docker".into());
+    assert!(!debuggable(&c));
+    c.values.clear();
+    c.values.insert("program".into(),"dotnet.exe".into());
+    assert!(!debuggable(&c));
+    c.values.insert("arguments".into(),"app.dll".into());
+    assert!(debuggable(&c));
 }

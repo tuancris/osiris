@@ -56,7 +56,7 @@ impl App {
         if body.w <= 0. || body.h <= 0. { return None; }
         let line_h = self.gfx.line_h;
         let line = ((y - body.y) / line_h + d.scroll_line).floor().max(0.0) as usize;
-        let line = line.min(d.line_count().saturating_sub(1));
+        let line=d.row_to_line(line);
         let text = d.line_text(line);
         let layout = self.gfx.layout(&wide(&text), super::gfx::Font::Code, line_h)?;
         let mut trailing = windows::core::BOOL(0);
@@ -89,7 +89,7 @@ impl App {
         let d = &mut od.doc;
         let (line, col) = d.line_col(d.caret);
         let view = (body.h / line_h).max(1.0);
-        let l = line as f32;
+        let l = d.line_to_row(line) as f32;
         if l < d.scroll_line {
             d.scroll_line = l;
         } else if l + 1.0 > d.scroll_line + view {
@@ -143,7 +143,7 @@ impl App {
             }
             Drag::VThumb { y0, s0 } => {
                 let body = self.editor_rect;
-                let lines = self.doc().map(|d| d.doc.line_count()).unwrap_or(1) as f32;
+                let lines = self.doc().map(|d| d.doc.row_count()).unwrap_or(1) as f32;
                 let view = body.h / self.gfx.line_h;
                 let content = lines + view - 1.0;
                 let per_px = content / body.h;
@@ -236,6 +236,8 @@ impl App {
                     }
                     return Command::Repaint;
                 }
+                if clicks==1 && mods().alt && mods().shift && let Some(p)=self.pos_at(x,y) && let Some(od)=self.doc_mut(){od.doc.toggle_caret(p);return Command::Repaint;}
+                if let Some(od)=self.doc_mut(){od.doc.collapse_carets(); od.doc.whole_words=false;}
                 if clicks == 1 && mods().ctrl && let Some(p) = self.pos_at(x, y) {
                     if let Some(od) = self.doc_mut() {
                         od.doc.caret = p;
@@ -334,12 +336,12 @@ impl App {
                 let items = self.project_menu();
                 self.open_menu_below(items, r);
             }
-            Some(Hit::Run) => self.run_current(),
+            Some(Hit::Run) => self.run_selected(false),
             Some(Hit::Debug) => {
-                self.debug_current();
+                self.run_selected(true);
             }
             Some(Hit::Stop) | Some(Hit::BottomStop) => self.stop_all(),
-            Some(Hit::BottomRerun) => self.run_current(),
+            Some(Hit::BottomRerun) => self.run_selected(false),
             Some(Hit::Search) => self.open_popup(),
             Some(Hit::Settings) => {
                 let r = self.hit_rect(Hit::Settings);
@@ -363,9 +365,7 @@ impl App {
                 }
             }
             Some(Hit::RunConfig) => {
-                let r = self.hit_rect(Hit::RunConfig);
-                let items = self.run_config_menu();
-                self.open_menu_below(items, r);
+                self.open_config_chooser(super::runchooser::Mode::Select);
             }
             Some(Hit::Branch) => {
                 let r = self.hit_rect(Hit::Branch);
@@ -416,7 +416,7 @@ impl App {
                 if horizontal || shift {
                     od.doc.scroll_x = (od.doc.scroll_x + lines * char_w * 3.0 * if horizontal { -1.0 } else { 1.0 }).max(0.0);
                 } else {
-                    let max = (od.doc.line_count() as f32 - 1.0).max(0.0);
+                    let max = (od.doc.row_count() as f32 - 1.0).max(0.0);
                     od.doc.scroll_line = (od.doc.scroll_line + lines).clamp(0.0, max);
                 }
             }
@@ -453,12 +453,8 @@ impl App {
         *self.slot(t.anchor()) = Some(t);
         self.focus = match t {
             Tool::Project => Focus::Tree,
-            Tool::Terminal => Focus::Console,
+
             Tool::Run | Tool::Debug | Tool::Problems => self.focus,
-            Tool::Git => {
-                self.git_refresh();
-                Focus::Console
-            }
             _ if App::has_panel(t) => Focus::Panel(t),
             _ => self.focus,
         };
@@ -541,6 +537,7 @@ impl App {
         }
         self.last_shift = None;
 
+        if key==VK_ESCAPE && self.focus==Focus::Editor && self.doc_mut().is_some_and(|d|d.doc.collapse_carets()){return (Command::Repaint,true)}
         // Global shortcuts.
         match (m.ctrl, m.shift, m.alt, key) {
             (true, false, true, VK_S) => return (Command::Action(Action::Settings(None)), true),
@@ -584,8 +581,13 @@ impl App {
                 self.flash("All files are saved");
                 return (Command::Repaint, true);
             }
+            (false,true,true,VK_F9 | VK_F10) => {
+                use super::runchooser::Mode;
+                self.open_config_chooser(if key==VK_F9{Mode::Debug}else{Mode::Run});
+                return (Command::Repaint,true)
+            }
             (false, true, false, VK_F10) => {
-                self.run_current();
+                self.run_selected(false);
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_F2) => {
@@ -593,7 +595,7 @@ impl App {
                 return (Command::Repaint, true);
             }
             (false, true, false, VK_F9) => {
-                self.debug_current();
+                self.run_selected(true);
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_F8) => {
@@ -625,11 +627,11 @@ impl App {
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_9) => {
-                self.git_refresh(); self.toggle_tool(Tool::Git);
+                self.toggle_tool(Tool::Git);
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_K) => {
-                self.open_commit();
+                self.show_tool(Tool::Commit);
                 return (Command::Repaint, true);
             }
             (true, true, false, VK_K) => {
@@ -740,7 +742,7 @@ impl App {
         }
         if self.focus == Focus::Editor {
             // Tool windows may claim editor keys (Ctrl+Enter in a SQL console, F11 bookmarks...).
-            let tools: Vec<Tool> = Tool::ALL.into_iter().filter(|t| App::has_panel(*t)).collect();
+            let tools: Vec<Tool> = self.panels.keys().copied().collect();
             for t in tools {
                 if self.with_panel(t, |p, app| p.editor_key(app, vk, &m)).unwrap_or(false) {
                     return (Command::Repaint, true);
@@ -752,7 +754,7 @@ impl App {
             Focus::Popup => self.key_popup(key),
             Focus::Find => self.key_find(key, &m),
             Focus::Tree => self.key_tree(key, &m),
-            Focus::Console => self.key_console(key),
+            Focus::Console => false,
             Focus::Editor => {
                 let v = self.doc().map(|d| d.doc.version);
                 let r = self.key_editor(key, &m);
@@ -877,39 +879,6 @@ impl App {
         true
     }
 
-    fn key_console(&mut self, key: VIRTUAL_KEY) -> bool {
-        if self.bottom_tool == Some(Tool::Git) {
-            match key {
-                VK_RETURN if mods().ctrl => self.git_commit(),
-                VK_RETURN => self.ide.commit_msg.push('\n'),
-                VK_BACK => {
-                    self.ide.commit_msg.pop();
-                }
-                VK_F5 => self.git_refresh(),
-                VK_ESCAPE => self.focus = Focus::Editor,
-                _ => return false,
-            }
-            return true;
-        }
-        if self.bottom_tool != Some(Tool::Terminal) {
-            return false;
-        }
-        match key {
-            VK_RETURN => self.run_terminal_line(),
-            VK_BACK => {
-                self.term_input.pop();
-            }
-            VK_UP => {
-                if let Some(last) = self.term_history.last() {
-                    self.term_input = last.clone();
-                }
-            }
-            VK_ESCAPE => self.focus = Focus::Editor,
-            _ => return false,
-        }
-        true
-    }
-
     fn key_editor(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
         let hwnd = self.hwnd;
         let page = (self.editor_rect.h / self.gfx.line_h).max(1.0) as isize;
@@ -917,18 +886,23 @@ impl App {
         let d = &mut od.doc;
         let (c, s, a) = (m.ctrl, m.shift, m.alt);
         match key {
-            VK_LEFT if c => d.move_word(false, s),
-            VK_RIGHT if c => d.move_word(true, s),
-            VK_LEFT => d.move_horizontal(-1, s),
-            VK_RIGHT => d.move_horizontal(1, s),
+            VK_SUBTRACT | VK_OEM_MINUS if c => { d.refresh_regions(); if s {d.collapse_all()}else{d.collapse_at_caret()} }
+            VK_ADD | VK_OEM_PLUS if c => {if s {d.expand_all()}else{d.expand_at_caret()}}
+            VK_J if a && c && s => {d.select_all_occurrences();}
+            VK_J if a && s => {d.unselect_occurrence();}
+            VK_J if a => {d.add_next_occurrence();}
+            VK_LEFT if c => d.for_each_caret(|d,_| d.move_word(false, s)),
+            VK_RIGHT if c => d.for_each_caret(|d,_| d.move_word(true, s)),
+            VK_LEFT => d.for_each_caret(|d,_| d.move_horizontal(-1, s)),
+            VK_RIGHT => d.for_each_caret(|d,_| d.move_horizontal(1, s)),
             VK_UP if c && !s => d.scroll_line = (d.scroll_line - 1.0).max(0.0),
             VK_DOWN if c && !s => d.scroll_line += 1.0,
             VK_UP if s && a => d.move_lines(false),
             VK_DOWN if s && a => d.move_lines(true),
             VK_UP if c && s => d.move_lines(false),
             VK_DOWN if c && s => d.move_lines(true),
-            VK_UP => d.move_vertical(-1, s),
-            VK_DOWN => d.move_vertical(1, s),
+            VK_UP => d.for_each_caret(|d,_| d.move_vertical(-1, s)),
+            VK_DOWN => d.for_each_caret(|d,_| d.move_vertical(1, s)),
             VK_PRIOR => {
                 d.move_vertical(-page, s);
                 d.scroll_line = (d.scroll_line - page as f32).max(0.0);
@@ -939,11 +913,11 @@ impl App {
             }
             VK_HOME if c => d.doc_start(s),
             VK_END if c => d.doc_end(s),
-            VK_HOME => d.home(s),
-            VK_END => d.end(s),
-            VK_BACK if c => d.delete_word_left(),
-            VK_DELETE if c => d.delete_word_right(),
-            VK_BACK => d.backspace(),
+            VK_HOME => d.for_each_caret(|d,_| d.home(s)),
+            VK_END => d.for_each_caret(|d,_| d.end(s)),
+            VK_BACK if c => d.for_each_caret(|d,_| d.delete_word_left()),
+            VK_DELETE if c => d.for_each_caret(|d,_| d.delete_word_right()),
+            VK_BACK => d.for_each_caret(|d,_| d.backspace()),
             VK_DELETE if s => {
                 let t = d.selected_text();
                 if !t.is_empty() {
@@ -951,23 +925,27 @@ impl App {
                     d.insert("", EditKind::Other);
                 }
             }
-            VK_DELETE => d.delete(),
+            VK_DELETE => d.for_each_caret(|d,_| d.delete()),
             VK_RETURN if s => {
                 d.end(false);
                 d.newline();
             }
-            VK_RETURN => d.newline(),
+            VK_RETURN => d.for_each_caret(|d,_| d.newline()),
             VK_TAB if s => d.unindent(),
             VK_TAB => d.indent_or_tab(),
             VK_A if c => d.select_all(),
             VK_C | VK_INSERT if c => {
-                let t = if d.has_selection() {
+                let t = if d.has_carets(){d.selections_text()}else if d.has_selection() {
                     d.selected_text()
                 } else {
                     let line = d.line_col(d.caret).0;
                     format!("{}\n", d.line_text(line))
                 };
                 sys::clipboard_set(hwnd, &t);
+            }
+            VK_X if c && d.has_carets() => {
+                sys::clipboard_set(hwnd,&d.selections_text());
+                d.for_each_caret(|d,_|if d.has_selection(){d.insert("",EditKind::Other)});
             }
             VK_X if c => {
                 if d.has_selection() {
@@ -981,7 +959,7 @@ impl App {
             }
             VK_V if c => {
                 if let Some(t) = sys::clipboard_get(hwnd) {
-                    d.insert(&t, EditKind::Other);
+                    d.paste_all(&t);
                 }
             }
             VK_Z if c && s => d.redo(),
@@ -1062,13 +1040,7 @@ impl App {
                 }
                 self.ensure_caret_visible();
             }
-            Focus::Console => {
-                if self.bottom_tool == Some(Tool::Terminal) {
-                    self.term_input.push(ch);
-                } else if self.bottom_tool == Some(Tool::Git) {
-                    self.ide.commit_msg.push(ch);
-                }
-            }
+            Focus::Console => return false,
             Focus::Tree => {
                 // Speed search: jump to the next row starting with the typed letter.
                 let lc = ch.to_lowercase().next().unwrap_or(ch);
@@ -1084,7 +1056,7 @@ impl App {
             }
             Focus::Editor => {
                 let Some(od) = self.doc_mut() else { return false };
-                od.doc.type_char(ch);
+                od.doc.type_char_all(ch);
                 self.ensure_caret_visible();
                 self.on_typed(ch);
             }

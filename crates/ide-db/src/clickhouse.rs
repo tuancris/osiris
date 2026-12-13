@@ -1685,6 +1685,7 @@ mod tests {
             host: std::env::var("CLICKHOUSE_TEST_HOST").expect("CLICKHOUSE_TEST_HOST"),
             port: Some(std::env::var("CLICKHOUSE_TEST_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(8443)),
             user: std::env::var("CLICKHOUSE_TEST_USER").expect("CLICKHOUSE_TEST_USER"),
+            ssl_ca_file: std::env::var("CLICKHOUSE_TEST_CA_FILE").unwrap_or_default(),
             ssl: DbSslMode::Require,
             options: DbOptions {
                 time_zone: "UTC".into(),

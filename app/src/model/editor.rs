@@ -1,10 +1,35 @@
-//! Platform-independent editor document: a rope buffer, one caret with a
-//! selection anchor, grouped undo/redo and the editing commands of IDEA's
-//! default keymap. Positions are char indices into the rope.
+//! Platform-independent editor document: a rope buffer, a primary caret with a
+//! selection anchor plus optional secondary carets, grouped undo/redo, folded
+//! regions and the editing commands of IDEA's default keymap. Positions are
+//! char indices into the rope.
+
+pub mod carets;
+
+pub mod fold;
+
 
 use ropey::Rope;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+pub use fold::{Fold, FoldRegion};
+
+/// A secondary caret (multiple carets): position, selection anchor and the column it keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Caret {
+    pub caret: usize,
+    pub anchor: usize,
+    pub goal: Option<usize>,
+}
+
+impl Caret {
+    pub fn at(p: usize) -> Self {
+        Self { caret: p, anchor: p, goal: None }
+    }
+    pub fn range(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Edit {
@@ -13,6 +38,10 @@ struct Edit {
     inserted: String,
     caret_before: (usize, usize),
     caret_after: (usize, usize),
+    /// Edits sharing a group are undone together (multi-caret edits, Replace All…).
+    group: u64,
+    extra_before: Vec<Caret>,
+    extra_after: Vec<Caret>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,6 +70,16 @@ pub struct Document {
     last_time: Option<Instant>,
     pub crlf: bool,
     pub indent: String,
+    /// Secondary carets (Alt+Shift+click, Alt+J, column selection); the primary one is `caret`/`anchor`.
+    pub whole_words: bool,
+    pub extra: Vec<Caret>,
+    /// Collapsed regions, sorted by start line (may nest).
+    pub folds: Vec<Fold>,
+    /// Foldable regions last computed for `regions_version` (gutter markers).
+    pub regions: Vec<FoldRegion>,
+    pub regions_version: u64,
+    group_seq: u64,
+    open_group: Option<u64>,
 }
 
 impl Document {
@@ -79,6 +118,12 @@ impl Document {
             last_time: None,
             crlf,
             indent,
+            whole_words:false, extra: Vec::new(),
+            folds: Vec::new(),
+            regions: Vec::new(),
+            regions_version: 0,
+            group_seq: 0,
+            open_group: None,
         }
     }
 
@@ -158,19 +203,43 @@ impl Document {
 
     // ---------------------------------------------------------------- editing
 
-    fn apply(&mut self, at: usize, remove_len: usize, insert: &str, kind: EditKind) {
+    /// Replaces `remove_len` chars at `at` with `insert` in the rope, keeping folds and
+    /// secondary carets in place. Returns the removed text.
+    fn raw_replace(&mut self, at: usize, remove_len: usize, insert: &str) -> String {
         let removed = self.rope.slice(at..at + remove_len).to_string();
-        let caret_before = (self.caret, self.anchor);
+        let first_line = self.rope.char_to_line(at);
+        let last_line = self.rope.char_to_line(at + remove_len);
         self.rope.remove(at..at + remove_len);
         self.rope.insert(at, insert);
+        let ins = insert.chars().count();
+        if !self.folds.is_empty() {
+            let col = at - self.rope.line_to_char(first_line);
+            let lines_delta = insert.matches('\n').count() as isize - removed.matches('\n').count() as isize;
+            fold::shift(&mut self.folds, first_line, last_line, col, lines_delta, ins as isize - remove_len as isize);
+        }
+        if !self.extra.is_empty() {
+            let end = at + remove_len;
+            let mv = |p: usize| if p >= end { p + ins - remove_len } else if p > at { at + ins } else { p };
+            for c in &mut self.extra {
+                c.caret = mv(c.caret);
+                c.anchor = mv(c.anchor);
+            }
+        }
+        self.version += 1;
+        removed
+    }
+
+    fn apply(&mut self, at: usize, remove_len: usize, insert: &str, kind: EditKind) {
+        let caret_before = (self.caret, self.anchor);
+        let removed = self.raw_replace(at, remove_len, insert);
         let end = at + insert.chars().count();
         self.caret = end;
         self.anchor = end;
         self.goal_col = None;
-        self.version += 1;
         self.redo.clear();
         let now = Instant::now();
-        let merge = kind != EditKind::Other
+        let merge = self.open_group.is_none()
+            && kind != EditKind::Other
             && kind == self.last_kind
             && self.last_time.is_some_and(|t| now.duration_since(t).as_millis() < 1000)
             && !insert.contains('\n');
@@ -190,9 +259,74 @@ impl Document {
                 return;
             }
         }
-        self.undo.push(Edit { at, removed, inserted: insert.to_owned(), caret_before, caret_after: (self.caret, self.anchor) });
+        let group = match self.open_group {
+            Some(g) => g,
+            None => {
+                self.group_seq += 1;
+                self.group_seq
+            }
+        };
+        self.undo.push(Edit { at, removed, inserted: insert.to_owned(), caret_before, caret_after: (self.caret, self.anchor), group, extra_before: Vec::new(), extra_after: Vec::new() });
         self.last_kind = kind;
         self.last_time = Some(now);
+    }
+
+    /// Starts an undo group: every edit until [`Self::end_group`] is undone in one step.
+    pub fn begin_group(&mut self) -> usize {
+        self.group_seq += 1;
+        self.open_group = Some(self.group_seq);
+        self.last_kind = EditKind::Other;
+        self.undo.len()
+    }
+
+    /// Closes the group opened by [`Self::begin_group`] (`mark` is its return value),
+    /// recording the carets before and after for undo/redo.
+    pub fn end_group(&mut self, mark: usize, before: (usize, usize), extra_before: Vec<Caret>) {
+        self.open_group = None;
+        if self.undo.len() > mark {
+            let after = (self.caret, self.anchor);
+            let extra_after = self.extra.clone();
+            let first = &mut self.undo[mark];
+            first.caret_before = before;
+            first.extra_before = extra_before;
+            let last = self.undo.last_mut().unwrap();
+            last.caret_after = after;
+            last.extra_after = extra_after;
+        }
+    }
+
+    /// Replaces several char ranges (sorted, non-overlapping) as one undo step.
+    pub fn replace_ranges(&mut self, edits: &[(usize, usize, String)]) {
+        if edits.is_empty() {
+            return;
+        }
+        let before = (self.caret, self.anchor);
+        let extra_before = self.extra.clone();
+        let mark = self.begin_group();
+        let (c, a) = (self.caret, self.anchor);
+        let mut shift: isize = 0;
+        let mv = |p: usize, edits: &[(usize, usize, String)]| -> usize {
+            let mut d: isize = 0;
+            for (s, e, t) in edits {
+                if *e <= p {
+                    d += t.chars().count() as isize - (*e - *s) as isize;
+                } else if *s < p {
+                    return (*s as isize + d) as usize;
+                }
+            }
+            (p as isize + d) as usize
+        };
+        let (nc, na) = (mv(c, edits), mv(a, edits));
+        for (s, e, t) in edits {
+            let s2 = (*s as isize + shift) as usize;
+            let e2 = (*e as isize + shift) as usize;
+            self.apply(s2, e2 - s2, t, EditKind::Other);
+            shift += t.chars().count() as isize - (*e - *s) as isize;
+        }
+        let n = self.rope.len_chars();
+        self.caret = nc.min(n);
+        self.anchor = na.min(n);
+        self.end_group(mark, before, extra_before);
     }
 
     /// Replaces the selection (or inserts at the caret) with `text`.
@@ -455,27 +589,43 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
-        if let Some(e) = self.undo.pop() {
+        let Some(group) = self.undo.last().map(|e| e.group) else { return };
+        let mut restore = None;
+        while self.undo.last().is_some_and(|e| e.group == group) {
+            let mut e = self.undo.pop().unwrap();
             let n = e.inserted.chars().count();
-            self.rope.remove(e.at..e.at + n);
-            self.rope.insert(e.at, &e.removed);
-            (self.caret, self.anchor) = e.caret_before;
-            self.version += 1;
-            self.last_kind = EditKind::Other;
+            let removed = std::mem::take(&mut e.removed);
+            self.raw_replace(e.at, n, &removed);
+            e.removed = removed;
+            restore = Some((e.caret_before, e.extra_before.clone()));
             self.redo.push(e);
         }
+        if let Some(((c, a), extra)) = restore {
+            (self.caret, self.anchor) = (c, a);
+            self.extra = extra;
+        }
+        self.goal_col = None;
+        self.last_kind = EditKind::Other;
     }
 
     pub fn redo(&mut self) {
-        if let Some(e) = self.redo.pop() {
+        let Some(group) = self.redo.last().map(|e| e.group) else { return };
+        let mut restore = None;
+        while self.redo.last().is_some_and(|e| e.group == group) {
+            let mut e = self.redo.pop().unwrap();
             let n = e.removed.chars().count();
-            self.rope.remove(e.at..e.at + n);
-            self.rope.insert(e.at, &e.inserted);
-            (self.caret, self.anchor) = e.caret_after;
-            self.version += 1;
-            self.last_kind = EditKind::Other;
+            let inserted = std::mem::take(&mut e.inserted);
+            self.raw_replace(e.at, n, &inserted);
+            e.inserted = inserted;
+            restore = Some((e.caret_after, e.extra_after.clone()));
             self.undo.push(e);
         }
+        if let Some(((c, a), extra)) = restore {
+            (self.caret, self.anchor) = (c, a);
+            self.extra = extra;
+        }
+        self.goal_col = None;
+        self.last_kind = EditKind::Other;
     }
 
     // --------------------------------------------------------------- movement
@@ -501,7 +651,7 @@ impl Document {
     pub fn move_vertical(&mut self, delta: isize, extend: bool) {
         let (line, col) = self.line_col(self.caret);
         let goal = *self.goal_col.get_or_insert(col);
-        let target = line as isize + delta;
+        let target = if self.folds.is_empty() { line as isize + delta } else { self.step_visible(line, delta) };
         if target < 0 {
             self.set_caret(0, extend);
         } else if target as usize >= self.rope.len_lines() {

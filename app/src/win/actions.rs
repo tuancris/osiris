@@ -183,8 +183,8 @@ impl App {
             MenuItem::sub(
                 "Run",
                 vec![
-                    m(&format!("Run '{}'", self.run_title()), Action::Menu(RUN)).key("Shift+F10").icon(icons::RUN),
-                    m(&format!("Debug '{}'", self.run_title()), Action::Cmd("run.debug")).key("Shift+F9").icon(icons::DEBUG),
+                    m(&format!("Run '{}'", self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title())), Action::Menu(RUN)).key("Shift+F10").icon(icons::RUN),
+                    m(&format!("Debug '{}'", self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title())), Action::Cmd("run.debug")).key("Shift+F9").icon(icons::DEBUG),
                     m("Stop", Action::Menu(STOP)).key("Ctrl+F2").icon(icons::STOP),
                     MenuItem::sep(),
                     m("Edit Configurations…", Action::Cmd("run.configs")),
@@ -256,28 +256,6 @@ impl App {
             v.push(MenuItem::sep());
             v.push(m("Close Project", Action::Menu(id::CLOSE_PROJECT)));
         }
-        v
-    }
-
-    /// The run configuration chooser.
-    pub fn run_config_menu(&self) -> Vec<MenuItem> {
-        let title = self.run_title();
-        let mut v = vec![
-            m(&format!("Run '{title}'"), Action::Menu(id::RUN)).icon(icons::RUN).key("Shift+F10"),
-            m(&format!("Debug '{title}'"), Action::Cmd("run.debug")).icon(icons::DEBUG).key("Shift+F9"),
-        ];
-        let configs = crate::model::runconfig::load(self.project.as_deref());
-        if !configs.is_empty() {
-            v.push(MenuItem::sep());
-            for (i, c) in configs.iter().enumerate() {
-                v.push(MenuItem::sub(
-                    &c.name,
-                    vec![m("Run", Action::RunConfig(i,false)).icon(icons::RUN), m("Debug", Action::RunConfig(i,true)).enabled(super::runconfigs::debuggable(c)).icon(icons::DEBUG)],
-                ));
-            }
-        }
-        v.push(MenuItem::sep());
-        v.push(m("Edit Configurations…", Action::Cmd("run.configs")));
         v
     }
 
@@ -509,7 +487,6 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::Panel(t, id) => {
             super::with_app(|app| app.with_panel(t, |p, app| p.action(app, id)));
         }
-        Action::RunConfig(i,debug) => {super::with_app(|app|app.run_config(i,debug));}
         Action::Dialog(id) => {
             super::with_app(|app| app.with_dialog(|d, app| d.action(app, id)));
         }
@@ -582,7 +559,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             super::with_app(|app| app.doc_mut().map(|d| d.doc.move_lines(c == "code.linedown")));
         }
         "run.debug" => {
-            super::with_app(|app| app.debug_current());
+            super::with_app(|app| app.run_selected(true));
         }
         "run.configs" => {
             super::with_app(|app| app.open_dialog(Box::new(super::runconfigs::RunConfigsDialog::new(app))));

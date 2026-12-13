@@ -1306,11 +1306,32 @@ mod tests {
     #[test]
     #[ignore = "requires isolated PostgreSQL server with SCRAM"]
     fn postgres_live_connection() {
-        let (mut s, form, mut f) = draft();
+        for label in ["PostgreSQL","Amazon Redshift","CockroachDB","Greenplum","Neon","Supabase","TimescaleDB","YugabyteDB"] {
+            live_server(label,"PG","postgres","public");
+        }
+    }
+    #[test]
+    #[ignore = "requires isolated MariaDB with formtest and database probe"]
+    fn maria_live_connection() {
+        for label in ["MariaDB","Amazon Aurora MySQL","OceanBase (MySQL mode)","SingleStore","StarRocks","TiDB"] {
+            live_server(label, "MARIA", "probe", "probe");
+        }
+    }
+    #[test]
+    #[ignore = "requires isolated Oracle MySQL with formtest and database probe"]
+    fn mysql_live_connection() {
+        live_server("MySQL","MYSQL","probe","probe");
+    }
+    fn live_server(label: &str, key: &str, database: &str, schema: &str) {
+        eprintln!("Testing {label} via {key}");
+        let mut s = (0..22).map(|i| vendors::preset(i).unwrap()).find(|s| vendors::label(s) == label).unwrap();
+        let mut f = ["", "localhost", "", "", "", database].map(TextField::new).to_vec();
+        let form = Form::init(&s, 20, &mut f);
+        f[5].set(database);
         s.ssl = Disable;
-        let pw = std::env::var("OSIRIS_TEST_PG_PASSWORD").unwrap();
+        let pw = std::env::var(format!("OSIRIS_TEST_{key}_PASSWORD")).unwrap();
         f[1].set("127.0.0.1");
-        f[2].set(std::env::var("OSIRIS_TEST_PG_PORT").unwrap());
+        f[2].set(std::env::var(format!("OSIRIS_TEST_{key}_PORT")).unwrap());
         f[3].set("formtest");
         let updated = url(&s, &f);
         f[9].set(updated);
@@ -1339,7 +1360,7 @@ mod tests {
             db.set_password(&s.id, Some(pw), false).await.unwrap();
             let cancel = ide_core::CancellationToken::new();
             assert_eq!(db.execute(&s.id, "SELECT 42", 500, &cancel).await.unwrap().rows[0][0].as_deref(), Some("42"));
-            assert!(db.schemas(&s.id).await.unwrap().contains(&"public".into()));
+            assert!(db.schemas(&s.id).await.unwrap().contains(&schema.into()));
             db.disconnect_source(&s.id).await;
         });
         std::fs::remove_dir_all(dir).unwrap();

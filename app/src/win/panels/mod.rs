@@ -10,11 +10,13 @@ pub(super) use nav::Nav;
 mod notifications;
 mod python;
 mod remote;
+pub(super) use remote::EXTRA;
 
 pub use notifications::NotificationsPanel;
 
 pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
-    notifications::create(tool)
+    if tool==Tool::Terminal{return Some(Box::new(super::terminal::Terminal::default()))}
+    super::vcs::create(tool).or_else(||notifications::create(tool))
         .or_else(|| database::create(tool))
         .or_else(|| nav::create(tool))
         .or_else(|| python::create(tool))
@@ -23,5 +25,5 @@ pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
 
 /// Whether a tool window has an implementation.
 pub fn implemented(tool: Tool) -> bool {
-    create(tool).is_some()
+    !matches!(tool, Tool::Project | Tool::Run | Tool::Debug | Tool::Problems)
 }

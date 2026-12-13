@@ -26,8 +26,8 @@ pub struct Ide {
     pub dap: Option<Dap>,
     pub breakpoints: Breakpoints,
     pub exec_line: Option<(PathBuf, usize)>,
-    pub git_lines: Vec<String>,
-    pub commit_msg: String,
+
+
     pub term_cwd: Option<PathBuf>,
     pub debug_sel: usize,
     pub var_keys: Vec<String>,
@@ -357,12 +357,19 @@ impl App {
             self.flash("Open a project first");
             return;
         };
-        let file = self.doc().and_then(|d| d.doc.path.clone()).filter(|p| p.extension().is_some_and(|e| e == "py") || p.ends_with("odoo-bin")).or_else(|| {
+        let file = self.doc().and_then(|d| d.doc.path.clone()).or_else(|| {
             let o = project.join("odoo-bin");
             o.is_file().then_some(o)
         });
-        let Some(file) = file else {
-            self.flash("The debugger supports Python files");
+        if let Some(path)=file.as_ref().filter(|p|p.extension().is_some_and(|e|matches!(e.to_string_lossy().to_ascii_lowercase().as_str(),"go"|"dll"|"rb"|"php"|"java"|"js"|"mjs"|"cjs"|"ts"|"mts"|"cts"))){
+            match Dap::compiled(path,&[],&[],&project,self.ide.breakpoints.clone(),self.notify()){
+                Ok(d)=>{self.ide.dap=Some(d);self.bottom_tool=Some(Tool::Debug);}
+                Err(e)=>self.flash(format!("Cannot start debugger: {e}")),
+            }
+            return
+        }
+        let Some(file) = file.filter(|p| p.extension().is_some_and(|e| e == "py") || p.ends_with("odoo-bin")) else {
+            self.flash("Debug Python, Ruby, PHP, Java, Node.js, Go or a .NET DLL. For Rust/C/C++ select the .exe in Program.");
             return;
         };
         let Some((_, mut args)) = command_for(&project, &file) else { return };
@@ -420,64 +427,12 @@ impl App {
 
     // ------------------------------------------------------------------ git
 
-    pub fn git_refresh(&mut self) {
-        let Some(p) = self.project.clone() else { return };
-        let (_, mut lines) = git(&p, &["status", "--short", "--branch"]);
-        let (_, log) = git(&p, &["log", "--oneline", "--decorate", "-30"]);
-        lines.push(String::new());
-        lines.push("Log".into());
-        lines.extend(log);
-        self.ide.git_lines = lines;
-    }
-
-    pub fn open_commit(&mut self) {
-        self.git_refresh();
-        self.bottom_tool = Some(Tool::Git);
-        self.focus = Focus::Console;
-    }
-
-    pub fn git_commit(&mut self) {
-        let Some(p) = self.project.clone() else { return };
-        let msg = self.ide.commit_msg.trim().to_string();
-        if msg.is_empty() {
-            self.flash("Enter a commit message");
-            return;
-        }
-        self.save_all();
-        let (ok, out) = git(&p, &["add", "-A"]);
-        let (ok2, out2) = if ok { git(&p, &["commit", "-m", &msg]) } else { (false, out) };
-        if ok2 {
-            self.ide.commit_msg.clear();
-            self.flash(out2.first().cloned().unwrap_or_else(|| "Committed".into()));
-        } else {
-            self.flash(out2.last().cloned().unwrap_or_else(|| "Commit failed".into()));
-        }
-        self.git_refresh();
-        self.branch = std::fs::read_to_string(p.join(".git/HEAD")).ok().map(|h| h.trim().trim_start_matches("ref: refs/heads/").to_string());
-    }
-
     /// Long-running git commands stream into the terminal.
     pub fn git_stream(&mut self, args: &[&str]) {
         let Some(p) = self.project.clone() else { return };
         let git = crate::state::get("git.path").unwrap_or_else(|| "git".into());
         self.terminal.start(format!("git {}", args.join(" ")), git.into(), args.iter().map(|s| s.to_string()).collect(), &p, self.notify());
-        self.bottom_tool = Some(Tool::Terminal);
-    }
-
-    /// Terminal `cd` is handled in-process so it persists between commands.
-    pub fn terminal_cd(&mut self, line: &str) -> bool {
-        let t = line.trim();
-        let Some(rest) = t.strip_prefix("cd ").or_else(|| t.strip_prefix("cd\t")).map(str::trim) else { return false };
-        let base = self.terminal_cwd();
-        let target = if rest == ".." { base.parent().map(Path::to_path_buf).unwrap_or(base.clone()) } else { base.join(rest.trim_matches('"')) };
-        let con = self.terminal.console.clone();
-        if target.is_dir() {
-            con.lock().push(crate::model::run::Stream::System, format!("> {t}"));
-            self.ide.term_cwd = Some(super::app::dunce_canonical(&target));
-        } else {
-            con.lock().push(crate::model::run::Stream::Err, format!("cd: no such directory: {rest}"));
-        }
-        true
+        self.panel::<super::terminal::Terminal,_>(Tool::Terminal,|p,_|p.git_output()); self.bottom_tool = Some(Tool::Terminal);
     }
 
     pub fn terminal_cwd(&self) -> PathBuf {

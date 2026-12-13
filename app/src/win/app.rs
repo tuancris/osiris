@@ -150,6 +150,7 @@ pub struct App {
     pub tree_sel: usize,
     pub tree_scroll: f32,
     pub branch: Option<String>,
+    pub git_colors:HashMap<PathBuf,u32>,
 
     pub docs: Vec<OpenDoc>,
     pub active: usize,
@@ -192,7 +193,7 @@ pub struct App {
     pub terminal: Runner,
     pub console_scroll: f32,
     pub console_follow: bool,
-    pub term_input: String,
+
     pub term_history: Vec<String>,
 
     pub find: Option<String>,
@@ -224,7 +225,7 @@ impl App {
             rows: Vec::new(),
             tree_sel: 0,
             tree_scroll: 0.0,
-            branch: None,
+            branch: None, git_colors: HashMap::new(),
             docs: Vec::new(),
             active: 0,
             tab_scroll: 0.0,
@@ -258,7 +259,7 @@ impl App {
             terminal: Runner::new(),
             console_scroll: 0.0,
             console_follow: true,
-            term_input: String::new(),
+
             term_history: Vec::new(),
             find: None,
             popup: None,
@@ -327,6 +328,7 @@ impl App {
         self.tree = Some(root);
         self.project = Some(dir.clone());
         self.find_scope = None;
+        for tool in super::panels::EXTRA { self.panels.remove(&tool); }
         for tool in [Tool::DatabaseOutput, Tool::PythonConsole, Tool::PythonPackages, Tool::UnitTests] {
             self.panels.remove(&tool);
         }
@@ -341,6 +343,10 @@ impl App {
         self.docs.clear();
         self.active = 0;
         self.branch = read_branch(&dir);
+        self.git_colors.clear();
+        self.panels.remove(&Tool::Commit);
+        self.panels.remove(&Tool::Git);
+        if self.branch.is_some(){self.with_panel(Tool::Commit,|p,a|p.opened(a));}
         self.left_tool = Some(Tool::Project);
         self.focus = Focus::Tree;
         self.refresh_rows();
@@ -532,6 +538,9 @@ impl App {
             super::sys::warn(self.hwnd, "Osiris", &format!("Could not save:\n{}", failed.join("\n")));
         }
         self.lsp_saved();
+        if self.branch.is_some() && self.left_tool==Some(Tool::Commit){
+            self.with_panel(Tool::Commit,|p,a|p.opened(a));
+        }
     }
 
     pub fn rehighlight(&mut self) {
@@ -573,22 +582,6 @@ impl App {
         let cwd = if file.file_name().is_some_and(|n| n == "odoo-bin") { file.parent().unwrap_or(&project).to_path_buf() } else { project.clone() };
         self.runner.start(title, prog, args, &cwd, self.notify());
         self.bottom_tool = Some(Tool::Run);
-        self.console_follow = true;
-    }
-
-    pub fn run_terminal_line(&mut self) {
-        let line = std::mem::take(&mut self.term_input);
-        if line.trim().is_empty() {
-            return;
-        }
-        self.term_history.push(line.clone());
-        self.console_follow = true;
-        if self.terminal_cd(&line) {
-            return;
-        }
-        let cwd = self.terminal_cwd();
-        let (prog, args) = shell_command(&line);
-        self.terminal.start(line, prog, args, &cwd, self.notify());
         self.console_follow = true;
     }
 

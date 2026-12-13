@@ -13,12 +13,14 @@ mod paint;
 mod panel;
 mod panels;
 mod runconfigs;
+mod runchooser;
 mod settings;
 mod sys;
 mod tools;
 mod ui;
 mod update;
 mod vcs;
+mod terminal;
 
 use app::{App, Focus, Hit, WM_FILES_INDEXED, WM_RUN_OUTPUT};
 use input::Command;
@@ -144,24 +146,6 @@ pub fn run(initial: Option<PathBuf>) {
         let mut app = App::new(hwnd, gfx, dark);
         app.apply_editor_font();
         set_dark_frame(hwnd, dark);
-        // A file opens inside the last project when it belongs to it, else in its folder.
-        let reopen = crate::state::get("startup.reopen").as_deref() != Some("0");
-        let last = crate::state::last_project().filter(|_| reopen);
-        let project = match &initial {
-            Some(p) if p.is_dir() => Some(p.clone()),
-            Some(f) => match last {
-                Some(l) if f.starts_with(&l) => Some(l),
-                _ => f.parent().map(|d| d.to_path_buf()),
-            },
-            None => last,
-        };
-        if let Some(p) = &project {
-            app.open_project(p);
-        }
-        if let Some(f) = initial.filter(|p| p.is_file()) {
-            app.open_file(&f);
-        }
-        update::auto_check(&mut app);
         APP.with(|a| *a.borrow_mut() = Some(app));
         let m = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
@@ -170,6 +154,29 @@ pub fn run(initial: Option<PathBuf>) {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         let show = if crate::state::get("maximized").as_deref() == Some("1") { SW_SHOWMAXIMIZED } else { SW_SHOW };
         let _ = ShowWindow(hwnd, show);
+        // Paint before touching project files, network paths or Git.
+        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
+        with_app(|app|{
+            // A file opens inside the last project when it belongs to it, else in its folder.
+            let reopen = crate::state::get("startup.reopen").as_deref() != Some("0");
+            let last = crate::state::last_project().filter(|_| reopen);
+            let project = match &initial {
+                Some(p) if p.is_dir() => Some(p.clone()),
+                Some(f) => match last {
+                    Some(l) if f.starts_with(&l) => Some(l),
+                    _ => f.parent().map(|d| d.to_path_buf()),
+                },
+                None => last,
+            };
+            if let Some(p) = &project {
+                app.open_project(p);
+            }
+            if let Some(f) = initial.filter(|p| p.is_file()) {
+                app.open_file(&f);
+            }
+            update::auto_check(app);
+        });
+        invalidate(hwnd);
         SetTimer(Some(hwnd), TIMER_CARET, 530, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
@@ -336,7 +343,7 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
             with_app(|a| a.locate_active());
         }
         RUN => {
-            with_app(|a| a.run_current());
+            with_app(|a| a.run_selected(false));
         }
         STOP => {
             with_app(|a| a.runner.stop());
@@ -734,5 +741,74 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+#[test]
+fn native_tool_frames() {
+    use tools::{Anchor, Tool};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris render test"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        for dark in [false,true] {
+            let mut a=App::new(h,gfx::Gfx::new(h,96.).unwrap(),dark);
+            a.project=Some(std::env::temp_dir());
+            a.notice("Build", "Test", 0, vec![]);
+            assert_eq!(a.unread_notices(), 1);
+            a.with_panel(Tool::Notifications, |p,a| p.opened(a)).unwrap();
+            assert_eq!(a.unread_notices(), 0);
+            a.with_panel(Tool::Notifications, |p,a| p.action(a,1)).unwrap();
+            assert!(a.notices.is_empty());
+            a.balloon = None;
+            for (w,h) in [(1440,900),(900,640)] {
+                a.width=w as f32;
+                a.height=h as f32;
+                a.gfx.resize(w,h);
+                for t in Tool::ALL {
+                    a.left_tool=None;
+                    a.right_tool=None;
+                    a.bottom_tool=None;
+                    match t.anchor(){
+                        Anchor::Left=>a.left_tool=Some(t),
+                        Anchor::Right=>a.right_tool=Some(t),
+                        Anchor::Bottom=>a.bottom_tool=Some(t),
+                    }
+                    a.hits.clear();
+                    a.paint();
+                    let r=a.hit_rect(Hit::PanelHeader(t));
+                    assert!(r.w>0. && r.h>0. && r.x>=0. && r.r()<=a.width && r.b()<=a.height,"{} {w}",t.title());
+                    assert!(a.hits.iter().all(|(r,_)|[r.x,r.y,r.w,r.h].iter().all(|x|x.is_finite())),"{}",t.title());
+                }
+            }
+        }
+        let mut a=App::new(h,gfx::Gfx::new(h,96.).unwrap(),true);
+        let root=std::env::temp_dir().join(format!("osiris-build-test-{}",std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("Cargo.toml"),"[workspace]\n[package]\nname='test_build'\nversion='0.1.0'\nedition='2021'\n[[bin]]\nname='test_build'\npath='main.rs'").unwrap();
+        std::fs::write(root.join("main.rs"),"fn main() {\n let x: u32 = true;\n}\n").unwrap();
+        a.project=Some(root.clone());
+        a.bottom_tool=Some(Tool::Build);
+        a.with_panel(Tool::Build,|p,a|{p.opened(a);p.action(a,1)}).unwrap();
+        let msg=Hit::Panel(Tool::Build,3000);
+        for _ in 0..300 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            a.with_panel(Tool::Build,|p,a|p.poll(a));
+            a.paint();
+            if a.hit_rect(msg).w>0. {break}
+        }
+        assert!(a.hit_rect(msg).w>0.,"compiler diagnostic missing");
+        a.with_panel(Tool::Build,|p,a|p.click(a,3000,0.,0.,2));
+        let doc=&a.doc().expect("double click opens source").doc;
+        assert_eq!(doc.path.as_ref(),Some(&root.join("main.rs")));
+        assert_eq!(doc.rope.char_to_line(doc.caret),1);
+        drop(a);
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&root).is_ok(){break}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!root.exists());
+        DestroyWindow(h).unwrap();
+        windows::Win32::System::Com::CoUninitialize();
     }
 }

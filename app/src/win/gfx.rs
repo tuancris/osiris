@@ -380,3 +380,15 @@ fn svg_size(svg: &[u8]) -> f32 {
     let head = std::str::from_utf8(&svg[..svg.len().min(400)]).unwrap_or("");
     head.split("width=\"").nth(1).and_then(|r| r.split('"').next()).and_then(|v| v.trim_end_matches("px").parse().ok()).unwrap_or(16.0)
 }
+
+impl Gfx {
+    pub fn plot(&self, r:R, w:u32, h:u32, bytes:&[u8]){
+        if !(1..=900).contains(&w)|| !(1..=700).contains(&h)|| bytes.len()!=(w*h*4) as usize {return}
+        let props=D2D1_BITMAP_PROPERTIES{ pixelFormat:D2D1_PIXEL_FORMAT{format:windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode:D2D1_ALPHA_MODE_IGNORE},dpiX:96.,dpiY:96. };
+        unsafe {
+            if let Ok(bitmap)=self.t().CreateBitmap(D2D_SIZE_U{width:w,height:h},Some(bytes.as_ptr().cast()),w*4,&props){
+                self.t().DrawBitmap(&bitmap,Some(&r.d2d()),1.,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,None);
+            }
+        }
+    }
+}

@@ -365,7 +365,7 @@ fn python_console_packages_and_pytest() {
         match t {
             Tool::PythonConsole => {
                 assert!(rows.iter().any(|r| r[0] == "value" && r[2] == "42"));
-                assert!(c.lines.iter().any(|(_, s)| s == "43"));
+                assert!(c.lines.iter().any(|(_, s)| s == "43" || s == "Out[4]: 43"));
             }
             Tool::PythonPackages => assert!(rows.iter().any(|r| r[0] == "pytest")),
             _ => assert!(

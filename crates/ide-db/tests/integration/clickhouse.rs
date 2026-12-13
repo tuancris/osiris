@@ -26,6 +26,7 @@ async fn clickhouse_cloud_manager_catalogs_and_session_table() -> IdeResult<()> 
         ),
         user: std::env::var("CLICKHOUSE_TEST_USER").expect("set CLICKHOUSE_TEST_USER"),
         database: "default".into(),
+        ssl_ca_file: std::env::var("CLICKHOUSE_TEST_CA_FILE").unwrap_or_default(),
         ssl: DbSslMode::VerifyFull,
         ..Default::default()
     };

@@ -1,5 +1,4 @@
-//! Debug Adapter Protocol client for the Debug tool window. Python runs under
-//! debugpy's adapter (`python -m debugpy.adapter`), as in the original.
+//! Debug Adapter Protocol client. Adapters are launched on demand only.
 
 use super::run::{Console, Notify, Stream};
 use super::wire::Wire;
@@ -73,6 +72,7 @@ pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
 
 pub struct Dap {
     wire: Wire,
+    parent: Option<Wire>,
     seq: i64,
     pending: HashMap<i64, Req>,
     pub state: State,
@@ -160,10 +160,149 @@ impl Dap {
         for (k, v) in env {
             launch["env"][k.as_str()] = json!(v);
         }
+        Self::begin(wire, launch, breakpoints, console, python, "debugpy")
+    }
+    pub fn compiled(
+        program: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        cwd: &Path,
+        breakpoints: Breakpoints,
+        notify: Notify,
+    ) -> std::io::Result<Dap> {
+        let ext = program.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let (id, exe) = match ext.as_str() {
+            "go" => ("go", "dlv.exe"),
+            "dll" => ("coreclr", "netcoredbg.exe"),
+            "rb" => ("rdbg", "ruby.exe"),
+            "php" => ("php", "node.exe"),
+            "java" => ("java", "java.exe"),
+            "exe" => ("lldb", "codelldb.exe"),
+            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => ("pwa-node", "node.exe"),
+            _ => return Err(std::io::Error::other("Unsupported debug target")),
+        };
+        let mut classes = None;
+        let wire = match id {
+            "rdbg" => {
+                let mut argv = vec!["-rdebug/open".into(), "--".into(), program.display().to_string()];
+                argv.extend_from_slice(args);
+                Wire::spawn(
+                    Path::new(exe),
+                    &argv,
+                    cwd,
+                    &[("RUBY_DEBUG_HOST", "127.0.0.1".into()), ("RUBY_DEBUG_PORT", "0".into())],
+                    notify,
+                )
+            }
+            "php" => {
+                let adapter = std::env::var_os("OSIRIS_PHP_DEBUG")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.is_file())
+                    .ok_or_else(|| std::io::Error::other("Set OSIRIS_PHP_DEBUG to the full path of out/phpDebug.js"))?;
+                Wire::spawn(Path::new(exe), &[adapter.display().to_string()], cwd, &[], notify)
+            }
+            "java" => {
+                let home = std::env::var_os("OSIRIS_JAVA_DEBUG")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.join("OsirisJava.class").is_file())
+                    .ok_or_else(|| {
+                        std::io::Error::other("Set OSIRIS_JAVA_DEBUG to the compiled OsirisJava adapter directory")
+                    })?;
+                let out = std::env::temp_dir().join(format!("osiris-java-{}", super::runconfig::fresh_id()));
+                let cp = std::env::join_paths([home.clone(), home.join("*")]).map_err(std::io::Error::other)?;
+                classes = Some(out.clone());
+                Wire::spawn(
+                    Path::new(exe),
+                    &["-cp".into(), cp.to_string_lossy().into_owned(), "OsirisJava".into()],
+                    cwd,
+                    // The JDK 21 Windows launcher converts argv through the system code page.
+                    &[
+                        ("OSIRIS_JAVA_SOURCE", program.display().to_string()),
+                        ("OSIRIS_JAVA_CLASSES", out.display().to_string()),
+                    ],
+                    notify,
+                )
+            }
+            "go" => Wire::delve(cwd, notify),
+            "lldb" => Wire::native(cwd, notify),
+            "pwa-node" => {
+                let server = std::env::var_os("OSIRIS_JS_DEBUG")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.is_file())
+                    .or_else(|| {
+                        std::env::split_paths(&std::env::var_os("PATH")?)
+                            .filter(|p| p.is_absolute())
+                            .map(|p| p.join("dapDebugServer.js"))
+                            .find(|p| p.is_file())
+                    })
+                    .ok_or_else(|| {
+                        std::io::Error::other("Set OSIRIS_JS_DEBUG to the full path of js-debug/src/dapDebugServer.js")
+                    })?;
+                Wire::spawn(
+                    Path::new(exe),
+                    &[server.display().to_string(), "0".into(), "127.0.0.1".into()],
+                    cwd,
+                    &[],
+                    notify,
+                )
+            }
+            _ => Wire::spawn(Path::new(exe), &["--interpreter=vscode".into()], cwd, &[], notify),
+        }
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{exe}: {e}")))?;
+        let mut launch = json!({"name":"Osiris","type":id,"request":"launch","program":program,"args":args,"cwd":cwd,"stopAtEntry":false});
+        let mut breakpoints = breakpoints;
+        if let Some(out) = classes {
+            breakpoints.retain(|p, _| p == program);
+            breakpoints.entry(program.to_owned()).or_default();
+            launch = json!({"name":"Osiris","type":"java","request":"launch","mainClass":program.file_stem().unwrap().to_string_lossy(),"cwd":cwd,"classPaths":[out],"sourcePaths":[program.parent()],"console":"internalConsole","stopOnEntry":false});
+        }
+        if id == "php" {
+            launch["port"] = json!(0);
+            launch["hostname"] = json!("127.0.0.1");
+            launch["runtimeArgs"] = json!(["-dxdebug.start_with_request=yes", "-dxdebug.client_host=127.0.0.1"]);
+            launch["env"] = json!({"XDEBUG_MODE":"debug","XDEBUG_CONFIG":"client_port=${port}"});
+        }
+        if id == "lldb" {
+            launch["terminal"] = json!("console");
+        }
+        if id == "pwa-node" {
+            launch["console"] = json!("internalConsole");
+            launch["autoAttachChildProcesses"] = json!(false);
+            if matches!(ext.as_str(), "ts" | "mts" | "cts") {
+                launch["runtimeArgs"] = json!(["--experimental-strip-types"]);
+            }
+        }
+        if id == "go" {
+            launch["mode"] = json!("debug");
+            launch["outputMode"] = json!("remote");
+        }
+        for (k, v) in env {
+            launch["env"][k] = json!(v);
+        }
+        let console = Arc::new(Mutex::new(Console {
+            lines: Vec::new(),
+            running: true,
+            generation: 0,
+            pending: 0,
+            title: program.display().to_string(),
+            revision: 0,
+        }));
+        console.lock().push(Stream::System, format!("{exe} {}", program.display()));
+        Self::begin(wire, launch, breakpoints, console, Path::new(exe), id)
+    }
+    fn begin(
+        wire: Wire,
+        launch: Value,
+        breakpoints: Breakpoints,
+        console: Arc<Mutex<Console>>,
+        python: &Path,
+        id: &str,
+    ) -> std::io::Result<Dap> {
         let mut expanded = HashSet::new();
         expanded.insert("Locals".to_owned());
         let mut d = Dap {
             wire,
+            parent: None,
             seq: 1,
             pending: HashMap::new(),
             state: State::Starting,
@@ -188,9 +327,9 @@ impl Dap {
         d.request(
             "initialize",
             json!({
-                "clientID": "osiris", "clientName": "Osiris", "adapterID": "debugpy", "locale": "en",
+                "clientID": "osiris", "clientName": "Osiris", "adapterID": id, "locale": "en",
                 "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-                "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false,
+                "supportsStartDebuggingRequest": id=="pwa-node", "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false,
                 "supportsProgressReporting": false, "supportsInvalidatedEvent": false
             }),
             Req::Initialize,
@@ -257,7 +396,12 @@ impl Dap {
 
     fn running(&mut self) {
         self.state = State::Running;
+        self.pending
+            .retain(|_, req| !matches!(req, Req::StackTrace | Req::Scopes | Req::Variables(_) | Req::Evaluate(_)));
         self.frames.clear();
+        for (_, value) in &mut self.watches {
+            *value = None;
+        }
         self.scopes.clear();
         self.vars.clear();
         self.requested.clear();
@@ -269,6 +413,9 @@ impl Dap {
         }
         self.state = State::Ended;
         self.frames.clear();
+        for (_, value) in &mut self.watches {
+            *value = None;
+        }
         self.scopes.clear();
         self.vars.clear();
         {
@@ -282,11 +429,18 @@ impl Dap {
             c.running = false;
         }
         self.wire.shutdown();
+        if let Some(p) = self.parent.take() {
+            p.shutdown();
+        }
     }
 
     pub fn select_frame(&mut self, i: usize) -> Option<(Option<PathBuf>, usize)> {
         let f = self.frames.get(i)?.clone();
         self.frame = i;
+        self.pending.retain(|_, r| !matches!(r, Req::Scopes | Req::Variables(_) | Req::Evaluate(_)));
+        for (_, value) in &mut self.watches {
+            *value = None;
+        }
         self.scopes.clear();
         self.vars.clear();
         self.requested.clear();
@@ -297,6 +451,9 @@ impl Dap {
 
     /// Sends a file's breakpoints (all of them, as DAP wants).
     pub fn set_breakpoints(&mut self, path: &Path, lines: &BTreeSet<usize>) {
+        if self.launch["type"] == "java" && !self.breakpoints.contains_key(path) {
+            return;
+        }
         self.breakpoints.insert(path.to_path_buf(), lines.clone());
         if self.configured {
             self.send_breakpoints(path.to_path_buf(), lines.clone());
@@ -304,6 +461,17 @@ impl Dap {
     }
 
     fn send_breakpoints(&mut self, path: PathBuf, lines: BTreeSet<usize>) {
+        // netcoredbg on Windows compares against the PDB path. Mixed separators
+        // can give a successful launch with a silently unbound breakpoint.
+        #[cfg(windows)]
+        let native;
+        #[cfg(windows)]
+        let path = if self.launch["type"] == "coreclr" {
+            native = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+            native
+        } else {
+            path
+        };
         let bps: Vec<Value> = lines.iter().map(|l| json!({ "line": l + 1 })).collect();
         self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }, "breakpoints": bps, "sourceModified": false }), Req::Other);
     }
@@ -318,7 +486,9 @@ impl Dap {
 
     pub fn remove_watch(&mut self, i: usize) {
         if i < self.watches.len() {
+            self.pending.retain(|_, r| !matches!(r, Req::Evaluate(_)));
             self.watches.remove(i);
+            self.refresh_watches();
         }
     }
 
@@ -433,7 +603,11 @@ impl Dap {
 
     pub fn poll(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
-        for msg in self.wire.drain() {
+        let mut messages = self.wire.drain();
+        if let Some(p) = &self.parent {
+            messages.extend(p.drain().into_iter().filter(|v| v["event"] == "output"));
+        }
+        for msg in messages {
             match msg.get("type").and_then(Value::as_str) {
                 Some("response") => {
                     let Some(req) =
@@ -477,11 +651,30 @@ impl Dap {
                     self.event(&ev, body, &mut out);
                 }
                 Some("request") => {
-                    // Reverse requests (runInTerminal, startDebugging) are declined.
+                    // Only js-debug may start its pending Node target on the same local server.
                     let seq = msg.get("seq").and_then(Value::as_i64).unwrap_or(0);
                     let command = msg.get("command").and_then(Value::as_str).unwrap_or_default();
                     let s = self.seq;
                     self.seq += 1;
+                    if command == "startDebugging"
+                        && self.launch["type"] == "pwa-node"
+                        && self.parent.is_none()
+                        && msg["arguments"]["configuration"]["__pendingTargetId"].is_string()
+                    {
+                        if let Ok(child) = self.wire.js_child() {
+                            let parent = std::mem::replace(&mut self.wire, child);
+                            parent.send(
+                                &json!({"seq":s,"type":"response","request_seq":seq,"command":command,"success":true}),
+                            );
+                            self.parent = Some(parent);
+                            self.pending.clear();
+                            self.launch = msg["arguments"]["configuration"].clone();
+                            self.launch["request"] = msg["arguments"]["request"].clone();
+                            self.configured = false;
+                            self.request("initialize",json!({"clientID":"osiris","adapterID":"pwa-node","linesStartAt1":true,"columnsStartAt1":true,"pathFormat":"path","supportsStartDebuggingRequest":true}),Req::Initialize);
+                            continue;
+                        }
+                    }
                     self.wire.send(&json!({ "seq": s, "type": "response", "request_seq": seq, "command": command, "success": false, "message": "not supported" }));
                 }
                 _ => {}
@@ -510,7 +703,7 @@ impl Dap {
         match req {
             Req::Initialize => {
                 let launch = self.launch.clone();
-                self.request("launch", launch, Req::Launch);
+                self.request(if self.launch["request"] == "attach" { "attach" } else { "launch" }, launch, Req::Launch);
             }
             Req::Launch => {
                 self.started_ok = true;
@@ -607,7 +800,9 @@ impl Dap {
                 for (p, l) in self.breakpoints.clone() {
                     self.send_breakpoints(p, l);
                 }
-                self.request("setExceptionBreakpoints", json!({ "filters": ["uncaught"] }), Req::Other);
+                if self.launch["type"] == "python" {
+                    self.request("setExceptionBreakpoints", json!({ "filters": ["uncaught"] }), Req::Other);
+                }
                 self.request("configurationDone", json!({}), Req::Other);
                 self.configured = true;
             }
@@ -724,4 +919,89 @@ fn debugpy_module_breakpoint() {
     d.stop();
     let _ = std::fs::remove_dir_all(root);
     assert!(stopped && ended, "stopped={stopped}, ended={ended}");
+}
+
+#[test]
+#[ignore = "requires Delve and netcoredbg with compiled fixtures"]
+fn compiled_breakpoints() {
+    let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
+    for (file, program, line) in [("main.go", "main.go", 4), ("Program.cs", "bin/Debug/net8.0/probe.dll", 1)] {
+        probe(&root, file, program, line);
+        #[cfg(windows)]
+        if file == "Program.cs" {
+            let mixed = PathBuf::from(root.to_string_lossy().replace('\\', "/"));
+            probe(&mixed, file, program, line);
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "requires compiled C/C++/Rust fixtures and CodeLLDB"]
+fn native_breakpoints() {
+    let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
+    for (file, program, line) in
+        [("ctest.c", "ctest.exe", 3), ("cpptest.cpp", "cpptest.exe", 3), ("probe.rs", "probe.exe", 2)]
+    {
+        probe(&root, file, program, line);
+    }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "requires Node and js-debug"]
+fn node_breakpoints() {
+    let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
+    for file in ["test.js", "test.ts"] {
+        probe(&root, file, file, 1);
+    }
+}
+#[cfg(test)]
+fn probe(root: &Path, file: &str, program: &str, line: usize) {
+    let mut d = Dap::compiled(
+        &root.join(program),
+        &[],
+        &[],
+        &root,
+        BTreeMap::from([(root.join(file), BTreeSet::from([line]))]),
+        Arc::new(|| {}),
+    )
+    .unwrap();
+    d.add_watch(if file.ends_with(".php") { "$answer" } else { "answer" }.into());
+    let mut stops = 0;
+    for _ in 0..2000 {
+        for e in d.poll() {
+            eprintln!("{file}: {e:?}");
+        }
+        if d.state == State::Stopped && d.watches[0].1.is_some() {
+            assert_eq!(d.frames[d.frame].line as usize, line + 1 + stops);
+            assert_eq!(d.watches[0].1.as_ref().unwrap().value, if stops == 0 { "41" } else { "42" });
+            stops += 1;
+            if stops == 1 { d.step_over() } else { d.resume() }
+        }
+        if !d.is_active() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(stops == 2 && !d.is_active(), "{file}: stops={stops} {:?}", d.wire.last_stderr());
+}
+
+#[test]
+#[ignore = "requires JDK 21 and OsirisJava"]
+fn java_breakpoint() {
+    let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
+    probe(&root, "Probe.java", "Probe.java", 3);
+}
+
+#[test]
+#[ignore = "requires PHP CLI, Xdebug 3 and php-debug"]
+fn php_breakpoint() {
+    let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
+    probe(&root, "probe.php", "probe.php", 2);
+}
+
+#[test]
+#[ignore = "requires Ruby with the debug gem"]
+fn ruby_breakpoint() {
+    let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
+    probe(&root, "probe.rb", "probe.rb", 1);
 }

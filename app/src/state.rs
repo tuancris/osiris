@@ -37,6 +37,7 @@ pub fn get(key: &str) -> Option<String> {
 
 pub fn set(key: &str, value: &str) {
     let mut s = store().lock();
+    if s.get(key).is_some_and(|old| old == value) {return;}
     s.insert(key.to_owned(), value.to_owned());
     if let Some(d) = dir() {
         let _ = std::fs::create_dir_all(&d);
@@ -47,7 +48,8 @@ pub fn set(key: &str, value: &str) {
 
 pub fn remember_project(p: &Path) {
     set("project", &p.to_string_lossy());
-    let mut recent = recent_projects();
+    // Do not probe offline network shares on the startup thread.
+    let mut recent: Vec<PathBuf> = get("recent").map(|v| v.split('|').filter(|p|!p.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
     recent.retain(|r| r != p);
     recent.insert(0, p.to_path_buf());
     recent.truncate(20);

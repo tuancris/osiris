@@ -1802,8 +1802,15 @@ impl DbManager {
                 ddl.map(|d| format!("{d};\n")).ok_or_else(missing)
             }
             DbDriver::Clickhouse => {
-                let q = format!("SHOW CREATE TABLE {}", sql::qualified(driver, schema, name));
-                let ddl = cells(pool.rows(&q, 1).await?, 0).into_iter().next();
+                let table = sql::qualified(driver, schema, name);
+                // Older ClickHouse releases require TEMPORARY for session tables.
+                let rows = match pool.rows(&format!("SHOW CREATE TABLE {table}"), 1).await {
+                    Err(e) if schema.is_empty() && e.message.contains("CANNOT_GET_CREATE_TABLE_QUERY") => {
+                        pool.rows(&format!("SHOW CREATE TEMPORARY TABLE {table}"), 1).await?
+                    }
+                    result => result?,
+                };
+                let ddl = cells(rows, 0).into_iter().next();
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::SqlServer => {

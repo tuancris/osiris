@@ -33,7 +33,6 @@ pub enum Action {
     /// Routed to the tool window's `Panel::action`.
     Panel(Tool, u32),
     /// Routed to the open dialog's `Dialog::action`.
-    RunConfig(usize,bool),
     Dialog(u32),
     /// A named workbench command (see `actions.rs`).
     Cmd(&'static str),
