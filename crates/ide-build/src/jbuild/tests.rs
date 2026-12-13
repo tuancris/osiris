@@ -3,7 +3,7 @@ use crate::BuildModel;
 use std::fs;
 use std::sync::Mutex as StdMutex;
 
-const JAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../java/java-build/openidea-java-build.jar");
+const JAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../java/java-build/osiris-java-build.jar");
 
 fn write(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
@@ -1536,7 +1536,7 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
 /// do (#8573). `.mvn/jvm.config` turns them on for the JDK the test runs with.
 #[test]
 fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper() {
-    generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+    generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dosiris.javac.recordOrigins=true\n")]);
 }
 
 /// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
@@ -1568,7 +1568,7 @@ fn the_servers_processor_wrapper_leaves_lombok_unwrapped() {
     let Some(f) = Fixture::new(&[
         ("app/pom.xml", &pom),
         ("app/src/main/java/p/A.java", "package p;\npublic class A {}\n"),
-        (".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n"),
+        (".mvn/jvm.config", "-Dosiris.javac.recordOrigins=true\n"),
     ]) else {
         return;
     };

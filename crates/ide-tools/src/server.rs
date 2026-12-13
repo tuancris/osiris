@@ -9,9 +9,9 @@ use ide_core::{IdeError, IdeResult};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const RELEASES: &str = "https://github.com/l0ng-ai/openidea/releases/download";
+const RELEASES: &str = "https://github.com/osiris-ide/osiris/releases/download";
 /// The CNB copy of every published release (`cnb-mirror.yml`), the updater's other source.
-const CNB_RELEASES: &str = "https://cnb.cool/l0ng-ai/openidea/-/releases/download";
+const CNB_RELEASES: &str = "https://cnb.cool/osiris-ide/osiris/-/releases/download";
 
 /// Where [`fetch`] downloads a server from.
 #[derive(Clone, Debug, Default)]

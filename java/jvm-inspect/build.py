@@ -1,7 +1,7 @@
 """Reproducible bundle build: python3 build.py /path/to/jdtls [--test] [--out JAR] (JDT LS 1.63.0, Java 25; target Java 21).
 
 --test compiles tests/SelfTest.java with the sources and runs it; it does not write the jar.
---out writes the jar there instead of openidea-jvm-inspect.jar next to this file."""
+--out writes the jar there instead of osiris-jvm-inspect.jar next to this file."""
 import os
 import pathlib
 import subprocess
@@ -9,7 +9,7 @@ import sys
 import tempfile
 import zipfile
 
-RECORDER = 'ai/openidea/jvminspect/OiRecorder.bin'
+RECORDER = 'ai/osiris/jvminspect/OiRecorder.bin'
 
 
 def run(command):
@@ -20,7 +20,7 @@ def run(command):
 
 root = pathlib.Path(__file__).resolve().parent
 args = sys.argv[1:]
-jar_path = root / 'openidea-jvm-inspect.jar'
+jar_path = root / 'osiris-jvm-inspect.jar'
 if '--out' in args:
     i = args.index('--out')
     jar_path = pathlib.Path(args[i + 1]).resolve()
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(['javac', '--release', '8', '-g:none', '-Xlint:-options', '-d', str(recorder), str(root / 'recorder' / 'OiRecorder.java')])
     (out / RECORDER).write_bytes((recorder / 'OiRecorder.class').read_bytes())
     if test:
-        run(['java', '-cp', os.pathsep.join([str(out), *classpath]), 'ai.openidea.jvminspect.SelfTest'])
+        run(['java', '-cp', os.pathsep.join([str(out), *classpath]), 'ai.osiris.jvminspect.SelfTest'])
         sys.exit(0)
     with zipfile.ZipFile(jar_path, 'w', zipfile.ZIP_DEFLATED) as jar:
         files = {'META-INF/MANIFEST.MF': root / 'MANIFEST.MF', 'plugin.xml': root / 'plugin.xml', RECORDER: out / RECORDER}

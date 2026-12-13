@@ -1,7 +1,7 @@
 """Go to Definition on a method reference, against a real JDT LS. Arguments: jdtls home, optional bundle jar.
 
 Each case puts the caret on a method reference's name and checks that
-`openidea.java.methodReferenceDefinition` answers the referenced method's declaration (an inherited
+`osiris.java.methodReferenceDefinition` answers the referenced method's declaration (an inherited
 method on its parent, not the functional interface method), and nothing elsewhere.
 """
 import json
@@ -15,8 +15,8 @@ import threading
 import time
 
 home = pathlib.Path(sys.argv[1]).resolve()
-bundle = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parents[1] / 'openidea-java-usages.jar'
-work = pathlib.Path(tempfile.mkdtemp(prefix='openidea-method-reference-'))
+bundle = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parents[1] / 'osiris-java-usages.jar'
+work = pathlib.Path(tempfile.mkdtemp(prefix='osiris-method-reference-'))
 config = work / 'config'
 config.mkdir()
 system, machine = platform.system(), platform.machine().lower()
@@ -139,7 +139,7 @@ CASES = [
 try:
     init = request('initialize', {'processId': None, 'rootUri': project.as_uri(), 'workspaceFolders': [{'uri': project.as_uri(), 'name': 'app'}], 'capabilities': {}, 'initializationOptions': {'bundles': [str(bundle)], 'settings': {'java': {'import': {'gradle': {'enabled': False}, 'maven': {'enabled': False}}}}}})
     commands = init['capabilities']['executeCommandProvider']['commands']
-    assert 'openidea.java.methodReferenceDefinition' in commands, commands
+    assert 'osiris.java.methodReferenceDefinition' in commands, commands
     send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
     for name, text in sources.items():
         send({'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {'uri': uri(name), 'languageId': 'java', 'version': 1, 'text': text}}})
@@ -149,7 +149,7 @@ try:
     for line_needle, needle, at, expected in CASES:
         line = next(i for i, t in enumerate(lines) if line_needle in t)
         column = lines[line].index(needle, lines[line].index(line_needle)) + at
-        got = request('workspace/executeCommand', {'command': 'openidea.java.methodReferenceDefinition', 'arguments': [uri('Main.java'), line, column]})
+        got = request('workspace/executeCommand', {'command': 'osiris.java.methodReferenceDefinition', 'arguments': [uri('Main.java'), line, column]})
         got = [where(l) for l in got or []]
         ok = got == expected
         if not ok:

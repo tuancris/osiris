@@ -8,7 +8,7 @@ to the JVM.
 
 ## Commands
 
-Every command but `openidea.jvm.vms` takes `target` first:
+Every command but `osiris.jvm.vms` takes `target` first:
 `{"pid": n|null, "host": s|null, "port": n|null, "generation": n}`. A launch session is found by
 `pid` (the process java-debug started); an attach session by the remote port of java-debug's socket,
 then by `host` when several VMs share that port. Two JVMs running the same program have the same
@@ -16,11 +16,11 @@ thread ids and names, so threads are never used to tell sessions apart.
 
 | Command                  | Arguments after `target` | `ok`                                                                               |
 | ------------------------ | ------------------------ | ---------------------------------------------------------------------------------- |
-| `openidea.jvm.vms`       | none (no `target`)       | `[{pid, remoteHost, remotePort, localPort, version, canGetInstanceInfo, timeout}]` |
-| `openidea.jvm.classes`   | none                     | `[{name, instances}]`, classes with no instances left out                          |
-| `openidea.jvm.instances` | `className`, `limit`     | `[JvmValue]`, at most 1000                                                         |
-| `openidea.jvm.fields`    | `objectId`               | `[{name, value}]`; the first 100 elements, as `"[i]"`, of an array                 |
-| `openidea.jvm.referrers` | `objectId`, `limit`      | `[{value, via}]`, at most 200; `via` lists the fields or `"[i]"` slots             |
+| `osiris.jvm.vms`       | none (no `target`)       | `[{pid, remoteHost, remotePort, localPort, version, canGetInstanceInfo, timeout}]` |
+| `osiris.jvm.classes`   | none                     | `[{name, instances}]`, classes with no instances left out                          |
+| `osiris.jvm.instances` | `className`, `limit`     | `[JvmValue]`, at most 1000                                                         |
+| `osiris.jvm.fields`    | `objectId`               | `[{name, value}]`; the first 100 elements, as `"[i]"`, of an array                 |
+| `osiris.jvm.referrers` | `objectId`, `limit`      | `[{value, via}]`, at most 200; `via` lists the fields or `"[i]"` slots             |
 
 A reply is `{"ok": payload}` or `{"error": code, "detail": text}`, `code` being one of
 `unsupported`, `vmNotFound`, `stale`, `collected`, `classNotLoaded`, `notSuspended`, `timedOut`.
@@ -42,7 +42,7 @@ no `text`.
 
 ## Stream trace
 
-The `openidea.jvm.stream.*` commands trace a stream chain while the program itself runs it, so no
+The `osiris.jvm.stream.*` commands trace a stream chain while the program itself runs it, so no
 lambda runs twice. They take `target` first, like the commands above, then one object:
 
 | Command          | Object after `target`      | `ok`                                                                                |
@@ -71,7 +71,7 @@ ordinary `executeCommand` error.
 
 - `arm` needs the thread suspended by an event (a breakpoint or a step) and a VM that can force early
   returns and report return values (HotSpot 11 to 25 can). It defines the recorder
-  (`recorder/OiRecorder.java`, embedded as `ai/openidea/jvminspect/OiRecorder.bin`) in a
+  (`recorder/OiRecorder.java`, embedded as `ai/osiris/jvminspect/OiRecorder.bin`) in a
   `SecureClassLoader` of its own whose parent is the boot loader, once per VM, and creates the log and
   the exception that cancels the terminal (`java.lang.RuntimeException: oi-cancel:<nonce>`).
 - From `arm` until the trace is released, every enabled breakpoint, exception, method entry, method
@@ -161,7 +161,7 @@ timeout setting to every VM when it changes).
 
 ## Exception breakpoints
 
-`openidea.jvm.exceptions.set` takes `target` first, then `{breakpoints: [{id, className, caught,
+`osiris.jvm.exceptions.set` takes `target` first, then `{breakpoints: [{id, className, caught,
 uncaught, enabled, classFilters, classExclusionFilters}]}`, and replaces the VM's whole list. `ok`
 is `[{id, state}]` in the same order, `state` being `armed`, `pending` (the class is not loaded yet),
 `disabled` (off, or neither `caught` nor `uncaught`) or `deferred`. A missing `id` or `className` is
@@ -227,7 +227,7 @@ the same as `java/java-usages`. Check the extracted distribution from its root
 (`sha256sum -c /path/to/build-dependencies.sha256`), then with Java 25 on `PATH`:
 
 ```sh
-python3 build.py /path/to/jdtls             # writes openidea-jvm-inspect.jar
+python3 build.py /path/to/jdtls             # writes osiris-jvm-inspect.jar
 python3 build.py /path/to/jdtls --out x.jar # writes x.jar instead
 python3 build.py /path/to/jdtls --test      # compiles tests/SelfTest.java with the sources and runs it
 ```
@@ -238,7 +238,7 @@ Java 21. The recorder is compiled by the `javac` on `PATH` with `--release 8`, s
 run Java 8. Build twice and compare: two builds of the checked-in jar gave
 
 ```
-5278f1d38325551c5d4ab50b5140551f91c3bf5b9db536aeb276713578e0fd49  openidea-jvm-inspect.jar
+5278f1d38325551c5d4ab50b5140551f91c3bf5b9db536aeb276713578e0fd49  osiris-jvm-inspect.jar
 ```
 
 Change `Bundle-Version` whenever the jar changes: OSGi caches bundles by version.
@@ -250,16 +250,16 @@ and two attaches to the same program) and prints `OK`/`FAIL`/`SKIP` per check:
 
 ```sh
 PATH=/path/to/jdk25/bin:$PATH \
-OPENIDEA_TEST_JAVA=/path/to/jdk11/bin/java:/path/to/jdk21/bin/java \
+OSIRIS_TEST_JAVA=/path/to/jdk11/bin/java:/path/to/jdk21/bin/java \
 python3 -I tests/inspect.py /path/to/jdtls /path/to/com.microsoft.java.debug.plugin-0.53.2.jar --heap 10000000
 ```
 
-`OPENIDEA_TEST_JAVA` lists debuggee JDKs (`:`-separated; `;` on Windows). The attaches use the
+`OSIRIS_TEST_JAVA` lists debuggee JDKs (`:`-separated; `;` on Windows). The attaches use the
 first; `classes` is checked on the JDK 11 one. With `--heap N`, a JDK 21 JVM holds N objects and a
 DAP `evaluate` sent 0.5 s after `classes` starts must succeed, with the timeout back to 3000 after.
 It stops every process it started.
 
-`tests/stream.py` does the same for the stream commands, once per JDK in `OPENIDEA_TEST_JAVA`, with
+`tests/stream.py` does the same for the stream commands, once per JDK in `OSIRIS_TEST_JAVA`, with
 a launch and an attach; both scripts share `tests/jdtls_harness.py`. The `real_run_*` cases trace
 chains end to end (arm, DAP `continue`, `wait`, DAP `stepOut`, `collect`); one debuggee is compiled
 with the distribution's ECJ, as JDT LS builds a project. `--bundle` takes a jar built with `--out` (default: the checked-in one) and
@@ -267,11 +267,11 @@ with the distribution's ECJ, as JDT LS builds a project. `--bundle` takes a jar 
 
 ```sh
 PATH=/path/to/jdk25/bin:$PATH \
-OPENIDEA_TEST_JAVA=/path/to/jdk11/bin/java:/path/to/jdk21/bin/java \
+OSIRIS_TEST_JAVA=/path/to/jdk11/bin/java:/path/to/jdk21/bin/java \
 python3 -I tests/stream.py /path/to/jdtls /path/to/com.microsoft.java.debug.plugin-0.53.2.jar --bundle x.jar
 ```
 
-`tests/exceptions.py` checks `openidea.jvm.exceptions.set` on the `java` on `PATH`: a throw in
+`tests/exceptions.py` checks `osiris.jvm.exceptions.set` on the `java` on `PATH`: a throw in
 `main`'s first line in a launch and in an attach, a class loaded late, class filters, the re-arm
 after `setExceptionBreakpoints`, no double stop with java-debug's filters or a superclass breakpoint,
 and a hot swap of the throwing class. It takes `--bundle` too:

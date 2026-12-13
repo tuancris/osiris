@@ -3897,7 +3897,7 @@ async fn a_project_update_refreshes_java_tokens_and_inheritance() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_update_attaches_maven_generated_sources_before_rechecking() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"]["commands"].as_array_mut().unwrap().push(json!("openidea.java.generatedSources"));
+    caps["executeCommandProvider"]["commands"].as_array_mut().unwrap().push(json!("osiris.java.generatedSources"));
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let (_, _) = h.open("App.java", "package com.example;\nclass App {}");
     h.wait_status("jdtls", ServerStatus::Ready).await;
@@ -3923,13 +3923,13 @@ async fn a_project_update_attaches_maven_generated_sources_before_rechecking() {
     state.peer().notify("language/status", json!({ "type": "ProjectStatus", "message": "OK" })).unwrap();
     eventually(|| {
         let requests = state.requested("workspace/executeCommand");
-        let generated = requests.iter().position(|p| p["command"] == "openidea.java.generatedSources");
+        let generated = requests.iter().position(|p| p["command"] == "osiris.java.generatedSources");
         let refresh = requests.iter().position(|p| p["command"] == "java.project.refreshDiagnostics");
         matches!((generated, refresh), (Some(generated), Some(refresh)) if generated < refresh)
     })
     .await;
     let requests = state.requested("workspace/executeCommand");
-    let generated = requests.iter().find(|p| p["command"] == "openidea.java.generatedSources").unwrap();
+    let generated = requests.iter().find(|p| p["command"] == "osiris.java.generatedSources").unwrap();
     let paths: Vec<_> = generated["arguments"]
         .as_array()
         .unwrap()
@@ -4101,7 +4101,7 @@ async fn jvm_inspect_instances_round_trip() {
     let found = inspector.instances(&attach_target(3), "com.acme.Foo", 25).await.unwrap();
     assert_eq!(found, vec![JvmValue::Object { id: 7, type_name: "Foo".into() }]);
     let asked = s.requested("workspace/executeCommand");
-    assert_eq!(asked[0]["command"], "openidea.jvm.instances");
+    assert_eq!(asked[0]["command"], "osiris.jvm.instances");
     assert_eq!(
         asked[0]["arguments"],
         json!([{"pid": null, "host": "localhost", "port": 5005, "generation": 3}, "com.acme.Foo", 25])
@@ -4148,9 +4148,9 @@ async fn jvm_inspect_commands_carry_their_arguments_and_decode_their_replies() {
     assert_eq!(
         seen,
         vec![
-            (json!("openidea.jvm.classes"), json!([target])),
-            (json!("openidea.jvm.fields"), json!([target, 5])),
-            (json!("openidea.jvm.referrers"), json!([target, 5, 50])),
+            (json!("osiris.jvm.classes"), json!([target])),
+            (json!("osiris.jvm.fields"), json!([target, 5])),
+            (json!("osiris.jvm.referrers"), json!([target, 5, 50])),
         ]
     );
 }
@@ -4187,7 +4187,7 @@ async fn jvm_inspect_missing_bundle_is_unsupported() {
     let (_h, s, inspector) = jvm_inspect_harness().await;
     s.errors.lock().insert(
         "workspace/executeCommand".into(),
-        (-32603, "No delegateCommandHandler for openidea.jvm.classes".into()),
+        (-32603, "No delegateCommandHandler for osiris.jvm.classes".into()),
     );
     assert_eq!(
         inspector.class_counts(&attach_target(1)).await.unwrap_err(),
@@ -4271,15 +4271,15 @@ async fn stream_commands_send_target_then_named_fields() {
         seen,
         vec![
             (
-                json!("openidea.jvm.stream.arm"),
+                json!("osiris.jvm.stream.arm"),
                 json!([target_json, {"threadId": 7, "plan": plan, "budget": 500, "token": "t1"}])
             ),
-            (json!("openidea.jvm.stream.wait"), json!([target_json, {"traceId": 3, "ms": 250}])),
-            (json!("openidea.jvm.stream.stop"), json!([target_json, {"traceId": 3}])),
-            (json!("openidea.jvm.stream.abort"), json!([target_json, {"traceId": 3}])),
-            (json!("openidea.jvm.stream.collect"), json!([target_json, {"traceId": 3}])),
-            (json!("openidea.jvm.stream.release"), json!([target_json, {"traceId": 3}])),
-            (json!("openidea.jvm.stream.release"), json!([target_json, {"token": "t1"}])),
+            (json!("osiris.jvm.stream.wait"), json!([target_json, {"traceId": 3, "ms": 250}])),
+            (json!("osiris.jvm.stream.stop"), json!([target_json, {"traceId": 3}])),
+            (json!("osiris.jvm.stream.abort"), json!([target_json, {"traceId": 3}])),
+            (json!("osiris.jvm.stream.collect"), json!([target_json, {"traceId": 3}])),
+            (json!("osiris.jvm.stream.release"), json!([target_json, {"traceId": 3}])),
+            (json!("osiris.jvm.stream.release"), json!([target_json, {"token": "t1"}])),
         ]
     );
 }
@@ -4370,7 +4370,7 @@ async fn stream_missing_bundle_is_unsupported() {
     let (_h, s, tracer) = stream_harness().await;
     s.errors.lock().insert(
         "workspace/executeCommand".into(),
-        (-32603, "No delegateCommandHandler for openidea.jvm.stream.wait".into()),
+        (-32603, "No delegateCommandHandler for osiris.jvm.stream.wait".into()),
     );
     assert_eq!(
         tracer.wait(&stream_launch_target(), 1, 10).await.unwrap_err(),
@@ -4479,7 +4479,7 @@ async fn exception_breakpoints_send_the_whole_list_and_decode_states() {
     let states = client.set(&stream_launch_target(), &specs).await.unwrap();
     assert_eq!(states, vec![("a".into(), ExceptionArmState::Pending), ("b".into(), ExceptionArmState::Disabled)]);
     let asked = s.requested("workspace/executeCommand");
-    assert_eq!(asked[0]["command"], "openidea.jvm.exceptions.set");
+    assert_eq!(asked[0]["command"], "osiris.jvm.exceptions.set");
     assert_eq!(
         asked[0]["arguments"],
         json!([
@@ -4503,7 +4503,7 @@ async fn exception_breakpoints_send_the_whole_list_and_decode_states() {
 #[tokio::test(flavor = "multi_thread")]
 async fn exception_class_at_asks_the_extension_and_is_none_without_it() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.exceptionType"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.exceptionType"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let (doc, path) = h.open("Main.java", "class Main {\n  void f() { throw new Failure(); }\n}");
     h.wait_status("jdtls", ServerStatus::Ready).await;
@@ -4518,7 +4518,7 @@ async fn exception_class_at_asks_the_extension_and_is_none_without_it() {
         })
     );
     let asked = s.requested("workspace/executeCommand");
-    assert_eq!(asked[0]["command"], "openidea.java.exceptionType");
+    assert_eq!(asked[0]["command"], "osiris.java.exceptionType");
     assert_eq!(asked[0]["arguments"], json!([uri_of(&path), 1, 23]));
     s.respond("workspace/executeCommand", json!(null));
     assert_eq!(h.mgr.exception_class_at(doc, Pos::new(0, 1), Default::default()).await.unwrap(), None);
@@ -4983,7 +4983,7 @@ async fn java_implementations_come_from_sources_first() {
     let caps = json!({
         "textDocumentSync": 1,
         "implementationProvider": true,
-        "executeCommandProvider": { "commands": ["openidea.java.implementations"] },
+        "executeCommandProvider": { "commands": ["osiris.java.implementations"] },
     });
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let (doc, path) = h.open("Repo.java", "interface Repo {}\nclass A implements Repo {}\nclass B {}\nclass C {}\n");
@@ -5013,7 +5013,7 @@ async fn java_implementations_come_from_sources_first() {
     assert_eq!(lines(&markers[0]), vec![1]);
     assert!(s.requested("textDocument/implementation").is_empty(), "no search through the dependencies");
     let asked = s.requested("workspace/executeCommand");
-    assert_eq!(asked[0]["command"], "openidea.java.implementations");
+    assert_eq!(asked[0]["command"], "osiris.java.implementations");
     assert_eq!((asked[0]["arguments"][1].clone(), asked[0]["arguments"][2].clone()), (json!(0), json!(10)));
 
     // A dependency's type: those in the sources first, then the dependencies' too.
@@ -5048,7 +5048,7 @@ async fn java_dependency_implementations_point_at_the_method() {
     let caps = json!({
         "textDocumentSync": 1,
         "implementationProvider": true,
-        "executeCommandProvider": { "commands": ["openidea.java.implementations", "openidea.java.implementationLocations"] },
+        "executeCommandProvider": { "commands": ["osiris.java.implementations", "osiris.java.implementationLocations"] },
     });
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let (doc, _) = h.open("Repo.java", "interface Repo {\n    void save(String item);\n}\n");
@@ -5065,10 +5065,10 @@ async fn java_dependency_implementations_point_at_the_method() {
     });
     let refined = method.clone();
     *s.responder.lock() = Some(Arc::new(move |_, method, params| match method {
-        "workspace/executeCommand" if params["command"] == "openidea.java.implementations" => {
+        "workspace/executeCommand" if params["command"] == "osiris.java.implementations" => {
             Some(json!({ "locations": [], "complete": false }))
         }
-        "workspace/executeCommand" if params["command"] == "openidea.java.implementationLocations" => {
+        "workspace/executeCommand" if params["command"] == "osiris.java.implementationLocations" => {
             assert_eq!(params["arguments"][3], json!([class_uri]));
             Some(json!({ "locations": [refined] }))
         }
@@ -5086,7 +5086,7 @@ async fn java_dependency_implementations_point_at_the_method() {
     assert_eq!(found[0].range.start.line, 4);
     assert_eq!(s.requested("textDocument/implementation").len(), 1);
     let commands = s.requested("workspace/executeCommand");
-    assert!(commands.iter().any(|r| r["command"] == "openidea.java.implementationLocations"));
+    assert!(commands.iter().any(|r| r["command"] == "osiris.java.implementationLocations"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -6957,9 +6957,9 @@ async fn indexed_sources_are_not_widened_but_outside_callers_are() {
         for outside in [false, true] {
             let mut caps = incremental_caps();
             caps["executeCommandProvider"]["commands"] = if classified {
-                json!(["openidea.workspace.coveredFiles", "openidea.java.usages"])
+                json!(["osiris.workspace.coveredFiles", "osiris.java.usages"])
             } else {
-                json!(["openidea.workspace.coveredFiles"])
+                json!(["osiris.workspace.coveredFiles"])
             };
             let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
             let s = h.launcher.state("jdtls");
@@ -6974,14 +6974,14 @@ async fn indexed_sources_are_not_widened_but_outside_callers_are() {
             let covered = vec![uri_of(&caller), uri_of(&decoy)];
             let indexed = uri_of(&caller);
             *s.responder.lock() = Some(Arc::new(move |s, method, params| {
-                if method == "workspace/executeCommand" && params["command"] == "openidea.workspace.coveredFiles" {
+                if method == "workspace/executeCommand" && params["command"] == "osiris.workspace.coveredFiles" {
                     return Some(json!(covered));
                 }
                 let model = MockState::default();
                 *model.docs.lock() = s.docs.lock().clone();
                 model.docs.lock().insert(indexed.clone(), "target();".into());
                 let responder = open_files_only(vec![]);
-                if method == "workspace/executeCommand" && params["command"] == "openidea.java.usages" {
+                if method == "workspace/executeCommand" && params["command"] == "osiris.java.usages" {
                     let refs = responder(&model, "textDocument/references", params).unwrap();
                     return Some(Value::Array(
                         refs.as_array()
@@ -7018,7 +7018,7 @@ async fn indexed_sources_are_not_widened_but_outside_callers_are() {
                 assert_eq!(
                     s.requested("workspace/executeCommand")
                         .iter()
-                        .filter(|p| p["command"] == "openidea.java.usages")
+                        .filter(|p| p["command"] == "osiris.java.usages")
                         .count(),
                     rounds
                 );
@@ -7039,7 +7039,7 @@ async fn indexed_sources_are_not_widened_but_outside_callers_are() {
 async fn unavailable_scope_capability_keeps_widening_and_incomplete_signals() {
     for response in [json!(null), json!([false]), json!([])] {
         let mut caps = incremental_caps();
-        caps["executeCommandProvider"]["commands"] = json!(["openidea.workspace.coveredFiles"]);
+        caps["executeCommandProvider"]["commands"] = json!(["osiris.workspace.coveredFiles"]);
         let h = harness(&[("mock", caps)]);
         let s = h.launcher.state("mock");
         *s.responder.lock() = Some(open_files_only(vec![]));
@@ -7063,7 +7063,7 @@ async fn unavailable_scope_capability_keeps_widening_and_incomplete_signals() {
 async fn covered_candidates_do_not_count_toward_the_open_limit() {
     for covers_all in [true, false] {
         let mut caps = incremental_caps();
-        caps["executeCommandProvider"]["commands"] = json!(["openidea.workspace.coveredFiles"]);
+        caps["executeCommandProvider"]["commands"] = json!(["osiris.workspace.coveredFiles"]);
         let h = harness(&[("mock", caps)]);
         let s = h.launcher.state("mock");
         let files: Vec<PathBuf> = (0..ide_lsp::MAX_CANDIDATES + 100)
@@ -7103,11 +7103,11 @@ async fn covered_candidates_do_not_count_toward_the_open_limit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn candidates_skip_the_directories_the_server_covers() {
     for (commands, reported) in [
-        (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(["src"])),
+        (json!(["osiris.workspace.coveredFiles", "osiris.workspace.coveredRoots"]), json!(["src"])),
         // Java's own URI form, as java-usages sends it: `file:/p/src`.
-        (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(["java"])),
-        (json!(["openidea.workspace.coveredFiles", "openidea.workspace.coveredRoots"]), json!(null)),
-        (json!(["openidea.workspace.coveredFiles"]), json!(["src"])),
+        (json!(["osiris.workspace.coveredFiles", "osiris.workspace.coveredRoots"]), json!(["java"])),
+        (json!(["osiris.workspace.coveredFiles", "osiris.workspace.coveredRoots"]), json!(null)),
+        (json!(["osiris.workspace.coveredFiles"]), json!(["src"])),
     ] {
         let mut caps = incremental_caps();
         caps["executeCommandProvider"]["commands"] = commands.clone();
@@ -7123,7 +7123,7 @@ async fn candidates_skip_the_directories_the_server_covers() {
         *s.responder.lock() = Some(Arc::new(move |s, method, params| {
             if method == "workspace/executeCommand" {
                 return Some(match params["command"].as_str() {
-                    Some("openidea.workspace.coveredRoots") => roots.clone().map_or(json!(null), Value::Array),
+                    Some("osiris.workspace.coveredRoots") => roots.clone().map_or(json!(null), Value::Array),
                     _ => json!([]),
                 });
             }
@@ -7401,7 +7401,7 @@ async fn references_report_a_capped_candidate_search() {
 #[tokio::test(flavor = "multi_thread")]
 async fn classified_java_references_widen_without_losing_metadata() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     *s.responder.lock() = Some(Arc::new(|s, method, _| {
@@ -7460,7 +7460,7 @@ async fn classified_java_references_widen_without_losing_metadata() {
 #[tokio::test(flavor = "multi_thread")]
 async fn scoped_java_usages_search_the_sources_unless_libraries_are_asked_for() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     s.respond("workspace/executeCommand", json!([]));
@@ -7487,7 +7487,7 @@ async fn scoped_java_usages_search_the_sources_unless_libraries_are_asked_for() 
 #[tokio::test(flavor = "multi_thread")]
 async fn java_usages_of_an_unused_method_do_not_wait_for_background_work() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     s.respond("workspace/executeCommand", json!([]));
@@ -7523,7 +7523,7 @@ async fn java_usages_of_an_unused_method_do_not_wait_for_background_work() {
 #[tokio::test(flavor = "multi_thread")]
 async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let library = json!({"uri": "jdt://contents/lib.jar/lib/Lib.class", "range": {
@@ -7617,7 +7617,7 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
 async fn failed_java_command_falls_back_to_unclassified_native_references() {
     for project_wide in [false, true] {
         let mut caps = incremental_caps();
-        caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+        caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
         let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
         let s = h.launcher.state("jdtls");
         s.errors.lock().insert("workspace/executeCommand".into(), (-32603, "NoSuchMethodError".into()));
@@ -7641,7 +7641,7 @@ async fn failed_java_command_falls_back_to_unclassified_native_references() {
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_widened_java_command_retries_with_native_references() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let native = open_files_only(Vec::new());
@@ -7679,7 +7679,7 @@ async fn failed_widened_java_command_retries_with_native_references() {
 #[tokio::test(flavor = "multi_thread")]
 async fn superseded_java_command_does_not_fall_back() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let (doc, _) = h.open("a.java", "int target;");
@@ -7702,7 +7702,7 @@ async fn superseded_java_command_does_not_fall_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelled_java_command_does_not_fall_back() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     s.errors.lock().insert("workspace/executeCommand".into(), (-32800, "cancelled".into()));
@@ -8454,7 +8454,7 @@ async fn clang_tidy_config_for_a_later_opened_file_warns_on_a_running_server() {
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_definition_uses_java_without_yaml_definition_capability() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
     let s = h.launcher.state("jdtls");
@@ -8684,7 +8684,7 @@ async fn spring_configuration_navigation_keeps_a_document_open_on_java_analyzer(
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_usages_merge_native_and_unsaved_profiles_without_sibling_modules() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let (doc, path) = h.open("Settings.java", "int timeOut;");
@@ -8735,7 +8735,7 @@ async fn configuration_usages_merge_native_and_unsaved_profiles_without_sibling_
 #[tokio::test(flavor = "multi_thread")]
 async fn java_usages_arrive_before_configuration_usages() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages", "openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.usages", "osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let yaml = h.root.join("application.yml");
@@ -8746,7 +8746,7 @@ async fn java_usages_arrive_before_configuration_usages() {
     let held = gate.clone();
     *s.responder.lock() = Some(Arc::new(move |s, method, params| {
         (method == "workspace/executeCommand").then(|| {
-            if params["command"] == "openidea.java.configuration" {
+            if params["command"] == "osiris.java.configuration" {
                 held.hold();
                 return json!({"locations": [property.clone()], "keys": [{"name": "app.target", "relaxed": true}], "roots": []});
             }
@@ -8779,7 +8779,7 @@ async fn java_usages_arrive_before_configuration_usages() {
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_extension_failure_preserves_native_java_navigation() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let (doc, path) = h.open("Settings.java", "@Value(\"${app.port}\") int port;");
@@ -8825,7 +8825,7 @@ async fn configuration_placeholder_definition_lands_in_spring_xml_and_properties
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_placeholders_use_java_module_roots_and_utf16_columns() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(
         h.root.join("pom.xml"),
@@ -8896,7 +8896,7 @@ async fn configuration_file_list_refreshes_on_watched_changes_and_renames() {
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_placeholder_definition_merges_java_members_with_xml_declarations() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
     std::fs::write(h.root.join("context.xml"), r#"<beans><prop key="db.user">sa</prop></beans>"#).unwrap();
@@ -8922,7 +8922,7 @@ async fn configuration_placeholder_definition_merges_java_members_with_xml_decla
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_placeholder_definition_survives_a_failing_java_extension() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
     std::fs::write(h.root.join("context.xml"), r#"<beans><prop key="db.user">sa</prop></beans>"#).unwrap();
@@ -8940,7 +8940,7 @@ async fn configuration_placeholder_definition_survives_a_failing_java_extension(
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_key_definition_stays_java_only() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
     std::fs::write(h.root.join("context.xml"), r#"<beans><prop key="spring.datasource.username">sa</prop></beans>"#)
@@ -8967,7 +8967,7 @@ async fn configuration_key_definition_stays_java_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_definition_on_an_xml_property_asks_java() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
     let s = h.launcher.state("jdtls");
@@ -8992,7 +8992,7 @@ async fn configuration_definition_on_an_xml_property_asks_java() {
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_prewarm_starts_java_without_an_open_editor_and_waits_for_import() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration.warmup"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration.warmup"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
     let s = h.launcher.state("jdtls");
@@ -9005,11 +9005,11 @@ async fn configuration_prewarm_starts_java_without_an_open_editor_and_waits_for_
     h.mgr.did_open(DocId::next(), &config, &LanguageId::new("yaml"), 1, "app: {}\n");
     s.peer().notify("language/status", json!({"type": "ServiceReady"})).unwrap();
     eventually(|| {
-        s.requested("workspace/executeCommand").iter().any(|p| p["command"] == "openidea.java.configuration.warmup")
+        s.requested("workspace/executeCommand").iter().any(|p| p["command"] == "osiris.java.configuration.warmup")
     })
     .await;
     let requests = s.requested("workspace/executeCommand");
-    let warmup = requests.iter().find(|p| p["command"] == "openidea.java.configuration.warmup").unwrap();
+    let warmup = requests.iter().find(|p| p["command"] == "osiris.java.configuration.warmup").unwrap();
     assert_eq!(warmup["arguments"], json!(["start", [uri_of(&config)]]));
     assert!(s.notified("textDocument/didOpen").is_empty());
 }
@@ -9043,7 +9043,7 @@ async fn configuration_prewarm_respects_trust_shutdown_and_non_java_roots() {
 #[tokio::test(flavor = "multi_thread")]
 async fn java_definition_consults_configuration_only_inside_key_arguments() {
     let mut caps = incremental_caps();
-    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.configuration"]});
+    caps["executeCommandProvider"] = json!({"commands": ["osiris.java.configuration"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     let text = "class A {\n  @Value(\"${app.port}\") int port;\n  String a() { return env.getProperty(Keys.HOST) + x.getValue(); }\n}\n";
@@ -9203,7 +9203,7 @@ async fn a_failed_gradle_sync_is_surfaced_once_unless_an_incompatible_jdk_explai
 async fn java_hierarchy_refactorings_use_the_extension_commands() {
     let mut caps = incremental_caps();
     caps["executeCommandProvider"] =
-        json!({"commands": ["openidea.java.hierarchy.members", "openidea.java.hierarchy.refactor"]});
+        json!({"commands": ["osiris.java.hierarchy.members", "osiris.java.hierarchy.refactor"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
     *s.responder.lock() = Some(Arc::new(|_, method, params| {
@@ -9214,7 +9214,7 @@ async fn java_hierarchy_refactorings_use_the_extension_commands() {
         let uri = args[0].clone();
         Some(match (params["command"].as_str().unwrap(), args[1].as_u64().unwrap()) {
             (_, 9) => json!({"refused": "Type has no super types."}),
-            ("openidea.java.hierarchy.members", _) => json!({
+            ("osiris.java.hierarchy.members", _) => json!({
                 "className": "Dog",
                 "targets": [{"id": "=p/src<{Animal.java[Animal", "name": "Animal", "qualifiedName": "Animal", "interface": false}],
                 "members": [{"id": "=p/src<{Dog.java[Dog~bark", "label": "bark() : String", "kind": "method", "selected": true, "abstractable": true}],
@@ -11543,7 +11543,7 @@ async fn hierarchy_falls_back_to_jdtls_without_both_capabilities() {
     ja_caps["experimental"] = json!({ "java-analyzer/pullUpInfo": true });
     let mut jdtls_caps = incremental_caps();
     jdtls_caps["executeCommandProvider"] = json!({
-        "commands": ["openidea.java.hierarchy.members", "openidea.java.hierarchy.refactor"],
+        "commands": ["osiris.java.hierarchy.members", "osiris.java.hierarchy.refactor"],
     });
     let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", jdtls_caps)], |_| {});
     let (doc, _) =

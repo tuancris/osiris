@@ -174,9 +174,9 @@ pub trait Injections {
 #[doc(hidden)]
 pub mod wasm {
     use super::*;
-    use crate::bindings::openidea::plugin::types as b;
-    use crate::injections_bindings::exports::openidea::plugin::injections as wi;
-    use crate::language_features_bindings::exports::openidea::plugin::language_features as w;
+    use crate::bindings::osiris::plugin::types as b;
+    use crate::injections_bindings::exports::osiris::plugin::injections as wi;
+    use crate::language_features_bindings::exports::osiris::plugin::language_features as w;
     fn format_options_from(v: w::FormatOptions) -> FormatOptions {
         FormatOptions { tab_size: v.tab_size, insert_spaces: v.insert_spaces }
     }

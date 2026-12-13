@@ -1,11 +1,11 @@
 """Drive the stream-trace commands inside a real JDT LS with java-debug.
 
-Usage: OPENIDEA_TEST_JAVA=<jdk>/bin/java[:<jdk>/bin/java...] \
+Usage: OSIRIS_TEST_JAVA=<jdk>/bin/java[:<jdk>/bin/java...] \
        python3 stream.py /path/to/jdtls /path/to/com.microsoft.java.debug.plugin-<v>.jar \
-       [--bundle /path/to/openidea-jvm-inspect.jar] [--case NAME]...
+       [--bundle /path/to/osiris-jvm-inspect.jar] [--case NAME]...
 
 JDT LS runs on the `java` on PATH (JDK 25 for 1.63.0); every case runs once per debuggee JDK in
-OPENIDEA_TEST_JAVA. `--bundle` defaults to the checked-in jar; build one from the sources with
+OSIRIS_TEST_JAVA. `--bundle` defaults to the checked-in jar; build one from the sources with
 `build.py <jdtls> --out <jar>`. `--case` runs only the cases whose name contains NAME. Prints
 OK/FAIL/SKIP per check.
 
@@ -30,7 +30,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 from jdtls_harness import (check, debug_session, finish, free_port, kill, report, start_jdtls, stop_jdtls,  # noqa: E402
                            wait_ready)
 
-STREAM_COMMANDS = ['openidea.jvm.stream.' + c for c in ('arm', 'wait', 'stop', 'abort', 'collect', 'release')]
+STREAM_COMMANDS = ['osiris.jvm.stream.' + c for c in ('arm', 'wait', 'stop', 'abort', 'collect', 'release')]
 
 CHAINS = '''import java.util.ArrayList;
 import java.util.Arrays;
@@ -375,14 +375,14 @@ def option(name):
     return values
 
 
-bundle = pathlib.Path((option('--bundle') or [pathlib.Path(__file__).resolve().parents[1] / 'openidea-jvm-inspect.jar'])[0]).resolve()
+bundle = pathlib.Path((option('--bundle') or [pathlib.Path(__file__).resolve().parents[1] / 'osiris-jvm-inspect.jar'])[0]).resolve()
 only = option('--case')
 home, java_debug = (pathlib.Path(a).resolve() for a in args[:2])
-javas = [p for p in os.environ.get('OPENIDEA_TEST_JAVA', '').split(os.pathsep) if p]
+javas = [p for p in os.environ.get('OSIRIS_TEST_JAVA', '').split(os.pathsep) if p]
 if not javas:
-    sys.exit('set OPENIDEA_TEST_JAVA to one or more <jdk>/bin/java, separated by ' + os.pathsep)
+    sys.exit('set OSIRIS_TEST_JAVA to one or more <jdk>/bin/java, separated by ' + os.pathsep)
 # resolved: on macOS the temp dir is under the /var symlink, and JDT LS matches canonical URIs
-work = pathlib.Path(tempfile.mkdtemp(prefix='openidea-jvm-stream-')).resolve()
+work = pathlib.Path(tempfile.mkdtemp(prefix='osiris-jvm-stream-')).resolve()
 project = work / 'project'
 (project / 'src').mkdir(parents=True)
 for name, text in PROGRAMS.items():
@@ -427,7 +427,7 @@ class Debuggee:
 
 
 def session():
-    return debug_session(lsp, 'openidea-jvm-stream')
+    return debug_session(lsp, 'osiris-jvm-stream')
 
 
 def breakpoints(dbg, *names):
@@ -512,7 +512,7 @@ def attach(port, program='Chains', stop_at=('loop',)):
 
 
 def stream(command, dbg, timeout=120, **arguments):
-    return lsp.command('openidea.jvm.stream.' + command, dbg.target, arguments, timeout=timeout)
+    return lsp.command('osiris.jvm.stream.' + command, dbg.target, arguments, timeout=timeout)
 
 
 def spec(name, args=0, skip=0):
@@ -1096,8 +1096,8 @@ def real_run_uncaught_throw_user_filter():
 
 
 def exception_breakpoints(dbg, *breakpoints):
-    """`openidea.jvm.exceptions.set`; returns breakpoint id → state."""
-    return {s['id']: s['state'] for s in ok(lsp.command('openidea.jvm.exceptions.set', dbg.target, {'breakpoints': list(breakpoints)}))}
+    """`osiris.jvm.exceptions.set`; returns breakpoint id → state."""
+    return {s['id']: s['state'] for s in ok(lsp.command('osiris.jvm.exceptions.set', dbg.target, {'breakpoints': list(breakpoints)}))}
 
 
 def exception_breakpoint(id, class_name, exclude=()):
@@ -1506,7 +1506,7 @@ def run():
     wanted = STREAM_COMMANDS + ['vscode.java.startDebugSession']
     jdtls, lsp, registered = start_jdtls(home, work, project, [java_debug, bundle], wanted)
     if not check('JDT LS registers the stream commands and java-debug', all(c in registered for c in wanted),
-                 [c for c in registered if c.startswith(('openidea', 'vscode.java.start'))]):
+                 [c for c in registered if c.startswith(('osiris', 'vscode.java.start'))]):
         return
     wait_ready(lsp)
     for name, text in PROGRAMS.items():

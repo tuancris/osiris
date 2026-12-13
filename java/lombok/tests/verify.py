@@ -19,7 +19,7 @@ REJECT = {"SneakyThrowsAbstractMethod": "@SneakyThrows can only be used on concr
 def main():
     home, lombok = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
     ecj, = (home / "plugins").glob("org.eclipse.jdt.core.compiler.batch_*.jar")
-    with tempfile.TemporaryDirectory(prefix="openidea-lombok-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="osiris-lombok-") as tmp:
         for compiler in ("javac", "ecj"):
             if compiler == "javac":
                 command = ["javac", "--release", "21", "-processorpath", str(lombok)]

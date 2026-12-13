@@ -1,4 +1,4 @@
-package ai.openidea.jdbc;
+package ai.osiris.jdbc;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -93,7 +93,7 @@ public final class DuckDbSelfTest {
             assert bridge.value(3, "SELECT i FROM attached_catalog.main.shared_catalog").equals("9");
         }
 
-        var fixture = Files.createTempDirectory("openidea-jdbc-duckdb-");
+        var fixture = Files.createTempDirectory("osiris-jdbc-duckdb-");
         var url = "jdbc:duckdb:" + fixture.resolve("fixture.duckdb");
         try {
             try (var bridge = new Bridge(java)) {

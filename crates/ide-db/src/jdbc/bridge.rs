@@ -76,7 +76,7 @@ impl Bridge {
         let mut child = command
             .args(["-Xms8m", "-Xmx192m", "--enable-native-access=ALL-UNNAMED", "-cp"])
             .arg(classpath)
-            .args(["ai.openidea.jdbc.OpenIdeaJdbc", "--multiplex"])
+            .args(["ai.osiris.jdbc.OsirisJdbc", "--multiplex"])
             .env_remove("CLASSPATH")
             .env_remove("JDK_JAVA_OPTIONS")
             .env_remove("JAVA_TOOL_OPTIONS")

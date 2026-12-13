@@ -1,0 +1,131 @@
+//! Syntax colouring through the backend's own tree-sitter grammars and
+//! highlight queries (`ide-language`), converted to per-line char spans.
+
+use ide_core::LanguageId;
+use ide_language::{LanguageRegistry, Syntax, SyntaxHighlightKind};
+use ropey::Rope;
+use std::path::Path;
+use std::sync::OnceLock;
+
+pub struct Languages {
+    registry: LanguageRegistry,
+    syntax: Syntax,
+}
+
+pub fn languages() -> &'static Languages {
+    static L: OnceLock<Languages> = OnceLock::new();
+    L.get_or_init(|| Languages {
+        registry: LanguageRegistry::load(None).unwrap_or_else(|_| LanguageRegistry::from_configs(Vec::new())),
+        syntax: Syntax::new(),
+    })
+}
+
+impl Languages {
+    pub fn detect(&self, path: &Path, first_line: Option<&str>) -> LanguageId {
+        self.registry.detect(path, first_line)
+    }
+
+    pub fn name(&self, id: &LanguageId) -> String {
+        self.registry.get(id).map(|c| c.name).unwrap_or_else(|| "Plain text".into())
+    }
+
+    pub fn line_comment(&self, id: &LanguageId) -> String {
+        self.registry.get(id).and_then(|c| c.line_comment).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+    pub kind: SyntaxHighlightKind,
+}
+
+/// Highlight spans of a whole document, bucketed by line (char columns).
+#[derive(Default)]
+pub struct Highlights {
+    pub version: u64,
+    pub lines: Vec<Vec<Span>>,
+}
+
+impl Highlights {
+    pub fn compute(lang: &LanguageId, rope: &Rope, version: u64) -> Self {
+        let text = rope.to_string();
+        let mut lines: Vec<Vec<Span>> = vec![Vec::new(); rope.len_lines()];
+        if let Some(h) = languages().syntax.highlights(lang, &text) {
+            let total16 = rope.len_utf16_cu();
+            for t in h.data.chunks_exact(3) {
+                let (from16, to16) = (t[0] as usize, t[1] as usize);
+                if from16 >= to16 || to16 > total16 {
+                    continue;
+                }
+                let Some(&kind) = h.kinds.get(t[2] as usize) else { continue };
+                let a = rope.utf16_cu_to_char(from16);
+                let b = rope.utf16_cu_to_char(to16);
+                // Split multi-line tokens (docstrings, block comments) per line.
+                let mut pos = a;
+                while pos < b {
+                    let line = rope.char_to_line(pos);
+                    let ls = rope.line_to_char(line);
+                    let le = if line + 1 < rope.len_lines() { rope.line_to_char(line + 1) } else { rope.len_chars() };
+                    let end = b.min(le);
+                    if end > pos {
+                        lines[line].push(Span { start: (pos - ls) as u32, end: (end - ls) as u32, kind });
+                    }
+                    pos = end.max(pos + 1);
+                }
+            }
+        }
+        Self { version, lines }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_gets_colours() {
+        let path = Path::new("x.py");
+        let lang = languages().detect(path, None);
+        let rope = Rope::from_str("def f(x):\n    return \"s\" + 1  # c\n");
+        let h = Highlights::compute(&lang, &rope, 1);
+        let n: usize = h.lines.iter().map(|l| l.len()).sum();
+        assert!(n >= 3, "lang={lang:?} spans={n}");
+    }
+
+    #[test]
+    fn common_languages_get_colours() {
+        let samples = [
+            ("a.rs", "fn main() { let x = \"s\"; } // c"),
+            ("a.js", "function f(x) { return \"s\" + 1; } // c"),
+            ("a.ts", "function f(x: number): string { return \"s\"; } // c"),
+            ("a.json", "{\"a\": 1, \"b\": true}"),
+            ("a.xml", "<record id=\"x\"><field name=\"n\">v</field></record>"),
+            ("a.html", "<div class=\"x\">hi</div>"),
+            ("a.css", ".a { color: red; }"),
+            ("a.yaml", "a: 1
+b: \"s\""),
+            ("a.toml", "[a]
+b = \"s\""),
+            ("a.go", "package main
+func main() { x := \"s\" }"),
+            ("a.java", "class A { void f() { String s = \"s\"; } }"),
+            ("a.c", "int main() { return 0; } // c"),
+            ("a.sh", "echo \"hi\" # c"),
+            ("a.php", "<?php function f() { return \"s\"; }"),
+            ("a.rb", "def f
+  \"s\"
+end"),
+        ];
+        let mut bad = Vec::new();
+        for (name, text) in samples {
+            let lang = languages().detect(Path::new(name), None);
+            let h = Highlights::compute(&lang, &Rope::from_str(text), 1);
+            if h.lines.iter().map(|l| l.len()).sum::<usize>() == 0 {
+                bad.push(name);
+            }
+        }
+        assert!(bad.is_empty(), "no colours for {bad:?}");
+    }
+}

@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const MEMBERS: &str = "openidea.java.hierarchy.members";
-const REFACTOR: &str = "openidea.java.hierarchy.refactor";
+const MEMBERS: &str = "osiris.java.hierarchy.members";
+const REFACTOR: &str = "osiris.java.hierarchy.refactor";
 /// java-analyzer's dialog-driven pairs, advertised in `capabilities.experimental`.
 const JAVA_PULL_INFO: &str = "java-analyzer/pullUpInfo";
 const JAVA_PULL: &str = "java-analyzer/pullUp";

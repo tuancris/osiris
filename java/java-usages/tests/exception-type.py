@@ -1,7 +1,7 @@
 """The exception class at a caret, against a real JDT LS. Arguments: jdtls home, optional bundle jar.
 
 Each case puts the caret at an offset inside a unique piece of text and compares the answer of
-`openidea.java.exceptionType` with IntelliJ's ControlExceptionBreakpointJVMSupport: the class a
+`osiris.java.exceptionType` with IntelliJ's ControlExceptionBreakpointJVMSupport: the class a
 reference resolves to (a constructor's class), a class declaration's name, or the type a throw
 statement throws, when that class is a Throwable with a qualified name.
 """
@@ -16,8 +16,8 @@ import threading
 import time
 
 home = pathlib.Path(sys.argv[1]).resolve()
-bundle = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parents[1] / 'openidea-java-usages.jar'
-work = pathlib.Path(tempfile.mkdtemp(prefix='openidea-exception-type-'))
+bundle = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parents[1] / 'osiris-java-usages.jar'
+work = pathlib.Path(tempfile.mkdtemp(prefix='osiris-exception-type-'))
 config = work / 'config'
 config.mkdir()
 system, machine = platform.system(), platform.machine().lower()
@@ -158,7 +158,7 @@ def exception_type(file, needle, at=0):
     assert len(found) == 1, (needle, found)
     line = found[0]
     column = lines[line].index(needle) + at
-    return request('workspace/executeCommand', {'command': 'openidea.java.exceptionType', 'arguments': [uri(file), line, column]})
+    return request('workspace/executeCommand', {'command': 'osiris.java.exceptionType', 'arguments': [uri(file), line, column]})
 
 
 ORDER = {'qualifiedName': 'app.errors.OrderException', 'displayName': 'OrderException'}
@@ -214,7 +214,7 @@ CASES = [
 try:
     init = request('initialize', {'processId': None, 'rootUri': project.as_uri(), 'workspaceFolders': [{'uri': project.as_uri(), 'name': 'app'}], 'capabilities': {}, 'initializationOptions': {'bundles': [str(bundle)], 'settings': {'java': {'import': {'gradle': {'enabled': False}, 'maven': {'enabled': False}}}}}})
     commands = init['capabilities']['executeCommandProvider']['commands']
-    assert 'openidea.java.exceptionType' in commands, commands
+    assert 'osiris.java.exceptionType' in commands, commands
     send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
     for name, text in sources.items():
         send({'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {'uri': uri(name), 'languageId': 'java', 'version': 1, 'text': text}}})
@@ -224,7 +224,7 @@ try:
         lines = sources['Main.java'].splitlines()
         line = next(i for i, t in enumerate(lines) if line_needle in t)
         column = lines[line].index(needle, lines[line].index(line_needle) if needle in line_needle else 0) + at
-        got = request('workspace/executeCommand', {'command': 'openidea.java.exceptionType', 'arguments': [uri('Main.java'), line, column]})
+        got = request('workspace/executeCommand', {'command': 'osiris.java.exceptionType', 'arguments': [uri('Main.java'), line, column]})
         status = 'OK' if got == expected else 'FAIL'
         if got != expected:
             failed.append((line_needle, needle, at))

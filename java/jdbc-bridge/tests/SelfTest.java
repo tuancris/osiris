@@ -1,4 +1,4 @@
-package ai.openidea.jdbc;
+package ai.osiris.jdbc;
 
 import java.io.*;
 import java.lang.reflect.Proxy;
@@ -206,7 +206,7 @@ public class SelfTest {
 
     static byte[] reply(DataInputStream in) throws IOException {
         int size = in.readInt();
-        assert size >= 0 && size <= OpenIdeaJdbc.LIMIT;
+        assert size >= 0 && size <= OsirisJdbc.LIMIT;
         byte[] bytes = new byte[size];
         in.readFully(bytes);
         return bytes;
@@ -255,7 +255,7 @@ public class SelfTest {
         command.add(java);
         command.addAll(List.of(jvmOptions));
         command.addAll(List.of("--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-            OpenIdeaJdbc.class.getName()));
+            OsirisJdbc.class.getName()));
         if (multiplex) command.add("--multiplex");
         return new ProcessBuilder(command).start();
     }
@@ -406,7 +406,7 @@ public class SelfTest {
     }
 
     static void brokenStreams(String java) throws Exception {
-        var marker = Files.createTempFile("openidea-jdbc-write-", ".txt");
+        var marker = Files.createTempFile("osiris-jdbc-write-", ".txt");
         try {
             for (boolean breakOutput : new boolean[]{false, true}) {
                 Files.writeString(marker, "");
@@ -475,7 +475,7 @@ public class SelfTest {
                     ackAt = i;
                     continue;
                 }
-                assert length > 0 && length <= OpenIdeaJdbc.LIMIT;
+                assert length > 0 && length <= OsirisJdbc.LIMIT;
                 assert in.readBoolean() : "JDBC result did not finish: " + id;
                 in.skipNBytes(length - 1);
                 if (id == 700) {
@@ -503,11 +503,11 @@ public class SelfTest {
 
     public static void main(String[] args) throws Exception {
         var boundary = new DataOutputStream(OutputStream.nullOutputStream());
-        OpenIdeaJdbc.text(boundary, "x".repeat(OpenIdeaJdbc.LIMIT - 14));
-        OpenIdeaJdbc.end(boundary, false, -1);
-        assert boundary.size() == OpenIdeaJdbc.LIMIT;
+        OsirisJdbc.text(boundary, "x".repeat(OsirisJdbc.LIMIT - 14));
+        OsirisJdbc.end(boundary, false, -1);
+        assert boundary.size() == OsirisJdbc.LIMIT;
         try {
-            OpenIdeaJdbc.text(boundary, "");
+            OsirisJdbc.text(boundary, "");
             throw new AssertionError("Oversized reply accepted");
         } catch (IOException expected) {}
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();

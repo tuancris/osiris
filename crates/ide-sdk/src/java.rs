@@ -1337,7 +1337,7 @@ echo 'openjdk version 1.8'
         configure_jdtls(&mut plain, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], None);
         let data = |c: &LanguageServerConfig| c.args[c.args.iter().position(|a| a == "-data").unwrap() + 1].clone();
         assert_ne!(data(&cfg), data(&plain), "a separate workspace, so everything is rebuilt with the agent");
-        let patched = Path::new("/managed/lombok-1.18.48-openidea.4.jar");
+        let patched = Path::new("/managed/lombok-1.18.48-osiris.4.jar");
         let mut fixed = jdtls();
         configure_jdtls(
             &mut fixed,
@@ -1361,7 +1361,7 @@ echo 'openjdk version 1.8'
             None,
             JDTLS_MIN_JAVA,
             &[],
-            Some(Path::new("/managed/lombok-1.18.48-openidea.3.jar")),
+            Some(Path::new("/managed/lombok-1.18.48-osiris.3.jar")),
         );
         assert_ne!(
             data(&previous),
@@ -1705,7 +1705,7 @@ echo 'openjdk version 1.8'
 /// The same jar supplies the JDT command and the private Maven output redirector.
 pub fn kotlin_bridge_bundle(data_dir: &Path) -> Option<PathBuf> {
     let extension = data_dir.join("kotlin-bridge-1.0.0.jar");
-    let bytes = include_bytes!("../../../java/kotlin-bridge/openidea-kotlin-bridge.jar");
+    let bytes = include_bytes!("../../../java/kotlin-bridge/osiris-kotlin-bridge.jar");
     if std::fs::read(&extension).is_ok_and(|old| old == bytes) {
         return Some(extension);
     }
@@ -1736,7 +1736,7 @@ mod kotlin_bridge_bundle_tests {
         for (class, major) in [("KotlinLibraries", 65), ("IsolatedOutput", 52)] {
             use std::io::Read;
             let mut bytes = Vec::new();
-            archive.by_name(&format!("ai/openidea/kotlin/{class}.class")).unwrap().read_to_end(&mut bytes).unwrap();
+            archive.by_name(&format!("ai/osiris/kotlin/{class}.class")).unwrap().read_to_end(&mut bytes).unwrap();
             assert_eq!(u16::from_be_bytes([bytes[6], bytes[7]]), major);
         }
         std::fs::write(&path, "incomplete").unwrap();
@@ -1751,7 +1751,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
         data_dir,
         "java-usages",
         "1.20.1",
-        include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
+        include_bytes!("../../../java/java-usages/osiris-java-usages.jar"),
     )
 }
 
@@ -1761,7 +1761,7 @@ pub fn jdbc_bridge_jar(data_dir: &Path) -> Option<PathBuf> {
         data_dir,
         "jdbc-bridge",
         "2.0.0",
-        include_bytes!("../../../java/jdbc-bridge/openidea-jdbc-bridge.jar"),
+        include_bytes!("../../../java/jdbc-bridge/osiris-jdbc-bridge.jar"),
     )
 }
 
@@ -1771,13 +1771,13 @@ pub fn junit_runner_jar(data_dir: &Path) -> Option<PathBuf> {
         data_dir,
         "junit-runner",
         "1.0.0",
-        include_bytes!("../../../java/junit-runner/openidea-junit-runner.jar"),
+        include_bytes!("../../../java/junit-runner/osiris-junit-runner.jar"),
     )
 }
 
 /// The IDE's Java build (`java/java-build`): the resident javac server and the Maven
 /// extension that records the build model.
-const JAVA_BUILD: &[u8] = include_bytes!("../../../java/java-build/openidea-java-build.jar");
+const JAVA_BUILD: &[u8] = include_bytes!("../../../java/java-build/osiris-java-build.jar");
 
 /// Extracts the Java build jar into the application's data directory.
 pub fn java_build_jar(data_dir: &Path) -> Option<PathBuf> {
@@ -1879,7 +1879,7 @@ pub fn jvm_inspect_bundle(data_dir: &Path) -> Option<PathBuf> {
         data_dir,
         "jvm-inspect",
         "1.2.0",
-        include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"),
+        include_bytes!("../../../java/jvm-inspect/osiris-jvm-inspect.jar"),
     )
 }
 
@@ -1975,7 +1975,7 @@ mod usages_bundle_tests {
         }
         let jar = super::jvm_inspect_bundle(dir.path()).unwrap();
         assert_eq!(jar, dir.path().join("jvm-inspect-1.2.0.jar"));
-        assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"));
+        assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/jvm-inspect/osiris-jvm-inspect.jar"));
         assert!(!dir.path().join("jvm-inspect-0.9.0.jar").exists());
         assert_eq!(std::fs::read(dir.path().join("java-usages-1.7.0.jar")).unwrap(), b"old");
     }
@@ -1984,7 +1984,7 @@ mod usages_bundle_tests {
     fn installs_the_exact_bundle_and_reuses_it() {
         let dir = tempfile::tempdir().unwrap();
         let jar = super::usages_bundle(dir.path()).unwrap();
-        assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/openidea-java-usages.jar"));
+        assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/osiris-java-usages.jar"));
         assert_eq!(super::usages_bundle(dir.path()), Some(jar));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

@@ -1,4 +1,4 @@
-//! [`JvmInspector`] over the `openidea.jvm.*` commands of the JVM inspector bundle that runs inside
+//! [`JvmInspector`] over the `osiris.jvm.*` commands of the JVM inspector bundle that runs inside
 //! jdtls next to java-debug (`java/jvm-inspect`).
 
 use super::missing_bundle;
@@ -33,7 +33,7 @@ impl JdtJvmInspector {
         Self { lsp, server, turn: Arc::new(tokio::sync::Mutex::new(())) }
     }
 
-    /// Runs `openidea.jvm.<op>`; `limit` covers waiting for the turn as well as the command.
+    /// Runs `osiris.jvm.<op>`; `limit` covers waiting for the turn as well as the command.
     async fn call<T: DeserializeOwned>(
         &self,
         op: &str,
@@ -45,7 +45,7 @@ impl JdtJvmInspector {
         let turn = timeout_at(deadline, self.turn.clone().lock_owned()).await.map_err(|_| InspectError::TimedOut)?;
         let lsp = self.lsp.clone();
         let server = self.server.clone();
-        let command = format!("openidea.jvm.{op}");
+        let command = format!("osiris.jvm.{op}");
         let arguments: Vec<Value> = std::iter::once(target_json(target)).chain(args).collect();
         // Spawned so that a caller that gave up keeps the turn until jdtls answers or its own
         // timeout fires: the bundle is still working on the abandoned command until then.

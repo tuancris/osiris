@@ -1,98 +1,110 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/osiris-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/osiris-wordmark.svg" alt="Osiris" height="56">
-  </picture>
+  <img src="assets/osiris.png" alt="Osiris" height="96">
 </p>
+
+<h1 align="center">Osiris</h1>
 
 <p align="center">
-  The IDE you know, rebuilt in Rust.
+  IDE native theo phong cách IntelliJ, viết bằng Rust.<br>
+  Windows: <b>Rust + Win32</b> · macOS: <b>Rust + AppKit</b> · Không WebView, không JavaScript.
 </p>
 
-<p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a>
-</p>
+---
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://osiris.sh">Docs</a>
-  &nbsp;·&nbsp;
-  <a href="#benchmark">Benchmark</a>
-  &nbsp;·&nbsp;
-  <a href="#plugins">Plugins</a>
-  &nbsp;·&nbsp;
-  <a href="#community">Community</a>
-</p>
+## Osiris là gì
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+Osiris được cải tiến từ [OpenIDEA](https://github.com/l0ng-ai/openidea), một IDE mã nguồn mở
+mang cách làm việc của IntelliJ IDEA (keymap, tool window, Search Everywhere) sang lõi Rust.
 
-Osiris brings the IntelliJ IDEA way of working — its keymap, its tool windows,
-its search-everything habits — to a native app with a Rust core.
+OpenIDEA đã nhẹ hơn IntelliJ rất nhiều, nhưng giao diện của nó vẫn là React/TypeScript chạy trong
+WebView (Tauri). Khi chạy code, riêng các tiến trình WebView đã tốn vài trăm MB RAM. Osiris giữ
+nguyên logic và giao diện Islands của OpenIDEA nhưng **đổi kiến trúc để giảm RAM xuống mức thấp nhất
+có thể**:
 
-Editor, code insight, debugger, Git, terminal, database and HTTP clients,
-for 60+ languages. Builds for macOS, Windows and Linux.
+| | OpenIDEA | Osiris |
+|---|---|---|
+| Giao diện | React + CodeMirror trong WebView (Tauri) | Vẽ trực tiếp bằng Direct2D/DirectWrite (Win32), AppKit (macOS) |
+| Runtime JS | Có (WebView2 / WKWebView) | Không |
+| Tiến trình | App + các tiến trình WebView | Một tiến trình |
+| Lõi | Các crate Rust `crates/*` | Dùng lại chính các crate đó |
 
-On macOS you can also install it with Homebrew:
+Mọi thứ trên màn hình được vẽ native theo đúng thông số thiết kế của OpenIDEA: thanh tiêu đề 40px,
+cột tool window 40px với nút 30px, các "island" bo góc 10px cách nhau 6px, hàng cây 24px, tab 28px
+trong dải tab 40px, thanh trạng thái 32px. Bảng màu Islands Light/Dark lấy từ `design/tokens.css`,
+và bộ icon là chính các file SVG của bản gốc.
+
+## Trạng thái
+
+Osiris đang chuyển dần từng phần giao diện từ WebView sang native. Bảng dưới đây cho biết phần nào
+đã chạy được:
+
+| Phần | Windows (Win32) | macOS (AppKit) |
+|---|---|---|
+| Cửa sổ tự vẽ khung, kéo thả, Snap Layouts, DPI theo màn hình | ✅ | — |
+| Theme Islands Light / Dark | ✅ | — |
+| Cây Project (mở rộng lười, tìm nhanh bằng phím, Locate) | ✅ | — |
+| Tab editor, đánh dấu file chưa lưu | ✅ | — |
+| Editor: gõ, chọn, undo/redo, tự đóng ngoặc, tự thụt lề, comment, nhân bản/xoá/di chuyển dòng, tìm kiếm | ✅ | Chỉ xem file |
+| Tô màu cú pháp (tree-sitter của backend, 60+ ngôn ngữ) | ✅ | — |
+| Go to File / Search Everywhere (Double Shift) | ✅ | — |
+| Chạy file (Python/venv, `odoo-bin -c odoo.conf`, Cargo, Node), tool window Run | ✅ | — |
+| Terminal (chạy lệnh từng dòng, chưa phải PTY đầy đủ) | ✅ một phần | — |
+| Code completion, LSP, debugger, Git, Database, HTTP client, plugin | ⏳ backend đã có, đang nối vào giao diện native | — |
+
+Phần backend (LSP, DAP, Git, terminal, database, plugin WebAssembly...) nằm trong `crates/` và vẫn
+nguyên vẹn. Việc còn lại là nối từng tính năng vào giao diện native.
+
+## Build
+
+Cần Rust (bản stable mới nhất) và, trên Windows, Windows SDK (để nhúng icon và manifest).
 
 ```bash
-brew install --cask l0ng-ai/tap/osiris
+cargo build --release -p osiris
 ```
 
-## Sponsors
+File chạy: `target/release/osiris.exe` (Windows) hoặc `target/release/osiris` (macOS).
 
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td>Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br>HuaLongAI is a stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. <a href="https://openidea.hualong-ai.com/">Sign up through Osiris to get $2 in free credit.</a></td>
-  </tr>
-</table>
+```bash
+osiris.exe                 # mở lại project gần nhất
+osiris.exe C:\code\odoo    # mở một thư mục project
+osiris.exe main.py         # mở một file
+```
 
-## Benchmark
+## Phím tắt chính (keymap IntelliJ cho Windows)
 
-Opening [freqtrade](https://github.com/freqtrade/freqtrade) (Python, ~770 files)
-with warm caches, median of 5 runs:
+| Phím | Lệnh |
+|---|---|
+| Double Shift, Ctrl+Shift+N, Ctrl+E | Tìm và mở file |
+| Ctrl+Shift+O / Ctrl+O | Mở project / mở file |
+| Alt+1, Alt+4, Alt+F12 | Project, Run, Terminal |
+| Shift+F10, Ctrl+F2 | Chạy, dừng |
+| Ctrl+F, F3, Shift+F3 | Tìm trong file |
+| Ctrl+D, Ctrl+Y, Ctrl+/ | Nhân bản dòng, xoá dòng, comment |
+| Ctrl+Shift+↑/↓, Alt+Shift+↑/↓ | Di chuyển dòng |
+| Ctrl+W | Mở rộng vùng chọn |
+| Alt+F1 | Định vị file đang mở trong cây Project |
+| Ctrl+Tab, Alt+←/→ | Chuyển tab |
+| Ctrl+S | Lưu tất cả (Osiris cũng tự lưu khi cửa sổ mất focus, như IntelliJ) |
 
-|                             | Osiris          | IntelliJ IDEA 2026.2.3 |
-| --------------------------- | ----------------- | ---------------------- |
-| Window with the project     | **0.9 s**         | 3.1 s                  |
-| Ready (CPU settled)         | **1.1 s**         | 13.2 s                 |
-| Memory (USS, all processes) | **169 MB**        | 2011 MB                |
-| CPU time until ready        | **2.4 s**         | 47.9 s                 |
-| Idle CPU                    | **4 %** of a core | 7 % of a core          |
-| Quit                        | **0.3 s**         | 5.9 s                  |
+## Cấu trúc mã nguồn
 
-A release build of Osiris from `main` and IDEA with default settings and plugins, on
-Windows 11, 32-core AMD, 62 GB RAM.
-IDEA analyses Python more deeply, so "ready" doesn't mean the same work on
-both sides. Both are measured from the outside, the same way: see
-[`perf/compare`](perf/compare) to run it on your machine and projects.
+```
+app/            Ứng dụng Osiris native
+  src/model/    Lõi không phụ thuộc nền tảng: editor, cây project, tô màu, chạy tiến trình
+  src/win/      Giao diện Win32 + Direct2D
+  src/mac.rs    Giao diện AppKit
+  icons/        Bộ icon SVG (expui của IntelliJ và icon riêng)
+crates/         Backend Rust: ngôn ngữ, LSP, DAP, Git, terminal, database, plugin...
+languages/      Định nghĩa ngôn ngữ (TOML)
+java/           Các bridge Java (javac, JUnit, JDBC, Kotlin, JVM inspect)
+plugins/, sdk/  SDK và plugin WebAssembly
+design/         Tài liệu thiết kế và design token gốc
+```
 
-## Plugins
+## Giấy phép
 
-Plugins add actions, completion, quick fixes, tool windows, custom editors,
-themes, file icons and languages. They run as sandboxed WebAssembly components;
-themes, icon themes and languages need no code at all.
+Apache License 2.0. Osiris dựa trên OpenIDEA (Apache-2.0) và dùng icon của IntelliJ Platform
+(Apache-2.0). Xem [`NOTICE`](NOTICE) và [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
 
-Install them from Settings › Plugins, or start your own with
-`osiris-plugin new` — see [Writing Osiris plugins](https://osiris.sh/en/plugins).
-The plugin API is still a preview.
-
-## Community
-
-- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
-- QQ group (ID `959996167`) — scan to join:
-
-  <img src=".github/assets/qq-group-qr.png" alt="Osiris QQ group QR code" width="200">
-
-- WeChat group — scan to join:
-
-  <img src=".github/assets/wechat-group-7.png" alt="WeChat group QR code" width="200">
-
-- Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://osiris.sh/en/contribute/setup).
-
-## License
-
-[Apache 2.0](LICENSE). Bundled third-party assets are listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
-
-<sub>Not affiliated with JetBrains. IntelliJ IDEA is a trademark of JetBrains s.r.o.</sub>
+Osiris không liên kết với, không được JetBrains s.r.o. bảo trợ hay tài trợ. IntelliJ và IntelliJ IDEA
+là nhãn hiệu của JetBrains s.r.o.

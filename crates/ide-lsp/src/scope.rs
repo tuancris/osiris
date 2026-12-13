@@ -33,9 +33,9 @@ const MAX_CANDIDATE_BYTES: u64 = 1 << 20;
 /// How long a search that found nothing waits for a server to finish indexing.
 const INDEX_WAIT: Duration = Duration::from_secs(10);
 /// Optional server command: candidate URIs in, already analysed candidate URIs out.
-const COVERED_FILES: &str = "openidea.workspace.coveredFiles";
+const COVERED_FILES: &str = "osiris.workspace.coveredFiles";
 /// Optional server command: directories whose files of its languages it all analyses.
-const COVERED_ROOTS: &str = "openidea.workspace.coveredRoots";
+const COVERED_ROOTS: &str = "osiris.workspace.coveredRoots";
 
 /// Project files that may mention a symbol.
 #[derive(Clone, Debug)]

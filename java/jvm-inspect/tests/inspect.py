@@ -1,9 +1,9 @@
 """Drive the bundle inside a real JDT LS with java-debug.
 
-Usage: OPENIDEA_TEST_JAVA=<jdk>/bin/java[:<jdk>/bin/java...] \
+Usage: OSIRIS_TEST_JAVA=<jdk>/bin/java[:<jdk>/bin/java...] \
        python3 inspect.py /path/to/jdtls /path/to/com.microsoft.java.debug.plugin-<v>.jar [--heap N]
 
-JDT LS runs on the `java` on PATH (JDK 25 for 1.63.0). OPENIDEA_TEST_JAVA lists the debuggee JDKs:
+JDT LS runs on the `java` on PATH (JDK 25 for 1.63.0). OSIRIS_TEST_JAVA lists the debuggee JDKs:
 the attach checks use the first; `classes` runs on the JDK 11 one; `--heap N` counts N objects on the
 JDK 21 one while a java-debug request waits behind the count. Prints OK/FAIL/SKIP per check.
 """
@@ -24,8 +24,8 @@ sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 from jdtls_harness import (Lsp, check, debug_session, finish, free_port, kill, report, start_jdtls,  # noqa: E402
                            stop_jdtls, wait_ready)
 
-COMMANDS = ['openidea.jvm.vms', 'openidea.jvm.classes', 'openidea.jvm.instances',
-            'openidea.jvm.fields', 'openidea.jvm.referrers']
+COMMANDS = ['osiris.jvm.vms', 'osiris.jvm.classes', 'osiris.jvm.instances',
+            'osiris.jvm.fields', 'osiris.jvm.referrers']
 BREAKPOINT_LINE = 6
 HEAP = '''public class Heap {
     static final class Live { final int v; Live(int v) { this.v = v; } }
@@ -51,10 +51,10 @@ if '--heap' in args:
     heap = int(args[i + 1])
     del args[i:i + 2]
 home, java_debug = (pathlib.Path(a).resolve() for a in args[:2])
-bundle = pathlib.Path(__file__).resolve().parents[1] / 'openidea-jvm-inspect.jar'
-javas = [p for p in os.environ.get('OPENIDEA_TEST_JAVA', '').split(os.pathsep) if p]
+bundle = pathlib.Path(__file__).resolve().parents[1] / 'osiris-jvm-inspect.jar'
+javas = [p for p in os.environ.get('OSIRIS_TEST_JAVA', '').split(os.pathsep) if p]
 if not javas:
-    sys.exit('set OPENIDEA_TEST_JAVA to one or more <jdk>/bin/java, separated by ' + os.pathsep)
+    sys.exit('set OSIRIS_TEST_JAVA to one or more <jdk>/bin/java, separated by ' + os.pathsep)
 
 
 def major(java):
@@ -66,11 +66,11 @@ def major(java):
 
 class InspectLsp(Lsp):
     def inspect(self, name, *arguments, timeout=180):
-        return self.command('openidea.jvm.' + name, *arguments, timeout=timeout)
+        return self.command('osiris.jvm.' + name, *arguments, timeout=timeout)
 
 
 # resolved: on macOS the temp dir is under the /var symlink, and JDT LS matches canonical URIs
-work = pathlib.Path(tempfile.mkdtemp(prefix='openidea-jvm-inspect-')).resolve()
+work = pathlib.Path(tempfile.mkdtemp(prefix='osiris-jvm-inspect-')).resolve()
 project = work / 'project'
 (project / 'src').mkdir(parents=True)
 (project / 'src' / 'Heap.java').write_text(HEAP)
@@ -97,7 +97,7 @@ def start_jvm(java, n, xmx='256m'):
 
 
 def session():
-    return debug_session(lsp, 'openidea-jvm-inspect')
+    return debug_session(lsp, 'osiris-jvm-inspect')
 
 
 def stop_at_breakpoint(d, command, arguments):
@@ -187,7 +187,7 @@ def check_selection_and_objects():
     check('a running VM is notSuspended', error.get('error') == 'notSuspended', error)
     eleven = next((j for j in javas if major(j) == 11), None)
     if eleven is None:
-        report('SKIP', 'classes on JDK 11', 'no JDK 11 in OPENIDEA_TEST_JAVA')
+        report('SKIP', 'classes on JDK 11', 'no JDK 11 in OSIRIS_TEST_JAVA')
     else:
         if eleven == first:
             port, extra = p1, None
@@ -210,7 +210,7 @@ def check_selection_and_objects():
 def check_large_heap(n):
     java = next((j for j in javas if major(j) == 21), None)
     if java is None:
-        report('SKIP', f'--heap {n}', 'no JDK 21 in OPENIDEA_TEST_JAVA')
+        report('SKIP', f'--heap {n}', 'no JDK 21 in OSIRIS_TEST_JAVA')
         return
     _, port = start_jvm(java, n, '2g')
     d, thread = attach(port)
@@ -245,7 +245,7 @@ try:
     wanted = COMMANDS + ['vscode.java.startDebugSession']
     jdtls, lsp, registered = start_jdtls(home, work, project, [java_debug, bundle], wanted, InspectLsp)
     if not check('JDT LS registers the bundle commands and java-debug', all(c in registered for c in wanted),
-                 [c for c in registered if c.startswith(('openidea', 'vscode.java.start'))]):
+                 [c for c in registered if c.startswith(('osiris', 'vscode.java.start'))]):
         sys.exit(1)
     wait_ready(lsp)
     lsp.notify('textDocument/didOpen', {'textDocument': {'uri': pathlib.Path(source).as_uri(), 'languageId': 'java', 'version': 1, 'text': HEAP}})

@@ -3785,11 +3785,11 @@ fn vcs_remotes_clipboard_and_open_url() {
     assert_eq!(f.run("jobs", "remotes", None).unwrap().as_deref(), Some(""));
 
     git(&f.project, &["init", "-b", "main"]);
-    git(&f.project, &["remote", "add", "origin", "git@github.com:l0ng-ai/openidea.git"]);
+    git(&f.project, &["remote", "add", "origin", "git@github.com:osiris-ide/osiris.git"]);
     git(&f.project, &["remote", "add", "upstream", "https://github.com/org/osiris"]);
     assert_eq!(
         f.run("jobs", "remotes", None).unwrap().as_deref(),
-        Some("origin=git@github.com:l0ng-ai/openidea.git\nupstream=https://github.com/org/osiris")
+        Some("origin=git@github.com:osiris-ide/osiris.git\nupstream=https://github.com/org/osiris")
     );
 
     f.host.set_capability("jobs", "vcs.read", false).unwrap();
@@ -3797,12 +3797,12 @@ fn vcs_remotes_clipboard_and_open_url() {
 
     // `ui.copy-to-clipboard` requires `clipboard` and addresses the calling window.
     f.take_events();
-    f.run("jobs", "copy", Some("https://github.com/l0ng-ai/openidea")).unwrap();
+    f.run("jobs", "copy", Some("https://github.com/osiris-ide/osiris")).unwrap();
     let copied = f.take_events().into_iter().find_map(|(client, e)| match e {
         PluginEvent::CopyToClipboard { plugin_id, text } => Some((client, plugin_id, text)),
         _ => None,
     });
-    assert_eq!(copied, Some((Some("main".into()), "jobs".into(), "https://github.com/l0ng-ai/openidea".into())));
+    assert_eq!(copied, Some((Some("main".into()), "jobs".into(), "https://github.com/osiris-ide/osiris".into())));
 
     f.host.set_capability("jobs", "clipboard", false).unwrap();
     f.take_events();
@@ -3811,7 +3811,7 @@ fn vcs_remotes_clipboard_and_open_url() {
 
     // `ui.open-url` accepts http(s) URLs and rejects other schemes.
     f.take_events();
-    f.run("jobs", "open-url", Some("https://github.com/l0ng-ai/openidea/blob/main/README.md#L1")).unwrap();
+    f.run("jobs", "open-url", Some("https://github.com/osiris-ide/osiris/blob/main/README.md#L1")).unwrap();
     let opened = f.take_events().into_iter().find_map(|(client, e)| match e {
         PluginEvent::OpenUrl { plugin_id, url } => Some((client, plugin_id, url)),
         _ => None,
@@ -3819,7 +3819,7 @@ fn vcs_remotes_clipboard_and_open_url() {
     assert_eq!(
         opened,
         Some(
-            (Some("main".into()), "jobs".into(), "https://github.com/l0ng-ai/openidea/blob/main/README.md#L1".into(),)
+            (Some("main".into()), "jobs".into(), "https://github.com/osiris-ide/osiris/blob/main/README.md#L1".into(),)
         )
     );
 

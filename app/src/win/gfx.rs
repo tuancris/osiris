@@ -1,0 +1,370 @@
+//! Direct2D + DirectWrite painter. Everything is drawn in DIPs; the render
+//! target carries the window DPI. Brushes, text formats and SVG icon
+//! documents are created once and cached.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::core::{Interface, PCWSTR, w};
+use windows_numerics::{Matrix3x2, Vector2};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct R {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl R {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn r(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn b(&self) -> f32 {
+        self.y + self.h
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.r() && y >= self.y && y < self.b()
+    }
+    pub fn inset(&self, dx: f32, dy: f32) -> R {
+        R::new(self.x + dx, self.y + dy, (self.w - 2.0 * dx).max(0.0), (self.h - 2.0 * dy).max(0.0))
+    }
+    fn d2d(&self) -> D2D_RECT_F {
+        D2D_RECT_F { left: self.x, top: self.y, right: self.r(), bottom: self.b() }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Font {
+    Ui13,
+    Ui13Bold,
+    Ui12,
+    Ui11,
+    Ui15,
+    Code,
+    Code12,
+}
+
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Gfx {
+    hwnd: HWND,
+    factory: ID2D1Factory,
+    pub dwrite: IDWriteFactory,
+    target: Option<ID2D1HwndRenderTarget>,
+    dc5: Option<ID2D1DeviceContext5>,
+    brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
+    formats: HashMap<Font, IDWriteTextFormat>,
+    svgs: RefCell<HashMap<usize, Option<(ID2D1SvgDocument, f32)>>>,
+    pub dpi: f32,
+    pub code_size: f32,
+    pub line_h: f32,
+    pub char_w: f32,
+    ui_family: Vec<u16>,
+    code_family: Vec<u16>,
+}
+
+fn color(c: u32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: ((c >> 24) & 0xff) as f32 / 255.0,
+        g: ((c >> 16) & 0xff) as f32 / 255.0,
+        b: ((c >> 8) & 0xff) as f32 / 255.0,
+        a: (c & 0xff) as f32 / 255.0,
+    }
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn family_installed(dw: &IDWriteFactory, name: &str) -> bool {
+    unsafe {
+        let mut coll = None;
+        if dw.GetSystemFontCollection(&mut coll, false).is_err() {
+            return false;
+        }
+        let Some(coll) = coll else { return false };
+        let n: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let mut idx = 0u32;
+        let mut exists = windows::core::BOOL(0);
+        coll.FindFamilyName(PCWSTR(n.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
+    }
+}
+
+impl Gfx {
+    pub fn new(hwnd: HWND, dpi: f32) -> windows::core::Result<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let ui = ["Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI"].into_iter().find(|f| family_installed(&dwrite, f)).unwrap_or("Segoe UI");
+            let code = ["JetBrains Mono", "Cascadia Mono", "Consolas"].into_iter().find(|f| family_installed(&dwrite, f)).unwrap_or("Consolas");
+            let mut g = Self {
+                hwnd,
+                factory,
+                dwrite,
+                target: None,
+                dc5: None,
+                brushes: RefCell::default(),
+                formats: HashMap::new(),
+                svgs: RefCell::default(),
+                dpi,
+                code_size: 13.0,
+                line_h: 22.0,
+                char_w: 7.8,
+                ui_family: wide(ui).into_iter().chain(Some(0)).collect(),
+                code_family: wide(code).into_iter().chain(Some(0)).collect(),
+            };
+            g.build_formats()?;
+            Ok(g)
+        }
+    }
+
+    fn build_formats(&mut self) -> windows::core::Result<()> {
+        unsafe {
+            let mk = |fam: &[u16], size: f32, weight: DWRITE_FONT_WEIGHT| -> windows::core::Result<IDWriteTextFormat> {
+                let f = self.dwrite.CreateTextFormat(PCWSTR(fam.as_ptr()), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+                let sign = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
+                f.SetTrimming(&trimming, &sign)?;
+                Ok(f)
+            };
+            self.formats.insert(Font::Ui13, mk(&self.ui_family, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui13Bold, mk(&self.ui_family, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
+            self.formats.insert(Font::Ui12, mk(&self.ui_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui11, mk(&self.ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui15, mk(&self.ui_family, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
+            code.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            code.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            // Measure one monospace cell for tab stops and horizontal scrolling.
+            let probe = wide("MMMMMMMMMM");
+            let l = self.dwrite.CreateTextLayout(&probe, &code, 10000.0, 100.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m)?;
+            self.char_w = m.widthIncludingTrailingWhitespace / 10.0;
+            code.SetIncrementalTabStop(self.char_w * 4.0)?;
+            self.formats.insert(Font::Code, code);
+            Ok(())
+        }
+    }
+
+    fn ensure_target(&mut self) -> windows::core::Result<()> {
+        if self.target.is_some() {
+            return Ok(());
+        }
+        unsafe {
+            let mut rc = RECT::default();
+            GetClientRect(self.hwnd, &mut rc)?;
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                ..Default::default()
+            };
+            let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: self.hwnd,
+                pixelSize: D2D_SIZE_U { width: (rc.right - rc.left).max(1) as u32, height: (rc.bottom - rc.top).max(1) as u32 },
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            let t = self.factory.CreateHwndRenderTarget(&props, &hprops)?;
+            t.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.dc5 = t.cast::<ID2D1DeviceContext5>().ok();
+            self.target = Some(t);
+            self.brushes.borrow_mut().clear();
+            self.svgs.borrow_mut().clear();
+        }
+        Ok(())
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if let Some(t) = &self.target {
+            unsafe {
+                let _ = t.Resize(&D2D_SIZE_U { width: w.max(1), height: h.max(1) });
+            }
+        }
+    }
+
+    pub fn set_dpi(&mut self, dpi: f32) {
+        self.dpi = dpi;
+        if let Some(t) = &self.target {
+            unsafe { t.SetDpi(dpi, dpi) };
+        }
+    }
+
+    pub fn begin(&mut self) -> bool {
+        if self.ensure_target().is_err() {
+            return false;
+        }
+        unsafe {
+            let t = self.target.as_ref().unwrap();
+            t.BeginDraw();
+            t.SetTransform(&Matrix3x2::identity());
+        }
+        true
+    }
+
+    pub fn end(&mut self) {
+        if let Some(t) = &self.target {
+            let r = unsafe { t.EndDraw(None, None) };
+            if r.is_err() {
+                // D2DERR_RECREATE_TARGET and friends: rebuild on the next frame.
+                self.target = None;
+                self.dc5 = None;
+            }
+        }
+    }
+
+    fn t(&self) -> &ID2D1HwndRenderTarget {
+        self.target.as_ref().unwrap()
+    }
+
+    pub fn brush(&self, c: u32) -> ID2D1SolidColorBrush {
+        if let Some(b) = self.brushes.borrow().get(&c) {
+            return b.clone();
+        }
+        let b = unsafe { self.t().CreateSolidColorBrush(&color(c), None).unwrap() };
+        self.brushes.borrow_mut().insert(c, b.clone());
+        b
+    }
+
+    pub fn clear(&self, c: u32) {
+        unsafe { self.t().Clear(Some(&color(c))) };
+    }
+
+    pub fn fill(&self, r: R, c: u32) {
+        if c & 0xff == 0 {
+            return;
+        }
+        unsafe { self.t().FillRectangle(&r.d2d(), &self.brush(c)) };
+    }
+
+    pub fn fill_round(&self, r: R, radius: f32, c: u32) {
+        if c & 0xff == 0 {
+            return;
+        }
+        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+        unsafe { self.t().FillRoundedRectangle(&rr, &self.brush(c)) };
+    }
+
+    pub fn stroke_round(&self, r: R, radius: f32, c: u32, width: f32) {
+        let r = r.inset(width / 2.0, width / 2.0);
+        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+        unsafe { self.t().DrawRoundedRectangle(&rr, &self.brush(c), width, None) };
+    }
+
+
+    pub fn ellipse(&self, cx: f32, cy: f32, r: f32, c: u32) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe { self.t().FillEllipse(&e, &self.brush(c)) };
+    }
+
+    pub fn clip(&self, r: R) {
+        unsafe { self.t().PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
+    }
+
+    pub fn unclip(&self) {
+        unsafe { self.t().PopAxisAlignedClip() };
+    }
+
+    pub fn format(&self, f: Font) -> &IDWriteTextFormat {
+        &self.formats[&f]
+    }
+
+    pub fn text(&self, s: &str, r: R, f: Font, c: u32, align: Align) {
+        if s.is_empty() {
+            return;
+        }
+        let fmt = self.format(f);
+        unsafe {
+            let _ = fmt.SetTextAlignment(match align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            });
+            self.t().DrawText(&wide(s), fmt, &r.d2d(), &self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }
+
+    pub fn measure(&self, s: &str, f: Font) -> f32 {
+        unsafe {
+            let Ok(l) = self.dwrite.CreateTextLayout(&wide(s), self.format(f), 100000.0, 100.0) else { return 0.0 };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = l.GetMetrics(&mut m);
+            m.widthIncludingTrailingWhitespace
+        }
+    }
+
+    pub fn layout(&self, s: &[u16], f: Font, height: f32) -> Option<IDWriteTextLayout> {
+        unsafe { self.dwrite.CreateTextLayout(s, self.format(f), 100000.0, height).ok() }
+    }
+
+    pub fn color_range(&self, l: &IDWriteTextLayout, start: u32, len: u32, c: u32) {
+        unsafe {
+            let b = self.brush(c);
+            let _ = l.SetDrawingEffect(&b, DWRITE_TEXT_RANGE { startPosition: start, length: len });
+        }
+    }
+
+    pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: u32) {
+        unsafe { self.t().DrawTextLayout(Vector2 { X: x, Y: y }, l, &self.brush(c), D2D1_DRAW_TEXT_OPTIONS_NONE) };
+    }
+
+    /// Draws an expui icon scaled into a `size` square, picking (or deriving) the dark variant.
+    pub fn icon(&self, ic: crate::icons::Icon, dark: bool, x: f32, y: f32, size: f32) {
+        let Some(dc) = &self.dc5 else { return };
+        let key = ic.light.as_ptr() as usize * 2 + dark as usize;
+        let doc = {
+            let mut cache = self.svgs.borrow_mut();
+            cache
+                .entry(key)
+                .or_insert_with(|| unsafe {
+                    let owned;
+                    let bytes: &[u8] = match (dark, ic.dark) {
+                        (true, Some(d)) => d,
+                        (true, None) => {
+                            owned = crate::icons::darken(ic.light);
+                            &owned
+                        }
+                        _ => ic.light,
+                    };
+                    let native = svg_size(bytes);
+                    let stream = SHCreateMemStream(Some(bytes))?;
+                    dc.CreateSvgDocument(&stream, D2D_SIZE_F { width: native, height: native }).ok().map(|d| (d, native))
+                })
+                .clone()
+        };
+        let Some((doc, native)) = doc else { return };
+        unsafe {
+            let mut old = Matrix3x2::default();
+            dc.GetTransform(&mut old);
+            let s = size / native;
+            let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: x.round(), M32: y.round() };
+            dc.SetTransform(&(m * old));
+            dc.DrawSvgDocument(&doc);
+            dc.SetTransform(&old);
+        }
+    }
+}
+
+/// The `width` attribute of an icon's root element (16 or 20 for IntelliJ icons).
+fn svg_size(svg: &[u8]) -> f32 {
+    let head = std::str::from_utf8(&svg[..svg.len().min(400)]).unwrap_or("");
+    head.split("width=\"").nth(1).and_then(|r| r.split('"').next()).and_then(|v| v.trim_end_matches("px").parse().ok()).unwrap_or(16.0)
+}

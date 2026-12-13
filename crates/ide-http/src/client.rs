@@ -214,7 +214,7 @@ mod tests {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             write!(
                 f,
-                "error sending request for url (https://cnb.cool/l0ng-ai/openidea/-/releases/latest/download/latest.json)"
+                "error sending request for url (https://cnb.cool/osiris-ide/osiris/-/releases/latest/download/latest.json)"
             )
         }
     }
@@ -229,7 +229,7 @@ mod tests {
         let error = WrappedRequest { source: ConnectRefused };
         assert_eq!(
             describe(&error),
-            "error sending request for url (https://cnb.cool/l0ng-ai/openidea/-/releases/latest/download/latest.json): \
+            "error sending request for url (https://cnb.cool/osiris-ide/osiris/-/releases/latest/download/latest.json): \
              tcp connect error: connection refused 127.0.0.1:55134"
         );
     }

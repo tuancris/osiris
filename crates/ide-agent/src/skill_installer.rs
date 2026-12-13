@@ -2160,7 +2160,7 @@ mod tests {
     fn live_github_browse_preview_and_install_smoke() {
         let fetcher = GitHubHttpFetcher::new(&ide_core::tool_path::search_path()).unwrap();
         let cancel = CancellationToken::new();
-        let browsed = browse_skills(&fetcher, "l0ng-ai/openidea@verify", &cancel).unwrap();
+        let browsed = browse_skills(&fetcher, "osiris-ide/osiris@verify", &cancel).unwrap();
         assert_eq!(browsed.skills.len(), 1);
         assert_eq!(browsed.skills[0].folder_name, "verify");
 

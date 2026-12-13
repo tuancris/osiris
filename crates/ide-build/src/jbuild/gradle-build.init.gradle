@@ -1,7 +1,7 @@
-// Osiris's Java build of a Gradle build (ide_build::jbuild). With -Popenidea.build.output=<dir>,
+// Osiris's Java build of a Gradle build (ide_build::jbuild). With -Posiris.build.output=<dir>,
 // every Java source set writes its classes and resources to <dir>/[<group>.]<project>/classes|test-classes,
 // so neither the language server nor a terminal `gradle` writes what the IDE runs. The task
-// `osirisBuildModel` (-Popenidea.build.model=<file>) runs what generates sources, processes the
+// `osirisBuildModel` (-Posiris.build.model=<file>) runs what generates sources, processes the
 // resources and writes, as JSON, each source set's roots, classpaths and how JavaCompile compiles it:
 // the same model the Maven extension writes (java/java-build, BuildModel).
 import groovy.json.JsonOutput
@@ -10,7 +10,7 @@ import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.jvm.tasks.Jar
 
 def property = { String name -> gradle.startParameter.projectProperties[name] }
-def outRoot = property('openidea.build.output')
+def outRoot = property('osiris.build.output')
 if (outRoot == null || gradle.parent != null) return
 
 // The project's name in the build: unique, unlike `name`.
@@ -133,7 +133,7 @@ gradle.projectsEvaluated {
                     gradlePath: p.path,
                 ]
             }
-            def modelFile = property('openidea.build.model')
+            def modelFile = property('osiris.build.model')
             if (modelFile != null) {
                 def file = new File(modelFile)
                 def temporary = new File(file.parentFile, file.name + '.tmp')

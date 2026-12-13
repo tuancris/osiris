@@ -156,7 +156,7 @@ pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
 }
 
 /// The outputs of every project, `<out>/<groupId>.<artifactId>/classes`, as the extension
-/// redirects them (`-Dopenidea.build.output=<out>`).
+/// redirects them (`-Dosiris.build.output=<out>`).
 pub(super) fn output_root(cache: &Path, top_dir: &str) -> PathBuf {
     reactor_dir(cache, top_dir).join("out")
 }
@@ -263,9 +263,9 @@ pub(super) fn maven_step(
     );
     step.args.extend(top.options.iter().cloned());
     step.args.push(format!("-Dmaven.ext.class.path={}", jar.display()));
-    step.args.push(format!("-Dopenidea.build.output={}", output_root.display()));
+    step.args.push(format!("-Dosiris.build.output={}", output_root.display()));
     if let Some(file) = model_file {
-        step.args.push(format!("-Dopenidea.build.model={}", file.display()));
+        step.args.push(format!("-Dosiris.build.model={}", file.display()));
     }
     step.args.extend(extra.iter().cloned());
     step.env = top.env.clone();
@@ -302,9 +302,9 @@ pub(super) fn gradle_step(
     );
     step.args.extend(crate::gradle::no_isolated_projects(&step.cwd, &g.env));
     step.args.extend(["--init-script".to_owned(), init.to_string_lossy().into_owned()]);
-    step.args.push(format!("-Popenidea.build.output={}", output_root.display()));
+    step.args.push(format!("-Posiris.build.output={}", output_root.display()));
     if let Some(file) = model_file {
-        step.args.push(format!("-Popenidea.build.model={}", file.display()));
+        step.args.push(format!("-Posiris.build.model={}", file.display()));
     }
     step.args.extend(tasks.iter().cloned());
     step.env = g.env.clone();

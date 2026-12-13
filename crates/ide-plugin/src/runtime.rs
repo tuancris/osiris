@@ -1,4 +1,4 @@
-//! Wasmtime glue for the `openidea:plugin@1.0.0` world (`wit/`): one shared
+//! Wasmtime glue for the `osiris:plugin@1.0.0` world (`wit/`): one shared
 //! engine, one `Store` per plugin. Everything a call may do outside the
 //! sandbox goes through [`HostApi`], implemented by the host; the imports
 //! themselves are in `wit_host`.
@@ -17,17 +17,17 @@ use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
     ViewEvent, ViewField, ViewListItem, ViewTable, ViewTreeItem, Viewport,
 };
-use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
-use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
-use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
-use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
-use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
-use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
-use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
-use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
-use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
-use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::run_target_validation as wit_rtv;
-use crate::wit_host::search_bindings::exports::openidea::plugin::search_provider as wit_search;
+use crate::wit_host::completion_list_bindings::exports::osiris::plugin::completion_list_provider as wit_cl;
+use crate::wit_host::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider as wit_cr;
+use crate::wit_host::hover_actions_bindings::exports::osiris::plugin::hover_actions as wit_hia;
+use crate::wit_host::injections_bindings::exports::osiris::plugin::injections as wit_inj;
+use crate::wit_host::language_features_bindings::exports::osiris::plugin::language_features as wit_lf;
+use crate::wit_host::project_view_bindings::exports::osiris::plugin::project_view_provider as wit_pvp;
+use crate::wit_host::rename_bindings::exports::osiris::plugin::rename_provider as wit_rename;
+use crate::wit_host::run_anything_bindings::exports::osiris::plugin::run_anything_provider as wit_ra;
+use crate::wit_host::run_config_completion_bindings::exports::osiris::plugin::run_configuration_completion as wit_rcc;
+use crate::wit_host::run_target_validation_bindings::exports::osiris::plugin::run_target_validation as wit_rtv;
+use crate::wit_host::search_bindings::exports::osiris::plugin::search_provider as wit_search;
 use crate::wit_host::{
     bindings, commit_checks_bindings, details_bindings, endpoints_bindings, file_actions_bindings, hover_bindings,
     indexing_bindings, inlay_bindings, providers_bindings, semantic_bindings, syntax_bindings,
@@ -46,29 +46,29 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDea
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
-use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
-use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
-use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
-use crate::wit_host::test_results_bindings::exports::openidea::plugin::test_results as wit_tests;
-use bindings::openidea::plugin::events as wit_events;
-use bindings::openidea::plugin::project_view_types as wit_pv;
-use bindings::openidea::plugin::run as wit_run;
-use bindings::openidea::plugin::types as wit_types;
-use commit_checks_bindings::exports::openidea::plugin::commit_checker as wit_cc;
-use details_bindings::exports::openidea::plugin::detail_provider as wit_detail;
-use details_bindings::openidea::plugin::detail_types as wit_dt;
-use endpoints_bindings::exports::openidea::plugin::endpoints_provider as wit_endpoints;
-use file_actions_bindings::exports::openidea::plugin::file_actions as wit_fa;
-use hover_bindings::exports::openidea::plugin::hover_provider as wit_hover;
-use indexing_bindings::exports::openidea::plugin::document_indexer as wit_index;
-use inlay_bindings::exports::openidea::plugin::inlay_hints_provider as wit_inlay;
-use providers_bindings::exports::openidea::plugin::providers as wit_prov;
-use semantic_bindings::exports::openidea::plugin::semantic_tokens_provider as wit_sem;
-use syntax_bindings::exports::openidea::plugin::syntax_provider as wit_syntax;
-use syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider as wit_syn;
-use views_bindings::exports::openidea::plugin::view_provider as wit_view;
-use views_bindings::openidea::plugin::view_types as wit_vt;
+use crate::wit_host::execution_configurations_bindings::exports::osiris::plugin::execution_configurations as wit_exec;
+use crate::wit_host::execution_configurations_bindings::osiris::plugin::launch_configurations as wit_exec_launch;
+use crate::wit_host::launch_configurations_bindings::exports::osiris::plugin::launch_configurations as wit_launch;
+use crate::wit_host::run_configurations_bindings::exports::osiris::plugin::run_configurations as wit_configs;
+use crate::wit_host::test_results_bindings::exports::osiris::plugin::test_results as wit_tests;
+use bindings::osiris::plugin::events as wit_events;
+use bindings::osiris::plugin::project_view_types as wit_pv;
+use bindings::osiris::plugin::run as wit_run;
+use bindings::osiris::plugin::types as wit_types;
+use commit_checks_bindings::exports::osiris::plugin::commit_checker as wit_cc;
+use details_bindings::exports::osiris::plugin::detail_provider as wit_detail;
+use details_bindings::osiris::plugin::detail_types as wit_dt;
+use endpoints_bindings::exports::osiris::plugin::endpoints_provider as wit_endpoints;
+use file_actions_bindings::exports::osiris::plugin::file_actions as wit_fa;
+use hover_bindings::exports::osiris::plugin::hover_provider as wit_hover;
+use indexing_bindings::exports::osiris::plugin::document_indexer as wit_index;
+use inlay_bindings::exports::osiris::plugin::inlay_hints_provider as wit_inlay;
+use providers_bindings::exports::osiris::plugin::providers as wit_prov;
+use semantic_bindings::exports::osiris::plugin::semantic_tokens_provider as wit_sem;
+use syntax_bindings::exports::osiris::plugin::syntax_provider as wit_syntax;
+use syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider as wit_syn;
+use views_bindings::exports::osiris::plugin::view_provider as wit_view;
+use views_bindings::osiris::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
 pub const API_VERSION: &str = "1.23";
@@ -975,8 +975,8 @@ fn link_error(detail: &str) -> String {
     )
 }
 
-/// Interface names of the plugin API start with this (`openidea:plugin/log@1.0.0`).
-const PLUGIN_PACKAGE_PREFIX: &str = "openidea:plugin/";
+/// Interface names of the plugin API start with this (`osiris:plugin/log@1.0.0`).
+const PLUGIN_PACKAGE_PREFIX: &str = "osiris:plugin/";
 
 /// The plugin API this host implements: the version of the `wit/` package.
 pub fn host_api() -> semver::Version {
@@ -984,7 +984,7 @@ pub fn host_api() -> semver::Version {
 }
 
 /// The plugin API version a component was built for: the highest version on
-/// its `openidea:plugin/*` imports and exports. An unversioned plugin
+/// its `osiris:plugin/*` imports and exports. An unversioned plugin
 /// interface is an error, since nothing could tell compatible hosts apart.
 pub fn component_api<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Option<semver::Version>, String> {
     let mut highest: Option<semver::Version> = None;
@@ -1243,7 +1243,7 @@ struct Exports {
     project_view: Option<wit_pvp::Guest>,
     semantic: Option<wit_sem::Guest>,
     details: Option<wit_detail::Guest>,
-    diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
+    diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::osiris::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
@@ -1258,7 +1258,7 @@ struct Exports {
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
     test_results: Option<wit_tests::Guest>,
-    mcp: Option<crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest>,
+    mcp: Option<crate::wit_host::mcp_bindings::exports::osiris::plugin::mcp_provider::Guest>,
 }
 
 /// Most results one syntax call may return (more are dropped).
@@ -1422,7 +1422,7 @@ impl Runtime {
         arm(&mut store, &setup.limits, setup.limits.timeout).map_err(|e| e.to_string())?;
         let api_hint = |e: wasmtime::Error| {
             let msg = describe_trap(&e, &setup.limits, setup.limits.fuel);
-            if msg.contains("openidea:plugin/") { link_error(&msg) } else { msg }
+            if msg.contains("osiris:plugin/") { link_error(&msg) } else { msg }
         };
         let pre = engine.linker.instantiate_pre(component).map_err(api_hint)?;
         let plugin_indices = bindings::PluginIndices::new(&pre).map_err(api_hint)?;
@@ -1433,7 +1433,7 @@ impl Runtime {
         let view_indices = wit_view::GuestIndices::new(&pre).ok();
         let semantic_indices = wit_sem::GuestIndices::new(&pre).ok();
         let detail_indices = wit_detail::GuestIndices::new(&pre).ok();
-        use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
+        use crate::wit_host::diagnostics_bindings::exports::osiris::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
@@ -1456,7 +1456,7 @@ impl Runtime {
         let lf_indices = wit_lf::GuestIndices::new(&pre).ok();
         let inj_indices = wit_inj::GuestIndices::new(&pre).ok();
         let mcp_indices =
-            crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::GuestIndices::new(&pre).ok();
+            crate::wit_host::mcp_bindings::exports::osiris::plugin::mcp_provider::GuestIndices::new(&pre).ok();
         let instance = pre.instantiate(&mut store).map_err(api_hint)?;
         let mcp = mcp_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let run_configurations =
@@ -2305,7 +2305,7 @@ impl Runtime {
         doc: &ProviderDocument,
         timeout: Duration,
     ) -> Result<Vec<ide_core::Diagnostic>, CallError> {
-        use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as w;
+        use crate::wit_host::diagnostics_bindings::exports::osiris::plugin::diagnostics_provider as w;
         if self.exports.diagnostics.is_none() {
             return Err(CallError::missing_export("diagnostics-provider"));
         }
@@ -2803,12 +2803,12 @@ fn arm(store: &mut Store<StoreData>, limits: &Limits, timeout: Duration) -> wasm
 
 fn bind_task_fuel_refill(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     use crate::wit_host::TaskRes;
-    use crate::wit_host::bindings::openidea::plugin::tasks::{Host, HostTask};
+    use crate::wit_host::bindings::osiris::plugin::tasks::{Host, HostTask};
     use wasmtime::StoreContextMut;
     use wasmtime::component::Resource;
 
     linker.allow_shadowing(true);
-    let tasks_iface = format!("openidea:plugin/tasks@{}", ide_extension::ENGINE_VERSION);
+    let tasks_iface = format!("osiris:plugin/tasks@{}", ide_extension::ENGINE_VERSION);
     let mut inst = linker.instance(&tasks_iface)?;
     inst.func_wrap("begin", |mut caller: StoreContextMut<'_, StoreData>, (title, cancellable): (String, bool)| {
         let task = Host::begin(caller.data_mut(), title, cancellable)?;
@@ -3663,13 +3663,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.23.0" (instance $types
+            (import "osiris:plugin/types@1.23.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.23.0" (instance
+            (import "osiris:plugin/views@1.23.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

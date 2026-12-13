@@ -1042,12 +1042,12 @@ mod tests {
             "git@github.com:dengliu/osiris.git"
         );
         assert_eq!(
-            resolve_ssh_remote_url_with("git@github-personal:l0ng-ai/openidea.git", Some(&config)),
-            "git@github.com:l0ng-ai/openidea.git"
+            resolve_ssh_remote_url_with("git@github-personal:osiris-ide/osiris.git", Some(&config)),
+            "git@github.com:osiris-ide/osiris.git"
         );
         assert_eq!(
-            resolve_ssh_remote_url_with("ssh://git@github-personal:22/l0ng-ai/openidea.git", Some(&config)),
-            "ssh://git@github.com:22/l0ng-ai/openidea.git"
+            resolve_ssh_remote_url_with("ssh://git@github-personal:22/osiris-ide/osiris.git", Some(&config)),
+            "ssh://git@github.com:22/osiris-ide/osiris.git"
         );
         assert_eq!(
             resolve_ssh_remote_url_with("git@gh-443:org/repo.git", Some(&config)),
@@ -1059,8 +1059,8 @@ mod tests {
         );
         // Non-SSH URLs are untouched even with a `Host *` wildcard in ~/.ssh/config.
         assert_eq!(
-            resolve_ssh_remote_url_with("https://github.com/l0ng-ai/openidea.git", Some(&config)),
-            "https://github.com/l0ng-ai/openidea.git"
+            resolve_ssh_remote_url_with("https://github.com/osiris-ide/osiris.git", Some(&config)),
+            "https://github.com/osiris-ide/osiris.git"
         );
     }
 

@@ -7,7 +7,7 @@ description = "A plugin package from osiris-plugin new: a command plugin, a colo
 [[requires]]
 program = "osiris-plugin"
 version-args = ["--version"]
-hint = "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin osiris-plugin"
+hint = "Install the plugin tool: cargo install --locked --git https://github.com/osiris-ide/osiris ide-host --bin osiris-plugin"
 
 [[requires]]
 program = "cargo"

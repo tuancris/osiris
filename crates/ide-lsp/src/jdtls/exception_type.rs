@@ -6,7 +6,7 @@ use crate::types::ExceptionClassRef;
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Pos};
 use serde_json::json;
 
-const EXCEPTION_TYPE: &str = "openidea.java.exceptionType";
+const EXCEPTION_TYPE: &str = "osiris.java.exceptionType";
 
 impl LspManager {
     /// The Throwable class the caret at `pos` names; `None` when there is none, or when no

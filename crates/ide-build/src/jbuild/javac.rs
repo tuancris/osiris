@@ -1,4 +1,4 @@
-//! Resident javac processes (`java/java-build`, `ai.openidea.javac.Server`): one JVM per JDK
+//! Resident javac processes (`java/java-build`, `ai.osiris.javac.Server`): one JVM per JDK
 //! and JVM options, kept warm between builds, compiling one request at a time in process.
 use super::*;
 use std::io::{BufRead, BufReader, Write};
@@ -130,7 +130,7 @@ impl JavacServer {
         cmd.args(effective_jvm_args(&key.jvm_args))
             .arg("-cp")
             .arg(jar)
-            .arg("ai.openidea.javac.Server")
+            .arg("ai.osiris.javac.Server")
             .env("JAVA_HOME", &key.java_home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -486,7 +486,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let java_bin = bin.join("java");
         let log_file = tmp.path().join("invocations.log");
-        // Fake `ai.openidea.javac.Server` printing args to log, emitting ready, and exiting on {"op":"exit"}.
+        // Fake `ai.osiris.javac.Server` printing args to log, emitting ready, and exiting on {"op":"exit"}.
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '{{\"kind\":\"ready\",\"version\":\"17.0.0\"}}\\n'\nwhile IFS= read -r line; do\n  case \"$line\" in *exit*) exit 0 ;; esac\ndone\n",
             log_file.display()

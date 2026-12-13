@@ -1,0 +1,742 @@
+//! Platform-independent editor document: a rope buffer, one caret with a
+//! selection anchor, grouped undo/redo and the editing commands of IDEA's
+//! default keymap. Positions are char indices into the rope.
+
+use ropey::Rope;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Clone, Debug)]
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+    caret_before: (usize, usize),
+    caret_after: (usize, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditKind {
+    Typing,
+    Delete,
+    Other,
+}
+
+pub struct Document {
+    pub path: Option<PathBuf>,
+    pub rope: Rope,
+    /// Caret and selection anchor (equal when nothing is selected).
+    pub caret: usize,
+    pub anchor: usize,
+    /// Column the caret wants to keep while moving vertically.
+    pub goal_col: Option<usize>,
+    pub scroll_line: f32,
+    pub scroll_x: f32,
+    /// Bumped on every text change; the highlighter keys its cache on it.
+    pub version: u64,
+    saved_version: u64,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    last_kind: EditKind,
+    last_time: Option<Instant>,
+    pub crlf: bool,
+    pub indent: String,
+}
+
+impl Document {
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self::from_text(None, "")
+    }
+
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let text = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
+        Ok(Self::from_text(Some(path.to_path_buf()), &text))
+    }
+
+    pub fn from_text(path: Option<PathBuf>, text: &str) -> Self {
+        let crlf = text.contains("\r\n");
+        let normalized = if crlf { text.replace("\r\n", "\n") } else { text.to_owned() };
+        let indent = detect_indent(&normalized);
+        Self {
+            path,
+            rope: Rope::from_str(&normalized),
+            caret: 0,
+            anchor: 0,
+            goal_col: None,
+            scroll_line: 0.0,
+            scroll_x: 0.0,
+            version: 1,
+            saved_version: 1,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_kind: EditKind::Other,
+            last_time: None,
+            crlf,
+            indent,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled".into())
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.version != self.saved_version
+    }
+
+    pub fn save(&mut self) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        let mut text = self.rope.to_string();
+        if self.crlf {
+            text = text.replace('\n', "\r\n");
+        }
+        std::fs::write(&path, text)?;
+        self.saved_version = self.version;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- queries
+
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    /// Text of `line` without its line break.
+    pub fn line_text(&self, line: usize) -> String {
+        if line >= self.rope.len_lines() {
+            return String::new();
+        }
+        let mut s: String = self.rope.line(line).chars().collect();
+        while s.ends_with('\n') || s.ends_with('\r') {
+            s.pop();
+        }
+        s
+    }
+
+    pub fn line_len(&self, line: usize) -> usize {
+        let l = self.rope.line(line);
+        let mut n = l.len_chars();
+        if n > 0 && l.char(n - 1) == '\n' {
+            n -= 1;
+        }
+        n
+    }
+
+    pub fn line_col(&self, pos: usize) -> (usize, usize) {
+        let pos = pos.min(self.rope.len_chars());
+        let line = self.rope.char_to_line(pos);
+        (line, pos - self.rope.line_to_char(line))
+    }
+
+    pub fn pos(&self, line: usize, col: usize) -> usize {
+        let line = line.min(self.rope.len_lines().saturating_sub(1));
+        self.rope.line_to_char(line) + col.min(self.line_len(line))
+    }
+
+    pub fn selection(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor
+    }
+
+    pub fn selected_text(&self) -> String {
+        let (a, b) = self.selection();
+        self.rope.slice(a..b).to_string()
+    }
+
+    // ---------------------------------------------------------------- editing
+
+    fn apply(&mut self, at: usize, remove_len: usize, insert: &str, kind: EditKind) {
+        let removed = self.rope.slice(at..at + remove_len).to_string();
+        let caret_before = (self.caret, self.anchor);
+        self.rope.remove(at..at + remove_len);
+        self.rope.insert(at, insert);
+        let end = at + insert.chars().count();
+        self.caret = end;
+        self.anchor = end;
+        self.goal_col = None;
+        self.version += 1;
+        self.redo.clear();
+        let now = Instant::now();
+        let merge = kind != EditKind::Other
+            && kind == self.last_kind
+            && self.last_time.is_some_and(|t| now.duration_since(t).as_millis() < 1000)
+            && !insert.contains('\n');
+        if merge && let Some(prev) = self.undo.last_mut() {
+            let prev_end = prev.at + prev.inserted.chars().count();
+            if kind == EditKind::Typing && remove_len == 0 && prev.removed.is_empty() && prev_end == at {
+                prev.inserted.push_str(insert);
+                prev.caret_after = (self.caret, self.anchor);
+                self.last_time = Some(now);
+                return;
+            }
+            if kind == EditKind::Delete && insert.is_empty() && prev.inserted.is_empty() && at + remove_len == prev.at {
+                prev.removed.insert_str(0, &removed);
+                prev.at = at;
+                prev.caret_after = (self.caret, self.anchor);
+                self.last_time = Some(now);
+                return;
+            }
+        }
+        self.undo.push(Edit { at, removed, inserted: insert.to_owned(), caret_before, caret_after: (self.caret, self.anchor) });
+        self.last_kind = kind;
+        self.last_time = Some(now);
+    }
+
+    /// Replaces the selection (or inserts at the caret) with `text`.
+    pub fn insert(&mut self, text: &str, kind: EditKind) {
+        let (a, b) = self.selection();
+        self.apply(a, b - a, text, kind);
+    }
+
+    pub fn type_char(&mut self, ch: char) {
+        let pairs = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')];
+        // Typing a closing char right before the same auto-inserted char steps over it.
+        if !self.has_selection() && matches!(ch, ')' | ']' | '}' | '"' | '\'') {
+            if self.caret < self.rope.len_chars() && self.rope.char(self.caret) == ch {
+                self.caret += 1;
+                self.anchor = self.caret;
+                return;
+            }
+        }
+        if let Some(&(_, close)) = pairs.iter().find(|(o, _)| *o == ch) {
+            let next = (self.caret < self.rope.len_chars()).then(|| self.rope.char(self.caret));
+            let quote = ch == '"' || ch == '\'';
+            let prev = (self.caret > 0).then(|| self.rope.char(self.caret - 1));
+            let ok_next = next.is_none_or(|c| c.is_whitespace() || ")]},:;".contains(c));
+            let ok_prev = !quote || prev.is_none_or(|c| !c.is_alphanumeric());
+            if self.has_selection() {
+                let sel = self.selected_text();
+                let wrapped = format!("{ch}{sel}{close}");
+                self.insert(&wrapped, EditKind::Other);
+                return;
+            }
+            if ok_next && ok_prev {
+                self.insert(&format!("{ch}{close}"), EditKind::Typing);
+                self.caret -= 1;
+                self.anchor = self.caret;
+                return;
+            }
+        }
+        let mut buf = [0u8; 4];
+        self.insert(ch.encode_utf8(&mut buf), EditKind::Typing);
+    }
+
+    pub fn newline(&mut self) {
+        let (line, col) = self.line_col(self.selection().0);
+        let text = self.line_text(line);
+        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let before: String = text.chars().take(col).collect();
+        let trimmed = before.trim_end();
+        let mut ins = format!("\n{indent}");
+        if trimmed.ends_with(':') || trimmed.ends_with('{') || trimmed.ends_with('(') || trimmed.ends_with('[') {
+            ins.push_str(&self.indent);
+        }
+        let next = (self.caret < self.rope.len_chars()).then(|| self.rope.char(self.caret));
+        let opener = trimmed.chars().last();
+        let closes = matches!((opener, next), (Some('{'), Some('}')) | (Some('('), Some(')')) | (Some('['), Some(']')));
+        if closes && !self.has_selection() {
+            let tail = format!("\n{indent}");
+            self.insert(&format!("{ins}{tail}"), EditKind::Other);
+            self.caret -= tail.chars().count();
+            self.anchor = self.caret;
+        } else {
+            self.insert(&ins, EditKind::Other);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.has_selection() {
+            self.insert("", EditKind::Delete);
+            return;
+        }
+        if self.caret == 0 {
+            return;
+        }
+        let (line, col) = self.line_col(self.caret);
+        let text = self.line_text(line);
+        let before: String = text.chars().take(col).collect();
+        // In leading whitespace, remove back to the previous indent stop.
+        let unit = self.indent.chars().count().max(1);
+        let mut n = 1;
+        if col > 0 && before.chars().all(|c| c == ' ') && !self.indent.starts_with('\t') {
+            n = ((col - 1) % unit) + 1;
+        }
+        let prev = self.rope.char(self.caret - 1);
+        let next = (self.caret < self.rope.len_chars()).then(|| self.rope.char(self.caret));
+        let pair = matches!((prev, next), ('(', Some(')')) | ('[', Some(']')) | ('{', Some('}')) | ('"', Some('"')) | ('\'', Some('\'')));
+        if pair {
+            self.apply(self.caret - 1, 2, "", EditKind::Delete);
+        } else {
+            self.apply(self.caret - n, n, "", EditKind::Delete);
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.has_selection() {
+            self.insert("", EditKind::Delete);
+        } else if self.caret < self.rope.len_chars() {
+            let at = self.caret;
+            self.apply(at, 1, "", EditKind::Delete);
+            self.caret = at;
+            self.anchor = at;
+        }
+    }
+
+    pub fn delete_word_left(&mut self) {
+        if !self.has_selection() {
+            self.anchor = self.caret;
+            self.caret = self.word_left(self.caret);
+        }
+        self.insert("", EditKind::Other);
+    }
+
+    pub fn delete_word_right(&mut self) {
+        if !self.has_selection() {
+            self.anchor = self.caret;
+            self.caret = self.word_right(self.caret);
+        }
+        self.insert("", EditKind::Other);
+    }
+
+    fn selected_lines(&self) -> (usize, usize) {
+        let (a, b) = self.selection();
+        let first = self.rope.char_to_line(a);
+        let mut last = self.rope.char_to_line(b);
+        if last > first && b == self.rope.line_to_char(last) {
+            last -= 1;
+        }
+        (first, last)
+    }
+
+    /// Rewrites whole lines `first..=last` with `f`, as one undo step, keeping a line selection.
+    fn edit_lines(&mut self, f: impl Fn(&str) -> String) {
+        let (first, last) = self.selected_lines();
+        let start = self.rope.line_to_char(first);
+        let end = self.rope.line_to_char(last) + self.line_len(last);
+        let old: Vec<String> = (first..=last).map(|l| self.line_text(l)).collect();
+        let new: Vec<String> = old.iter().map(|l| f(l)).collect();
+        let joined = new.join("\n");
+        let had_sel = self.has_selection();
+        let caret_line_col = self.line_col(self.caret);
+        let delta_caret = new[caret_line_col.0 - first].chars().count() as isize - old[caret_line_col.0 - first].chars().count() as isize;
+        self.apply(start, end - start, &joined, EditKind::Other);
+        if had_sel || first != last {
+            self.anchor = start;
+            self.caret = start + joined.chars().count();
+        } else {
+            let col = (caret_line_col.1 as isize + delta_caret).max(0) as usize;
+            self.caret = self.pos(first, col);
+            self.anchor = self.caret;
+        }
+    }
+
+    pub fn indent_or_tab(&mut self) {
+        if self.has_selection() && self.selected_lines().0 != self.selected_lines().1 {
+            let unit = self.indent.clone();
+            self.edit_lines(|l| if l.is_empty() { String::new() } else { format!("{unit}{l}") });
+        } else {
+            let unit = self.indent.chars().count();
+            if self.indent.starts_with('\t') {
+                self.insert("\t", EditKind::Typing);
+            } else {
+                let col = self.line_col(self.selection().0).1;
+                let n = unit - (col % unit);
+                self.insert(&" ".repeat(n), EditKind::Typing);
+            }
+        }
+    }
+
+    pub fn unindent(&mut self) {
+        let unit = self.indent.chars().count().max(1);
+        self.edit_lines(|l| {
+            if let Some(rest) = l.strip_prefix('\t') {
+                return rest.to_owned();
+            }
+            let n = l.chars().take(unit).take_while(|c| *c == ' ').count();
+            l.chars().skip(n).collect()
+        });
+    }
+
+    pub fn toggle_comment(&mut self, prefix: &str) {
+        if prefix.is_empty() {
+            return;
+        }
+        let (first, last) = self.selected_lines();
+        let lines: Vec<String> = (first..=last).map(|l| self.line_text(l)).collect();
+        let all = lines.iter().filter(|l| !l.trim().is_empty()).all(|l| l.trim_start().starts_with(prefix));
+        let p = prefix.to_owned();
+        if all {
+            self.edit_lines(move |l| {
+                let ws = l.len() - l.trim_start().len();
+                let rest = &l[ws..];
+                let rest = rest.strip_prefix(&p).unwrap_or(rest);
+                let rest = rest.strip_prefix(' ').unwrap_or(rest);
+                format!("{}{}", &l[..ws], rest)
+            });
+        } else {
+            let col = lines
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.len() - l.trim_start().len())
+                .min()
+                .unwrap_or(0);
+            self.edit_lines(move |l| if l.trim().is_empty() { l.to_owned() } else { format!("{}{} {}", &l[..col], p, &l[col..]) });
+        }
+        if first == last {
+            self.move_vertical(1, false);
+        }
+    }
+
+    pub fn duplicate(&mut self) {
+        if self.has_selection() {
+            let (_, b) = self.selection();
+            let text = self.selected_text();
+            let n = text.chars().count();
+            self.apply(b, 0, &text, EditKind::Other);
+            self.anchor = b;
+            self.caret = b + n;
+        } else {
+            let (line, col) = self.line_col(self.caret);
+            let text = self.line_text(line);
+            let end = self.rope.line_to_char(line) + self.line_len(line);
+            self.apply(end, 0, &format!("\n{text}"), EditKind::Other);
+            self.caret = self.pos(line + 1, col);
+            self.anchor = self.caret;
+        }
+    }
+
+    pub fn delete_line(&mut self) {
+        let (first, last) = self.selected_lines();
+        let col = self.line_col(self.caret).1;
+        let start = self.rope.line_to_char(first);
+        let end = if last + 1 < self.rope.len_lines() { self.rope.line_to_char(last + 1) } else { self.rope.len_chars() };
+        let (start, end) = if end == self.rope.len_chars() && start > 0 && last + 1 >= self.rope.len_lines() { (start - 1, end) } else { (start, end) };
+        self.apply(start, end - start, "", EditKind::Other);
+        let line = first.min(self.rope.len_lines().saturating_sub(1));
+        self.caret = self.pos(line, col);
+        self.anchor = self.caret;
+    }
+
+    pub fn move_lines(&mut self, down: bool) {
+        let (first, last) = self.selected_lines();
+        if (!down && first == 0) || (down && last + 1 >= self.rope.len_lines()) {
+            return;
+        }
+        let (cl, cc) = self.line_col(self.caret);
+        let (al, ac) = self.line_col(self.anchor);
+        let (a, b) = if down { (first, last + 1) } else { (first - 1, last) };
+        let mut lines: Vec<String> = (a..=b).map(|l| self.line_text(l)).collect();
+        if down {
+            let x = lines.pop().unwrap();
+            lines.insert(0, x);
+        } else {
+            let x = lines.remove(0);
+            lines.push(x);
+        }
+        let start = self.rope.line_to_char(a);
+        let end = self.rope.line_to_char(b) + self.line_len(b);
+        self.apply(start, end - start, &lines.join("\n"), EditKind::Other);
+        let d: isize = if down { 1 } else { -1 };
+        self.caret = self.pos((cl as isize + d) as usize, cc);
+        self.anchor = self.pos((al as isize + d) as usize, ac);
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(e) = self.undo.pop() {
+            let n = e.inserted.chars().count();
+            self.rope.remove(e.at..e.at + n);
+            self.rope.insert(e.at, &e.removed);
+            (self.caret, self.anchor) = e.caret_before;
+            self.version += 1;
+            self.last_kind = EditKind::Other;
+            self.redo.push(e);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(e) = self.redo.pop() {
+            let n = e.removed.chars().count();
+            self.rope.remove(e.at..e.at + n);
+            self.rope.insert(e.at, &e.inserted);
+            (self.caret, self.anchor) = e.caret_after;
+            self.version += 1;
+            self.last_kind = EditKind::Other;
+            self.undo.push(e);
+        }
+    }
+
+    // --------------------------------------------------------------- movement
+
+    fn set_caret(&mut self, pos: usize, extend: bool) {
+        self.caret = pos.min(self.rope.len_chars());
+        if !extend {
+            self.anchor = self.caret;
+        }
+    }
+
+    pub fn move_horizontal(&mut self, delta: isize, extend: bool) {
+        self.goal_col = None;
+        if self.has_selection() && !extend {
+            let (a, b) = self.selection();
+            self.set_caret(if delta < 0 { a } else { b }, false);
+            return;
+        }
+        let p = (self.caret as isize + delta).clamp(0, self.rope.len_chars() as isize) as usize;
+        self.set_caret(p, extend);
+    }
+
+    pub fn move_vertical(&mut self, delta: isize, extend: bool) {
+        let (line, col) = self.line_col(self.caret);
+        let goal = *self.goal_col.get_or_insert(col);
+        let target = line as isize + delta;
+        if target < 0 {
+            self.set_caret(0, extend);
+        } else if target as usize >= self.rope.len_lines() {
+            self.set_caret(self.rope.len_chars(), extend);
+        } else {
+            let p = self.pos(target as usize, goal);
+            self.set_caret(p, extend);
+        }
+        self.goal_col = Some(goal);
+    }
+
+    /// IDEA smart Home: first non-blank, then column 0.
+    pub fn home(&mut self, extend: bool) {
+        let (line, col) = self.line_col(self.caret);
+        let text = self.line_text(line);
+        let first = text.chars().take_while(|c| c.is_whitespace()).count();
+        let target = if col == first { 0 } else { first };
+        self.goal_col = None;
+        self.set_caret(self.pos(line, target), extend);
+    }
+
+    pub fn end(&mut self, extend: bool) {
+        let line = self.line_col(self.caret).0;
+        self.goal_col = None;
+        self.set_caret(self.pos(line, usize::MAX), extend);
+    }
+
+    pub fn doc_start(&mut self, extend: bool) {
+        self.set_caret(0, extend);
+    }
+
+    pub fn doc_end(&mut self, extend: bool) {
+        self.set_caret(self.rope.len_chars(), extend);
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = self.rope.len_chars();
+    }
+
+    fn class(c: char) -> u8 {
+        if c.is_alphanumeric() || c == '_' {
+            2
+        } else if c.is_whitespace() {
+            0
+        } else {
+            1
+        }
+    }
+
+    pub fn word_left(&self, mut p: usize) -> usize {
+        if p == 0 {
+            return 0;
+        }
+        if self.rope.char(p - 1) == '\n' {
+            return p - 1;
+        }
+        while p > 0 && Self::class(self.rope.char(p - 1)) == 0 && self.rope.char(p - 1) != '\n' {
+            p -= 1;
+        }
+        if p == 0 {
+            return 0;
+        }
+        let k = Self::class(self.rope.char(p - 1));
+        while p > 0 && Self::class(self.rope.char(p - 1)) == k && self.rope.char(p - 1) != '\n' {
+            p -= 1;
+        }
+        p
+    }
+
+    pub fn word_right(&self, mut p: usize) -> usize {
+        let n = self.rope.len_chars();
+        if p >= n {
+            return n;
+        }
+        if self.rope.char(p) == '\n' {
+            return p + 1;
+        }
+        let k = Self::class(self.rope.char(p));
+        while p < n && Self::class(self.rope.char(p)) == k && self.rope.char(p) != '\n' {
+            p += 1;
+        }
+        while p < n && Self::class(self.rope.char(p)) == 0 && self.rope.char(p) != '\n' {
+            p += 1;
+        }
+        p
+    }
+
+    pub fn move_word(&mut self, right: bool, extend: bool) {
+        self.goal_col = None;
+        let p = if right { self.word_right(self.caret) } else { self.word_left(self.caret) };
+        self.set_caret(p, extend);
+    }
+
+    pub fn select_word_at(&mut self, pos: usize) {
+        let n = self.rope.len_chars();
+        let pos = pos.min(n);
+        let k = if pos < n { Self::class(self.rope.char(pos)) } else { 0 };
+        let mut a = pos;
+        let mut b = pos;
+        while a > 0 && Self::class(self.rope.char(a - 1)) == k && self.rope.char(a - 1) != '\n' {
+            a -= 1;
+        }
+        while b < n && Self::class(self.rope.char(b)) == k && self.rope.char(b) != '\n' {
+            b += 1;
+        }
+        self.anchor = a;
+        self.caret = b;
+    }
+
+    pub fn select_line_at(&mut self, line: usize) {
+        self.anchor = self.rope.line_to_char(line);
+        self.caret = if line + 1 < self.rope.len_lines() { self.rope.line_to_char(line + 1) } else { self.rope.len_chars() };
+    }
+
+    /// Finds `needle` (case-insensitive) after (or before) the caret, wrapping around.
+    pub fn find(&mut self, needle: &str, forward: bool) -> bool {
+        if needle.is_empty() {
+            return false;
+        }
+        let hay = self.rope.to_string().to_lowercase();
+        let n = needle.to_lowercase();
+        let caret_byte = self.rope.char_to_byte(if forward { self.selection().1 } else { self.selection().0 });
+        let hit = if forward {
+            hay.get(caret_byte..).and_then(|s| s.find(&n)).map(|i| i + caret_byte).or_else(|| hay.find(&n))
+        } else {
+            hay.get(..caret_byte).and_then(|s| s.rfind(&n)).or_else(|| hay.rfind(&n))
+        };
+        match hit {
+            Some(b) if b <= self.rope.len_bytes() => {
+                let a = self.rope.byte_to_char(b);
+                self.anchor = a;
+                self.caret = a + needle.chars().count();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn detect_indent(text: &str) -> String {
+    let mut tabs = 0;
+    let mut widths = [0usize; 9];
+    for line in text.lines().take(2000) {
+        if line.starts_with('\t') {
+            tabs += 1;
+        } else {
+            let n = line.chars().take_while(|c| *c == ' ').count();
+            if n > 0 && n <= 8 && line.len() > n {
+                widths[n] += 1;
+            }
+        }
+    }
+    let spaces: usize = widths.iter().sum();
+    if tabs > spaces {
+        return "\t".into();
+    }
+    // Smallest common step: prefer 4, then 2.
+    if widths[2] > widths[4] && widths[2] > 0 && widths[4] * 2 < widths[2] {
+        "  ".into()
+    } else {
+        "    ".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_groups_into_one_undo() {
+        let mut d = Document::empty();
+        for c in "hello".chars() {
+            d.type_char(c);
+        }
+        assert_eq!(d.rope.to_string(), "hello");
+        d.undo();
+        assert_eq!(d.rope.to_string(), "");
+        d.redo();
+        assert_eq!(d.rope.to_string(), "hello");
+    }
+
+    #[test]
+    fn auto_pairs_and_step_over() {
+        let mut d = Document::empty();
+        d.type_char('(');
+        assert_eq!(d.rope.to_string(), "()");
+        d.type_char(')');
+        assert_eq!(d.rope.to_string(), "()");
+        assert_eq!(d.caret, 2);
+    }
+
+    #[test]
+    fn python_newline_indents_after_colon() {
+        let mut d = Document::from_text(None, "def f():");
+        d.doc_end(false);
+        d.newline();
+        assert_eq!(d.rope.to_string(), "def f():\n    ");
+    }
+
+    #[test]
+    fn comment_toggle_round_trip() {
+        let mut d = Document::from_text(None, "    a = 1\n    b = 2\n");
+        d.anchor = 0;
+        d.caret = d.pos(1, 3);
+        d.toggle_comment("#");
+        assert_eq!(d.rope.to_string(), "    # a = 1\n    # b = 2\n");
+        d.anchor = 0;
+        d.caret = d.pos(1, 3);
+        d.toggle_comment("#");
+        assert_eq!(d.rope.to_string(), "    a = 1\n    b = 2\n");
+    }
+
+    #[test]
+    fn move_line_down_and_back() {
+        let mut d = Document::from_text(None, "a\nb\nc");
+        d.move_lines(true);
+        assert_eq!(d.rope.to_string(), "b\na\nc");
+        d.move_lines(false);
+        assert_eq!(d.rope.to_string(), "a\nb\nc");
+    }
+
+    #[test]
+    fn crlf_round_trips() {
+        let d = Document::from_text(None, "a\r\nb\r\n");
+        assert!(d.crlf);
+        assert_eq!(d.rope.to_string(), "a\nb\n");
+    }
+
+    #[test]
+    fn backspace_removes_indent_stop() {
+        let mut d = Document::from_text(None, "        x");
+        d.caret = 8;
+        d.anchor = 8;
+        d.backspace();
+        assert_eq!(d.line_text(0), "    x");
+    }
+}

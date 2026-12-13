@@ -132,7 +132,7 @@ pub fn build(
         });
         let extension_path = std::env::join_paths(extensions).map_err(|e| IdeError::invalid(e.to_string()))?;
         step.args.push(format!("-Dmaven.ext.class.path={}", extension_path.to_string_lossy()));
-        step.args.push(format!("-Dopenidea.kotlin.staging={}", directory.join("staging").display()));
+        step.args.push(format!("-Dosiris.kotlin.staging={}", directory.join("staging").display()));
     }
     let mut messages = Vec::new();
     let mut failed_step = None;
@@ -511,7 +511,7 @@ mod tests {
                 r#"#!/bin/sh
 for a; do
   case "$a" in
-    -Dopenidea.kotlin.staging=*) cp manifest.json "$(dirname "${a#*=}")/modules.json";;
+    -Dosiris.kotlin.staging=*) cp manifest.json "$(dirname "${a#*=}")/modules.json";;
   esac
 done
 if [ -f compile-error ]; then

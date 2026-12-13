@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn parses_github_owner_repo_across_https_ssh_and_scp_remotes() {
         assert_eq!(
-            parse_github_owner_repo("https://github.com/l0ng-ai/openidea.git"),
+            parse_github_owner_repo("https://github.com/osiris-ide/osiris.git"),
             Some(("l0ng-ai".into(), "osiris".into()))
         );
         assert_eq!(

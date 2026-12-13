@@ -568,7 +568,7 @@ mod tests {
         // classpath attributes after the folder.
         // JDT writes the folder as a portable path, `/` on Windows too, each `/` escaped.
         let escaped = output.to_string_lossy().replace('\\', "/").replace('/', "\\/");
-        let handle = format!("=demo/{escaped}=/ai.openidea.kotlin=/true=/<test001(Db.class");
+        let handle = format!("=demo/{escaped}=/ai.osiris.kotlin=/true=/<test001(Db.class");
         let uri = format!("jdt://contents/main-0/test001/Db.kt?{}", utf8_percent_encode(&handle, PATH));
         assert_eq!(folder_class(&uri), Some(("test001".into(), "Db".into())));
         let plain = format!(

@@ -61,7 +61,7 @@ fn v(s: &str) -> semver::Version {
 fn wit_package_engine_and_api_versions_agree() {
     let host = host_api();
     assert_eq!(API_VERSION, format!("{}.{}", host.major, host.minor));
-    let want = format!("package openidea:plugin@{host};");
+    let want = format!("package osiris:plugin@{host};");
     let mut files = 0;
     for entry in std::fs::read_dir(repo().join("wit")).unwrap() {
         let path = entry.unwrap().path();
@@ -158,10 +158,10 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
 
 #[test]
 fn a_components_api_is_the_highest_plugin_interface_version() {
-    let names = ["wasi:io/poll@0.2.6", "openidea:plugin/log@1.0.0", "openidea:plugin/views@1.2.0"];
+    let names = ["wasi:io/poll@0.2.6", "osiris:plugin/log@1.0.0", "osiris:plugin/views@1.2.0"];
     assert_eq!(component_api(names), Ok(Some(v("1.2.0"))));
     assert_eq!(component_api(["wasi:cli/stdout@0.2.6"]), Ok(None));
-    assert!(component_api(["openidea:plugin/log"]).unwrap_err().contains("unversioned"));
+    assert!(component_api(["osiris:plugin/log"]).unwrap_err().contains("unversioned"));
 }
 
 #[test]
@@ -184,14 +184,14 @@ fn the_hover_actions_component_exports_the_optional_hover_actions_world() {
     let exports: Vec<String> =
         component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect();
     assert!(
-        exports.iter().any(|name| name.starts_with(&format!("openidea:plugin/hover-actions@{API_VERSION}.0"))),
+        exports.iter().any(|name| name.starts_with(&format!("osiris:plugin/hover-actions@{API_VERSION}.0"))),
         "{exports:?}"
     );
     // A plugin that does not export the optional world stays valid.
     let old = engine.compile(&repo().join("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm")).unwrap();
     let old_exports: Vec<String> =
         old.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect();
-    assert!(!old_exports.iter().any(|name| name.starts_with("openidea:plugin/hover-actions")));
+    assert!(!old_exports.iter().any(|name| name.starts_with("osiris:plugin/hover-actions")));
 }
 
 #[test]
@@ -202,13 +202,13 @@ fn the_completion_list_component_exports_the_optional_completion_list_world() {
         component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
     };
     let exports = exports_of("crates/ide-plugin/tests/fixtures/completion-list/dist/plugin.wasm");
-    let list = format!("openidea:plugin/completion-list-provider@{API_VERSION}.0");
+    let list = format!("osiris:plugin/completion-list-provider@{API_VERSION}.0");
     assert!(exports.iter().any(|name| name.starts_with(&list)), "{exports:?}");
     // Next to `providers`, which still serves the other kinds and older hosts.
-    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    assert!(exports.iter().any(|name| name.starts_with("osiris:plugin/providers@")), "{exports:?}");
     // A plugin that does not export the optional world stays valid.
     let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
-    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/completion-list-provider")));
+    assert!(!old.iter().any(|name| name.starts_with("osiris:plugin/completion-list-provider")));
 }
 
 #[test]
@@ -219,11 +219,11 @@ fn the_execution_configurations_component_exports_the_optional_execution_configu
         component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
     };
     let exports = exports_of("crates/ide-plugin/tests/fixtures/execution-output/dist/plugin.wasm");
-    let exec = format!("openidea:plugin/execution-configurations@{API_VERSION}.0");
+    let exec = format!("osiris:plugin/execution-configurations@{API_VERSION}.0");
     assert!(exports.iter().any(|name| name.starts_with(&exec)), "{exports:?}");
     // An older-world plugin that only exports launch-configurations stays valid.
     let old = exports_of("crates/ide-plugin/tests/fixtures/execution/dist/plugin.wasm");
-    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/execution-configurations")));
+    assert!(!old.iter().any(|name| name.starts_with("osiris:plugin/execution-configurations")));
 }
 
 // --- a later host, simulated -------------------------------------------------------------
@@ -255,7 +255,7 @@ enum Host<'a> {
     Without(&'a str),
 }
 
-/// A linker with WASI and every `openidea:plugin/*` interface `component`
+/// A linker with WASI and every `osiris:plugin/*` interface `component`
 /// imports, defined at `version` with functions that are never called.
 fn host_at(engine: &Engine, component: &Component, version: &str, host: Host<'_>) -> Linker<Data> {
     let mut linker = Linker::new(engine);
@@ -265,10 +265,10 @@ fn host_at(engine: &Engine, component: &Component, version: &str, host: Host<'_>
     // must get the same stub.
     let mut resources: Vec<(ResourceType, ResourceType)> = Vec::new();
     for (name, item) in component.component_type().imports(engine) {
-        let Some(rest) = name.strip_prefix("openidea:plugin/") else { continue };
+        let Some(rest) = name.strip_prefix("osiris:plugin/") else { continue };
         let iface = rest.split_once('@').map_or(rest, |(i, _)| i);
         let ComponentItem::ComponentInstance(instance) = item.ty else { panic!("{name} is not an instance") };
-        let mut defined = linker.instance(&format!("openidea:plugin/{iface}@{version}")).unwrap();
+        let mut defined = linker.instance(&format!("osiris:plugin/{iface}@{version}")).unwrap();
         for (export, item) in instance.exports(engine) {
             match item.ty {
                 ComponentItem::ComponentFunc(_) if !matches!(host, Host::Without(f) if f == export) => {
@@ -293,7 +293,7 @@ fn host_at(engine: &Engine, component: &Component, version: &str, host: Host<'_>
         }
     }
     if matches!(host, Host::Superset) {
-        let mut added = linker.instance(&format!("openidea:plugin/added-interface@{version}")).unwrap();
+        let mut added = linker.instance(&format!("osiris:plugin/added-interface@{version}")).unwrap();
         added.func_new("call", |_, _, _, _| Ok(())).unwrap();
     }
     linker
@@ -324,7 +324,7 @@ fn components_link_against_a_later_minor_that_adds_functions_and_interfaces() {
             .component_type()
             .exports(&engine)
             .map(|(n, _)| n.to_owned())
-            .filter(|n| n.starts_with("openidea:plugin/"))
+            .filter(|n| n.starts_with("osiris:plugin/"))
             .collect();
         assert!(!exports.is_empty(), "{} exports no plugin interface", wasm.display());
         for name in exports {
@@ -351,7 +351,7 @@ fn components_do_not_link_against_another_major() {
         .component_type()
         .exports(&engine)
         .map(|(n, _)| n.to_owned())
-        .find(|n| n.starts_with("openidea:plugin/"))
+        .find(|n| n.starts_with("osiris:plugin/"))
         .unwrap();
     let newer = format!("{}@{next_major}", iface.split_once('@').unwrap().0);
     assert!(component.get_export_index(None, &newer).is_none());
@@ -366,7 +366,7 @@ fn a_later_minor_that_drops_a_function_does_not_link() {
     let (iface, func) = component
         .component_type()
         .imports(&engine)
-        .filter(|(n, _)| n.starts_with("openidea:plugin/"))
+        .filter(|(n, _)| n.starts_with("osiris:plugin/"))
         .find_map(|(n, item)| match item.ty {
             ComponentItem::ComponentInstance(i) => i
                 .exports(&engine)

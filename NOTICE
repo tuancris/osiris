@@ -4,7 +4,9 @@ Copyright 2026 Osiris contributors
 Osiris is derived from OpenIDEA (https://github.com/l0ng-ai/openidea, commit 88a5bd935),
 Copyright 2026 OpenIDEA contributors, licensed under the Apache License 2.0.
 The Rust backend crates (crates/*), language definitions, Java helpers and plugin
-interfaces come from OpenIDEA; the native user interface is Osiris's own.
+interfaces come from OpenIDEA; the native user interface is Osiris's own and follows
+OpenIDEA's design tokens. The SVG icons in app/icons come from OpenIDEA and the
+IntelliJ Platform.
 
 This product includes software and icons developed by JetBrains s.r.o. and
 contributors as part of the IntelliJ Platform (https://github.com/JetBrains/intellij-community,

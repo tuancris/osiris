@@ -686,12 +686,12 @@ async fn library_sources(snap: &DocSnap, root: &Path, pos: Pos, locs: Vec<Locati
     .unwrap_or_default()
 }
 
-const JAVA_IMPLEMENTATIONS: &str = "openidea.java.implementations";
+const JAVA_IMPLEMENTATIONS: &str = "osiris.java.implementations";
 
 /// jdtls' locations of the implementations of the method at a position in the classes named
 /// with it, for implementation classes in dependencies: its standard request puts those at the
 /// start of the decompiled class instead of at the method.
-const JAVA_IMPLEMENTATION_LOCATIONS: &str = "openidea.java.implementationLocations";
+const JAVA_IMPLEMENTATION_LOCATIONS: &str = "osiris.java.implementationLocations";
 
 /// The answer of [`JAVA_IMPLEMENTATIONS`]: `complete` when the type is declared in the
 /// sources, so no dependency can implement it.
@@ -2684,7 +2684,7 @@ impl LspManager {
         Ok(results.into_iter().map(Result::unwrap_or_default).collect())
     }
 
-    /// jdtls: the implementations in the project's sources (`openidea.java.implementations`),
+    /// jdtls: the implementations in the project's sources (`osiris.java.implementations`),
     /// and whether they are all there are. Its standard request builds the type hierarchy over
     /// every dependency jar too, which takes long in a project with many dependencies.
     async fn java_source_implementations(
@@ -3013,7 +3013,7 @@ impl LspManager {
         // Old/custom servers retain the standard protocol, including cancellation and scope widening.
         if targets.len() == 1
             && targets[0].server.name == "jdtls"
-            && targets[0].caps().commands().iter().any(|c| c == "openidea.java.usages")
+            && targets[0].caps().commands().iter().any(|c| c == "osiris.java.usages")
         {
             let classified = async {
                 let t = &targets[0];
@@ -3047,7 +3047,7 @@ impl LspManager {
                         .call(
                             t,
                             "workspace/executeCommand",
-                            json!({ "command": "openidea.java.usages", "arguments": arguments }),
+                            json!({ "command": "osiris.java.usages", "arguments": arguments }),
                             Some(cancel),
                             if project_wide { USAGES_TIMEOUT } else { LONG_TIMEOUT },
                         )

@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn languages_without_a_query_have_none() {
-        assert_eq!(crate::Syntax::new().highlights(&ide_core::LanguageId::new("rust"), "fn a() {}"), None);
+        assert_eq!(crate::Syntax::new().highlights(&ide_core::LanguageId::new("proto"), "syntax = \"proto3\";"), None);
     }
 
     #[test]

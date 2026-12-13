@@ -938,7 +938,7 @@ async fn refresh_library_archives(
     };
     let archives: HashSet<_> = changed.into_iter().chain(refreshed).collect();
     if let Err(e) = lsp.java_refresh_archives(updates, &archives).await {
-        tracing::debug!("openidea.java.refreshArchives: {e}");
+        tracing::debug!("osiris.java.refreshArchives: {e}");
     }
     let changed = {
         let (lsp, documents) = (lsp.clone(), documents.clone());

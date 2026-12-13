@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
-const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
-const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
+const GENERATED_SOURCES: &str = "osiris.java.generatedSources";
+const METHOD_REFERENCE_DEFINITION: &str = "osiris.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
 pub(crate) mod exception_breakpoints;
@@ -716,7 +716,7 @@ impl LspManager {
             }
             // The extension only queues bounded, low-priority work; this request
             // never waits for the configuration index itself to be built.
-            const WARMUP: &str = "openidea.java.configuration.warmup";
+            const WARMUP: &str = "osiris.java.configuration.warmup";
             if server.running_gen(generation).is_some()
                 && run.caps.read().commands().iter().any(|command| command == WARMUP)
             {
@@ -1111,7 +1111,7 @@ impl LspManager {
         files: &[PathBuf],
         wait: Option<&CancellationToken>,
     ) -> IdeResult<()> {
-        const UPDATE: &str = "openidea.java.updateProjectConfigurations";
+        const UPDATE: &str = "osiris.java.updateProjectConfigurations";
         let mut result = Ok(());
         for (run, paths) in self.running_java_projects(files) {
             let uris: Vec<_> = paths.iter().map(|path| crate::path_to_uri_string(path)).collect();
@@ -1145,7 +1145,7 @@ impl LspManager {
         archives.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
         let mut result = Ok(());
         for (_, paths) in self.running_java_projects(files) {
-            let refreshed = self.jdtls_command(paths[0], "openidea.java.refreshArchives", archives.clone()).await;
+            let refreshed = self.jdtls_command(paths[0], "osiris.java.refreshArchives", archives.clone()).await;
             result = result.and(refreshed.map(|_| ()));
         }
         result

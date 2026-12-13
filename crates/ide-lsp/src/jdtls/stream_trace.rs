@@ -1,4 +1,4 @@
-//! [`StreamTracer`] over the `openidea.jvm.stream.*` commands of the JVM inspector bundle that runs
+//! [`StreamTracer`] over the `osiris.jvm.stream.*` commands of the JVM inspector bundle that runs
 //! inside jdtls (`java/jvm-inspect`).
 
 use super::jvm_inspect::{command_error, decode, target_json};
@@ -47,7 +47,7 @@ impl JdtStreamTracer {
         args: Value,
         limit: Duration,
     ) -> Result<T, InspectError> {
-        let command = format!("openidea.jvm.stream.{op}");
+        let command = format!("osiris.jvm.stream.{op}");
         let arguments = vec![target_json(target), args];
         let reply = timeout(limit, self.lsp.jdtls_command(&self.server, &command, arguments))
             .await

@@ -1,0 +1,446 @@
+//! Language server, debugger and Git integration for the Win32 workbench.
+
+use super::app::{App, Focus, Tool};
+use crate::model::dap::{self, Breakpoints, Dap};
+use crate::model::editor::EditKind;
+use crate::model::lsp::{self, Completion, Diag, Lsp};
+use crate::model::run::{command_for, python_for};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+pub struct Comp {
+    pub items: Vec<Completion>,
+    pub shown: Vec<usize>,
+    pub sel: usize,
+    /// Char offset where the identifier being completed starts.
+    pub start: usize,
+}
+
+#[derive(Default)]
+pub struct Ide {
+    pub lsp: HashMap<&'static str, Lsp>,
+    pub lsp_failed: HashSet<&'static str>,
+    pub diags: HashMap<PathBuf, Vec<Diag>>,
+    pub comp: Option<Comp>,
+    pub hover: Option<Vec<(bool, String)>>,
+    pub dap: Option<Dap>,
+    pub breakpoints: Breakpoints,
+    pub exec_line: Option<(PathBuf, usize)>,
+    pub git_lines: Vec<String>,
+    pub commit_msg: String,
+    pub term_cwd: Option<PathBuf>,
+    pub debug_sel: usize,
+    pub var_keys: Vec<String>,
+    pub problem_list: Vec<(PathBuf, usize, usize)>,
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Runs a short git command and returns its stdout+stderr lines.
+pub fn git(dir: &Path, args: &[&str]) -> (bool, Vec<String>) {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    match cmd.output() {
+        Ok(o) => {
+            let mut v: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect();
+            v.extend(String::from_utf8_lossy(&o.stderr).lines().map(str::to_owned));
+            (o.status.success(), v)
+        }
+        Err(e) => (false, vec![format!("git: {e}")]),
+    }
+}
+
+impl App {
+    // ------------------------------------------------------------------ LSP
+
+    /// Starts the language server for the active file if needed and keeps it in sync.
+    pub fn lsp_sync(&mut self) {
+        let Some(project) = self.project.clone() else { return };
+        let Some(od) = self.docs.get(self.active) else { return };
+        let Some(path) = od.doc.path.clone() else { return };
+        let Some(lang) = lsp::language_id(&path) else { return };
+        if !self.ide.lsp.contains_key(lang) && !self.ide.lsp_failed.contains(lang) {
+            match lsp::find_server(lang, &project).and_then(|spec| Lsp::start(spec, &project, self.notify()).map_err(|e| e.to_string())) {
+                Ok(l) => {
+                    self.ide.lsp.insert(lang, l);
+                }
+                Err(e) => {
+                    self.ide.lsp_failed.insert(lang);
+                    self.flash(format!("Language server unavailable: {e}"));
+                    return;
+                }
+            }
+        }
+        let od = &self.docs[self.active];
+        if let Some(l) = self.ide.lsp.get_mut(lang) {
+            if l.is_open(&path) {
+                l.sync(&path, &od.doc.rope, od.doc.version);
+            } else {
+                l.did_open(&path, lang, &od.doc.rope, od.doc.version);
+            }
+        }
+    }
+
+    fn with_lsp(&mut self, f: impl FnOnce(&mut Lsp, &Path, &ropey::Rope, usize)) {
+        self.lsp_sync();
+        let Some(od) = self.docs.get(self.active) else { return };
+        let Some(path) = od.doc.path.clone() else { return };
+        let Some(lang) = lsp::language_id(&path) else { return };
+        if let Some(l) = self.ide.lsp.get_mut(lang) {
+            f(l, &path, &od.doc.rope, od.doc.caret);
+        }
+    }
+
+    pub fn request_completion(&mut self, trigger: Option<char>) {
+        self.with_lsp(|l, p, r, c| l.completion(p, r, c, trigger));
+    }
+
+    pub fn goto_definition(&mut self) {
+        self.with_lsp(|l, p, r, c| l.definition(p, r, c));
+    }
+
+    pub fn find_usages(&mut self) {
+        self.with_lsp(|l, p, r, c| l.references(p, r, c));
+    }
+
+    pub fn quick_doc(&mut self) {
+        self.with_lsp(|l, p, r, c| l.hover(p, r, c));
+    }
+
+    pub fn lsp_saved(&mut self) {
+        let paths: Vec<PathBuf> = self.docs.iter().filter_map(|d| d.doc.path.clone()).collect();
+        for l in self.ide.lsp.values_mut() {
+            for p in &paths {
+                if l.is_open(p) {
+                    l.did_save(p);
+                }
+            }
+        }
+    }
+
+    /// Prefix start for completion at the caret.
+    fn ident_start(&self) -> usize {
+        let Some(od) = self.doc() else { return 0 };
+        let mut p = od.doc.caret;
+        while p > 0 && is_ident(od.doc.rope.char(p - 1)) {
+            p -= 1;
+        }
+        p
+    }
+
+    pub fn refilter_completion(&mut self) {
+        let start = self.ident_start();
+        let Some(od) = self.docs.get(self.active) else { return };
+        let caret = od.doc.caret;
+        let Some(c) = self.ide.comp.as_mut() else { return };
+        if caret < c.start || start != c.start {
+            self.ide.comp = None;
+            return;
+        }
+        let prefix: String = od.doc.rope.slice(c.start..caret).to_string();
+        c.shown = lsp::filter_completions(&c.items, &prefix);
+        c.sel = 0;
+        if c.shown.is_empty() {
+            self.ide.comp = None;
+        }
+    }
+
+    pub fn accept_completion(&mut self) {
+        let Some(c) = self.ide.comp.take() else { return };
+        let Some(&i) = c.shown.get(c.sel) else { return };
+        let text = c.items[i].insert.clone();
+        if let Some(od) = self.doc_mut() {
+            od.doc.anchor = c.start.min(od.doc.caret);
+            od.doc.insert(&text, EditKind::Other);
+        }
+        self.after_edit();
+    }
+
+    /// Called after any keystroke that may have changed the buffer.
+    pub fn after_edit(&mut self) {
+        self.lsp_sync();
+    }
+
+    /// Typed-character hook: refilter or trigger completion.
+    pub fn on_typed(&mut self, ch: char) {
+        let triggers = self.doc().and_then(|d| d.doc.path.as_deref()).and_then(lsp::language_id).and_then(|l| self.ide.lsp.get(l)).map(|l| l.triggers.clone()).unwrap_or_default();
+        if triggers.contains(&ch) {
+            self.ide.comp = None;
+            self.lsp_sync();
+            self.request_completion(Some(ch));
+        } else if is_ident(ch) {
+            if self.ide.comp.is_some() {
+                self.refilter_completion();
+                self.lsp_sync();
+            } else {
+                self.lsp_sync();
+                // Auto-popup after the second identifier character, like the IntelliJ default.
+                let start = self.ident_start();
+                if self.doc().is_some_and(|d| d.doc.caret - start == 2) {
+                    self.request_completion(None);
+                }
+            }
+        } else {
+            self.ide.comp = None;
+            self.lsp_sync();
+        }
+    }
+
+    pub fn goto(&mut self, path: &Path, line: usize, col: usize) {
+        if self.doc().and_then(|d| d.doc.path.as_deref()) != Some(path) {
+            self.open_file(path);
+        }
+        if let Some(od) = self.doc_mut() {
+            if od.doc.path.as_deref() != Some(path) {
+                return;
+            }
+            let line = line.min(od.doc.line_count().saturating_sub(1));
+            let p = od.doc.pos(line, col);
+            od.doc.caret = p;
+            od.doc.anchor = p;
+            od.doc.scroll_line = (line as f32 - 10.0).max(0.0);
+        }
+        self.focus = Focus::Editor;
+    }
+
+    // ---------------------------------------------------------------- events
+
+    /// Drains language server and debugger messages; called on every notify.
+    pub fn poll_ide(&mut self) {
+        let mut evs = Vec::new();
+        let mut dead = Vec::new();
+        for (k, l) in self.ide.lsp.iter_mut() {
+            evs.extend(l.poll());
+            if !l.alive() {
+                dead.push(*k);
+            }
+        }
+        for k in dead {
+            self.ide.lsp.remove(k);
+            self.ide.lsp_failed.insert(k);
+        }
+        for e in evs {
+            match e {
+                lsp::Event::Diagnostics { path, items } => {
+                    self.ide.diags.insert(path, items);
+                }
+                lsp::Event::Completion { path, items, .. } => {
+                    if self.doc().and_then(|d| d.doc.path.as_deref()) == Some(path.as_path()) && !items.is_empty() {
+                        let start = self.ident_start();
+                        self.ide.comp = Some(Comp { items, shown: Vec::new(), sel: 0, start });
+                        self.refilter_completion();
+                    }
+                }
+                lsp::Event::Hover { lines, .. } => {
+                    self.ide.hover = (!lines.is_empty()).then_some(lines);
+                }
+                lsp::Event::Locations { kind, items } => {
+                    if items.len() == 1 || kind == lsp::LocKind::Definition {
+                        if let Some(l) = items.first() {
+                            let line = l.line as usize;
+                            let col16 = l.col;
+                            let path = l.path.clone();
+                            self.goto(&path, line, 0);
+                            if let Some(od) = self.doc_mut() {
+                                let p = lsp::from_lsp(&od.doc.rope, line as u32, col16);
+                                od.doc.caret = p;
+                                od.doc.anchor = p;
+                            }
+                        } else {
+                            self.flash("No definition found");
+                        }
+                    } else {
+                        let proj = self.project.clone().unwrap_or_default();
+                        let mut lines = vec![format!("{} usages", items.len())];
+                        for l in &items {
+                            let rel = l.path.strip_prefix(&proj).unwrap_or(&l.path);
+                            lines.push(format!("{}:{}:{}", rel.display(), l.line + 1, l.col + 1));
+                        }
+                        let con = self.runner.console.clone();
+                        let mut c = con.lock();
+                        c.title = "Find Usages".into();
+                        c.lines.clear();
+                        for s in lines {
+                            c.push(crate::model::run::Stream::System, s);
+                        }
+                        drop(c);
+                        self.bottom_tool = Some(Tool::Run);
+                    }
+                }
+                lsp::Event::Message(m) => self.flash(m),
+                lsp::Event::Progress(_) => {}
+                lsp::Event::Exited(m) => self.flash(format!("Language server stopped: {m}")),
+            }
+        }
+        let devs = self.ide.dap.as_mut().map(|d| d.poll()).unwrap_or_default();
+        for e in devs {
+            match e {
+                dap::Event::Stopped { path, line } => {
+                    if let Some(p) = path {
+                        self.goto(&p, line, 0);
+                        self.ide.exec_line = Some((p, line));
+                    }
+                    self.bottom_tool = Some(Tool::Debug);
+                    self.raise();
+                }
+                dap::Event::Continued => self.ide.exec_line = None,
+                dap::Event::Ended => {
+                    self.ide.exec_line = None;
+                    self.flash("Debug session ended");
+                }
+                dap::Event::Error(m) => self.flash(m),
+            }
+        }
+    }
+
+    fn raise(&self) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    // ---------------------------------------------------------------- debug
+
+    pub fn debugging(&self) -> bool {
+        self.ide.dap.as_ref().is_some_and(|d| d.is_active())
+    }
+
+    pub fn debug_current(&mut self) {
+        self.save_all();
+        let Some(project) = self.project.clone() else {
+            self.flash("Open a project first");
+            return;
+        };
+        let file = self.doc().and_then(|d| d.doc.path.clone()).filter(|p| p.extension().is_some_and(|e| e == "py") || p.ends_with("odoo-bin")).or_else(|| {
+            let o = project.join("odoo-bin");
+            o.is_file().then_some(o)
+        });
+        let Some(file) = file else {
+            self.flash("The debugger supports Python files");
+            return;
+        };
+        let Some((_, mut args)) = command_for(&project, &file) else { return };
+        if !args.is_empty() {
+            args.remove(0);
+        }
+        if let Some(mut d) = self.ide.dap.take() {
+            d.stop();
+        }
+        let cwd = if file.ends_with("odoo-bin") { file.parent().unwrap_or(&project).to_path_buf() } else { project.clone() };
+        match Dap::start_python(&python_for(&project), &file, &args, &cwd, self.ide.breakpoints.clone(), self.notify()) {
+            Ok(d) => {
+                self.ide.dap = Some(d);
+                self.bottom_tool = Some(Tool::Debug);
+            }
+            Err(e) => self.flash(format!("Cannot start debugger: {e}")),
+        }
+    }
+
+    pub fn toggle_breakpoint_at(&mut self, line: usize) {
+        let Some(path) = self.doc().and_then(|d| d.doc.path.clone()) else { return };
+        let set = self.ide.breakpoints.entry(path.clone()).or_default();
+        if !set.remove(&line) {
+            set.insert(line);
+        }
+        let set = set.clone();
+        if set.is_empty() {
+            self.ide.breakpoints.remove(&path);
+        }
+        if let Some(d) = self.ide.dap.as_mut() {
+            d.set_breakpoints(&path, &set);
+        }
+    }
+
+    pub fn toggle_breakpoint(&mut self) {
+        if let Some(od) = self.doc() {
+            let line = od.doc.rope.char_to_line(od.doc.caret);
+            self.toggle_breakpoint_at(line);
+        }
+    }
+
+    pub fn debug_cmd(&mut self, f: impl FnOnce(&mut Dap)) {
+        if let Some(d) = self.ide.dap.as_mut() {
+            f(d);
+        }
+    }
+
+    pub fn stop_all(&mut self) {
+        self.runner.stop();
+        if let Some(d) = self.ide.dap.as_mut() {
+            d.stop();
+        }
+        self.ide.exec_line = None;
+    }
+
+    // ------------------------------------------------------------------ git
+
+    pub fn git_refresh(&mut self) {
+        let Some(p) = self.project.clone() else { return };
+        let (_, mut lines) = git(&p, &["status", "--short", "--branch"]);
+        let (_, log) = git(&p, &["log", "--oneline", "--decorate", "-30"]);
+        lines.push(String::new());
+        lines.push("Log".into());
+        lines.extend(log);
+        self.ide.git_lines = lines;
+    }
+
+    pub fn open_commit(&mut self) {
+        self.git_refresh();
+        self.bottom_tool = Some(Tool::Git);
+        self.focus = Focus::Console;
+    }
+
+    pub fn git_commit(&mut self) {
+        let Some(p) = self.project.clone() else { return };
+        let msg = self.ide.commit_msg.trim().to_string();
+        if msg.is_empty() {
+            self.flash("Enter a commit message");
+            return;
+        }
+        self.save_all();
+        let (ok, out) = git(&p, &["add", "-A"]);
+        let (ok2, out2) = if ok { git(&p, &["commit", "-m", &msg]) } else { (false, out) };
+        if ok2 {
+            self.ide.commit_msg.clear();
+            self.flash(out2.first().cloned().unwrap_or_else(|| "Committed".into()));
+        } else {
+            self.flash(out2.last().cloned().unwrap_or_else(|| "Commit failed".into()));
+        }
+        self.git_refresh();
+        self.branch = std::fs::read_to_string(p.join(".git/HEAD")).ok().map(|h| h.trim().trim_start_matches("ref: refs/heads/").to_string());
+    }
+
+    /// Long-running git commands stream into the terminal.
+    pub fn git_stream(&mut self, args: &[&str]) {
+        let Some(p) = self.project.clone() else { return };
+        self.terminal.start(format!("git {}", args.join(" ")), "git".into(), args.iter().map(|s| s.to_string()).collect(), &p, self.notify());
+        self.bottom_tool = Some(Tool::Terminal);
+    }
+
+    /// Terminal `cd` is handled in-process so it persists between commands.
+    pub fn terminal_cd(&mut self, line: &str) -> bool {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("cd ").or_else(|| t.strip_prefix("cd\t")).map(str::trim) else { return false };
+        let base = self.terminal_cwd();
+        let target = if rest == ".." { base.parent().map(Path::to_path_buf).unwrap_or(base.clone()) } else { base.join(rest.trim_matches('"')) };
+        let con = self.terminal.console.clone();
+        if target.is_dir() {
+            con.lock().push(crate::model::run::Stream::System, format!("> {t}"));
+            self.ide.term_cwd = Some(super::app::dunce_canonical(&target));
+        } else {
+            con.lock().push(crate::model::run::Stream::Err, format!("cd: no such directory: {rest}"));
+        }
+        true
+    }
+
+    pub fn terminal_cwd(&self) -> PathBuf {
+        self.ide.term_cwd.clone().or_else(|| self.project.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    }
+}

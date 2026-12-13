@@ -147,7 +147,7 @@ async fn duck_lake_creates_only_explicitly_and_reopens_read_only() -> IdeResult<
     assert!(db.schemas("lake").await?.contains(&"main".into()));
     assert!(db.tables("lake", "main").await?.is_empty());
     let databases = db.databases("lake").await?;
-    assert_eq!(databases.current, "openidea_lake");
+    assert_eq!(databases.current, "osiris_lake");
     assert!(databases.names.contains(&databases.current));
     let catalog = db.database_catalog("lake", &databases.current).await?;
     assert!(catalog.iter().any(|schema| schema.name == "main" && schema.tables.is_empty()));
@@ -692,7 +692,7 @@ async fn unresponsive_driver_closes_before_reconnect() -> IdeResult<()> {
         name: "Fixture".into(),
         vendor: None,
         jars: vec![std::env::var("JDBC_FIXTURE_JAR").unwrap()],
-        class_name: "ai.openidea.jdbc.SelfTest$Fixture".into(),
+        class_name: "ai.osiris.jdbc.SelfTest$Fixture".into(),
         url_template: String::new(),
     })?;
     let source = DataSource {
@@ -743,7 +743,7 @@ async fn unresponsive_console_cancellation_keeps_other_jdbc_connections() -> Ide
         name: "Fixture".into(),
         vendor: None,
         jars: vec![std::env::var("JDBC_FIXTURE_JAR").unwrap()],
-        class_name: "ai.openidea.jdbc.SelfTest$Fixture".into(),
+        class_name: "ai.osiris.jdbc.SelfTest$Fixture".into(),
         url_template: String::new(),
     })?;
     db.save_sources(vec![DataSource {
@@ -807,7 +807,7 @@ async fn a_lost_session_reconnects_on_the_next_statement() -> IdeResult<()> {
         name: "Fixture".into(),
         vendor: None,
         jars: vec![std::env::var("JDBC_FIXTURE_JAR").unwrap()],
-        class_name: "ai.openidea.jdbc.SelfTest$Fixture".into(),
+        class_name: "ai.osiris.jdbc.SelfTest$Fixture".into(),
         url_template: String::new(),
     })?;
     let source = DataSource {

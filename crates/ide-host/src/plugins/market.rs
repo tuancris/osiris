@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The default marketplace: the index the release workflow publishes with the app.
-pub const OFFICIAL_INDEX: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/plugins-index.json";
+pub const OFFICIAL_INDEX: &str = "https://github.com/osiris-ide/osiris/releases/latest/download/plugins-index.json";
 
 /// The publisher of the official plugins.
 pub const OFFICIAL_PUBLISHER: &str = "osiris";

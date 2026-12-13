@@ -6,9 +6,9 @@ use crate::types::*;
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    //! Calls through the `openidea:plugin@1.0.0` world.
+    //! Calls through the `osiris:plugin@1.0.0` world.
     use super::{WebSocketBatch, WebSocketRequest};
-    use crate::bindings::openidea::plugin as wit;
+    use crate::bindings::osiris::plugin as wit;
     use crate::types::*;
 
     pub type InvocationRef<'a> = &'a wit::invocation::Invocation;
@@ -2845,7 +2845,7 @@ pub fn notify_with_actions(
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-pub fn __diagnostic_to(d: &Diagnostic) -> crate::bindings::openidea::plugin::diagnostics::Diagnostic {
+pub fn __diagnostic_to(d: &Diagnostic) -> crate::bindings::osiris::plugin::diagnostics::Diagnostic {
     imp::diagnostic_to(d)
 }
 

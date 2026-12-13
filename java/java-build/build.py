@@ -1,8 +1,8 @@
 """Build the committed jar: python3 build.py /path/to/apache-maven-3.9.11 [--record-dependencies].
 
 One jar, two parts, Java 8 bytecode:
-- `src`: the resident javac server (`ai.openidea.javac.Server`), JDK classes only.
-- `maven`: the prepare run's Maven extension (`ai.openidea.javac.maven.BuildModel`), compiled
+- `src`: the resident javac server (`ai.osiris.javac.Server`), JDK classes only.
+- `maven`: the prepare run's Maven extension (`ai.osiris.javac.maven.BuildModel`), compiled
   against Maven 3.9.11's API jars, pinned by build-dependencies.sha256.
 Archive order and timestamps are deterministic. Use a JDK that still compiles `--release 8`."""
 import hashlib
@@ -29,10 +29,10 @@ with tempfile.TemporaryDirectory() as output:
                         '-classpath', os.pathsep.join(map(str, classpath)), '-d', output,
                         *map(str, sorted((root / source).rglob('*.java')))], check=True)
     files = {p.relative_to(output).as_posix(): p.read_bytes() for p in pathlib.Path(output).rglob('*.class')}
-    files['META-INF/sisu/javax.inject.Named'] = b'ai.openidea.javac.maven.BuildModel\n'
-    files['META-INF/MANIFEST.MF'] = b'Manifest-Version: 1.0\nMain-Class: ai.openidea.javac.Server\n\n'
-    staged = root / 'openidea-java-build.jar.pending'
+    files['META-INF/sisu/javax.inject.Named'] = b'ai.osiris.javac.maven.BuildModel\n'
+    files['META-INF/MANIFEST.MF'] = b'Manifest-Version: 1.0\nMain-Class: ai.osiris.javac.Server\n\n'
+    staged = root / 'osiris-java-build.jar.pending'
     with zipfile.ZipFile(staged, 'w', zipfile.ZIP_DEFLATED) as jar:
         for name, data in sorted(files.items()):
             jar.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), data)
-    staged.replace(root / 'openidea-java-build.jar')
+    staged.replace(root / 'osiris-java-build.jar')

@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plugin>
   <extension point="org.eclipse.jdt.ls.core.delegateCommandHandler">
-    <delegateCommandHandler class="ai.openidea.jvminspect.InspectCommand">
-      <command id="openidea.jvm.vms"/>
-      <command id="openidea.jvm.classes"/>
-      <command id="openidea.jvm.instances"/>
-      <command id="openidea.jvm.fields"/>
-      <command id="openidea.jvm.referrers"/>
+    <delegateCommandHandler class="ai.osiris.jvminspect.InspectCommand">
+      <command id="osiris.jvm.vms"/>
+      <command id="osiris.jvm.classes"/>
+      <command id="osiris.jvm.instances"/>
+      <command id="osiris.jvm.fields"/>
+      <command id="osiris.jvm.referrers"/>
     </delegateCommandHandler>
-    <delegateCommandHandler class="ai.openidea.jvminspect.StreamCommand">
-      <command id="openidea.jvm.stream.arm"/>
-      <command id="openidea.jvm.stream.wait"/>
-      <command id="openidea.jvm.stream.stop"/>
-      <command id="openidea.jvm.stream.abort"/>
-      <command id="openidea.jvm.stream.collect"/>
-      <command id="openidea.jvm.stream.release"/>
+    <delegateCommandHandler class="ai.osiris.jvminspect.StreamCommand">
+      <command id="osiris.jvm.stream.arm"/>
+      <command id="osiris.jvm.stream.wait"/>
+      <command id="osiris.jvm.stream.stop"/>
+      <command id="osiris.jvm.stream.abort"/>
+      <command id="osiris.jvm.stream.collect"/>
+      <command id="osiris.jvm.stream.release"/>
     </delegateCommandHandler>
-    <delegateCommandHandler class="ai.openidea.jvminspect.ExceptionCommand">
-      <command id="openidea.jvm.exceptions.set"/>
+    <delegateCommandHandler class="ai.osiris.jvminspect.ExceptionCommand">
+      <command id="osiris.jvm.exceptions.set"/>
     </delegateCommandHandler>
   </extension>
 </plugin>

@@ -136,7 +136,7 @@ fn start_in(importing: bool, refused: &[usize], linked: &str) -> Fixture {
     std::fs::write(kotlin.join("src/main/kotlin/K.kt"), "class K\n").unwrap();
     std::fs::write(
         reactor.join("mvnw"),
-        "#!/bin/sh\nfor a; do case \"$a\" in -Dopenidea.kotlin.staging=*) echo '[]' > \"$(dirname \"${a#*=}\")/modules.json\";; esac; done\n",
+        "#!/bin/sh\nfor a; do case \"$a\" in -Dosiris.kotlin.staging=*) echo '[]' > \"$(dirname \"${a#*=}\")/modules.json\";; esac; done\n",
     )
     .unwrap();
     std::fs::set_permissions(reactor.join("mvnw"), std::fs::Permissions::from_mode(0o755)).unwrap();

@@ -17,23 +17,23 @@ fn components_the_host_cannot_link_are_refused() {
         // As dengliu.gitlink 0.1.0 was: built from unreleased WIT that added functions under the same version.
         (
             "a function the host's interface lacks",
-            r#"(component (import "openidea:plugin/ui@1.0.0" (instance
+            r#"(component (import "osiris:plugin/ui@1.0.0" (instance
                 (export "not-a-host-function" (func (param "text" string))))))"#,
             "not-a-host-function",
         ),
         (
             "a function with another signature",
-            r#"(component (import "openidea:plugin/ui@1.0.0" (instance
+            r#"(component (import "osiris:plugin/ui@1.0.0" (instance
                 (export "show-notification" (func (param "title" string))))))"#,
             "show-notification",
         ),
         (
             "an interface the host lacks",
-            r#"(component (import "openidea:plugin/clipboard@1.0.0" (instance
+            r#"(component (import "osiris:plugin/clipboard@1.0.0" (instance
                 (export "copy" (func (param "text" string))))))"#,
-            "openidea:plugin/clipboard@1.0.0",
+            "osiris:plugin/clipboard@1.0.0",
         ),
-        ("no plugin exports", r#"(component (import "openidea:plugin/ui@1.0.0" (instance)))"#, "lifecycle"),
+        ("no plugin exports", r#"(component (import "osiris:plugin/ui@1.0.0" (instance)))"#, "lifecycle"),
     ];
     for (case, wat, names) in cases {
         let err = check(wat).expect_err(case);

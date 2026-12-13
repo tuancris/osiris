@@ -12,7 +12,7 @@ and languages. Plugins that only contribute data (themes, icons, languages,
 menus, settings) need no code at all.
 
 > **Preview.** The plugin system ships as a preview. Released API versions only grow: a plugin built for
-> `openidea:plugin@1.0` keeps loading in later 1.x IDEs. See _Evolving the
+> `osiris:plugin@1.0` keeps loading in later 1.x IDEs. See _Evolving the
 > plugin API_ below.
 
 ```
@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/osiris-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.23.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`osiris:plugin@1.23.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -29,7 +29,7 @@ The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.23.0`, world
 The `osiris-plugin` tool scaffolds, builds, checks and links plugins:
 
 ```sh
-cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin osiris-plugin
+cargo install --locked --git https://github.com/osiris-ide/osiris ide-host --bin osiris-plugin
 # in a checkout of this repository: cargo install --path crates/ide-host --bin osiris-plugin
 
 osiris-plugin new my-plugin                          # Rust command plugin (SDK)
@@ -964,7 +964,7 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-osiris-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "vX.Y.Z" }   # or { path = "…/sdk/rust/osiris-plugin" }
+osiris-plugin = { git = "https://github.com/osiris-ide/osiris", tag = "vX.Y.Z" }   # or { path = "…/sdk/rust/osiris-plugin" }
 
 [profile.release]
 opt-level = "s"
@@ -4232,7 +4232,7 @@ in place of every publisher but `--keep`; `check` also takes a `.oiplugin`.
 The IDE's default marketplace is `plugins-index.json` of the latest release.
 Its plugins (their authors' ids and keys) are developed in their authors'
 repositories and listed through the registry,
-[l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins).
+[osiris-ide/osiris-plugins](https://github.com/osiris-ide/osiris-plugins).
 An author registers a publisher (an id prefix, its public key and the GitHub
 accounts that may change it) and adds each plugin version by pull request;
 the registry checks the package (digest, signature, `osiris-plugin check`)
@@ -4274,7 +4274,7 @@ the API itself follows _Evolving the plugin API_ below.
 Released versions are frozen: 1.0.0 shipped with Osiris 0.1.36, 1.1.0
 with 0.1.37, 1.2.0 with 0.1.38, 1.3.0 with 0.1.39 and 1.4.0 with 0.1.40.
 API 1.5.0 shipped with 0.1.41, 1.6.0 with 0.1.43, 1.7.0 with 0.1.44, 1.8.0 with 0.1.45, 1.9.0 with 0.1.46, 1.10.0 with 0.1.47, 1.13.0 with 0.1.49, 1.16.0 with 0.1.52 and 1.17.0 with 0.1.53; API 1.11.0, 1.12.0, 1.14.0, 1.15.0 and 1.18.0 are in development on `main`. wasmtime decides what stays compatible: it resolves interface names
-by semver (a component importing `openidea:plugin/x@1.0.0` links against a
+by semver (a component importing `osiris:plugin/x@1.0.0` links against a
 host defining `@1.1.0`, and the host finds its exports the same way), but
 function types must match exactly — a record with another field count, or a
 variant or enum with another case count, doesn't link. So a released 1.x
@@ -4295,7 +4295,7 @@ only grows:
    host would not find them in older components. New capabilities get new
    interfaces (e.g. a `hover-provider`) in new optional worlds.
 4. **The host knows each component's API version** (the highest version of
-   its `openidea:plugin/*` imports and exports, `PluginEngine::check_component`).
+   its `osiris:plugin/*` imports and exports, `PluginEngine::check_component`).
    Installing and `osiris-plugin check` refuse another major or a newer
    minor with a message that says to update the IDE or rebuild with the SDK.
    They also link the component, so one that imports a function this host

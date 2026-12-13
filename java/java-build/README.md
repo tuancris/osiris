@@ -2,8 +2,8 @@
 
 The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar holds two parts:
 
-- `ai.openidea.javac.Server` (`src/`): a resident javac. OpenIDEA starts one per JDK (and
-  `.mvn/jvm.config`) as `java -cp openidea-java-build.jar ai.openidea.javac.Server` and keeps it
+- `ai.osiris.javac.Server` (`src/`): a resident javac. Osiris starts one per JDK (and
+  `.mvn/jvm.config`) as `java -cp osiris-java-build.jar ai.osiris.javac.Server` and keeps it
   running between builds. It reads one JSON request per line on stdin and answers on stdout:
 
   | Request                                                                  | Meaning                                         |
@@ -18,23 +18,23 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   then `done`. `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
   originating elements, the server wraps the annotation processors' `Filer` to find that source
   (`Origins.java`); Lombok's processors stay unwrapped, as Lombok before 1.18.2 generates
-  nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
+  nothing when its environment is not javac's own. `-Dosiris.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
   `=true` turns it on for a newer JDK.
 
-- `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
-  `-Dmaven.ext.class.path`. With `-Dopenidea.build.output=<dir>` it redirects every project's
+- `ai.osiris.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
+  `-Dmaven.ext.class.path`. With `-Dosiris.build.output=<dir>` it redirects every project's
   output to `<dir>/<groupId>.<artifactId>/classes|test-classes`, and resolves reactor
-  projects to those folders. With `-Dopenidea.build.model=<file>` it writes, after the build,
+  projects to those folders. With `-Dosiris.build.model=<file>` it writes, after the build,
   each project's source roots, classpaths, resources and the configuration maven-compiler-plugin's
   mojos get (including the resolved `annotationProcessorPaths`), as JSON.
 
-OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
+Osiris runs `mvn process-resources resources:testResources` with the extension when the POMs,
 settings or generator inputs change, then compiles the launch's modules with the server.
 
 ### Ignoring Maven goals during IDE compilation
 
 When the project binds a goal to a compile phase and local runs can skip its output, add the
-goal to the project's `.openidea/settings.toml`. For example, local runs may not need a release JAR.
+goal to the project's `.osiris/settings.toml`. For example, local runs may not need a release JAR.
 
 ```toml
 [languages.java.maven]
@@ -52,8 +52,8 @@ overrides the global list. Set `ignoredCompileGoals = []` to clear inherited ent
 only to the IDE's Maven javac build. Dependency and resource preparation can still invoke Maven.
 
 Gradle builds get the same model from an init script instead
-(`crates/ide-build/src/jbuild/gradle-build.init.gradle`, task `openideaBuildModel`, with
-`-Popenidea.build.output` and `-Popenidea.build.model`), when Settings › Gradle › Build and run
+(`crates/ide-build/src/jbuild/gradle-build.init.gradle`, task `osirisBuildModel`, with
+`-Posiris.build.output` and `-Posiris.build.model`), when Settings › Gradle › Build and run
 using is set to the IDE.
 
 The jar is committed and embedded by `ide-sdk` (`java_build_jar`). It is built with `--release 8`

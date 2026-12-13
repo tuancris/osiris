@@ -334,7 +334,7 @@ async fn java_searches_skip_indexed_sources_but_keep_exclusions_outside_scope() 
         server.command = bin;
     }
     server.args.extend(["-data".into(), dir.path().join("metadata").to_string_lossy().into_owned()]);
-    let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/java-usages/openidea-java-usages.jar");
+    let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/java-usages/osiris-java-usages.jar");
     server
         .initialization_options
         .as_mut()
@@ -350,7 +350,7 @@ async fn java_searches_skip_indexed_sources_but_keep_exclusions_outside_scope() 
     let covered = retry("imported source scope", Duration::from_secs(120), || async {
         mgr.jdtls_command(
             &path,
-            "openidea.workspace.coveredFiles",
+            "osiris.workspace.coveredFiles",
             vec![json!([uri(&caller), uri(&decoy), uri(&excluded), uri(&outside),])],
         )
         .await
@@ -385,7 +385,7 @@ async fn lombok_generated_members_appear_in_document_symbols() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, source).unwrap();
     let agent = dunce::canonicalize(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/lombok/lombok-1.18.48-openidea.4.jar"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/lombok/lombok-1.18.48-osiris.4.jar"),
     )
     .unwrap();
     std::fs::write(

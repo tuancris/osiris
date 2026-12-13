@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 
 const DELAY: Duration = Duration::from_millis(750);
 const SOURCE: &str = "kotlin-bridge";
-const COMMAND: &str = "openidea.kotlin.replace";
+const COMMAND: &str = "osiris.kotlin.replace";
 /// How long a snapshot waits for jdtls to import the project, before it is sent regardless.
 const IMPORT_WAIT: Duration = Duration::from_secs(30 * 60);
 /// The pauses before a snapshot jdtls did not take is sent again.

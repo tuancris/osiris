@@ -1,4 +1,4 @@
-//! [`ExceptionClassBreakpoints`] over `openidea.jvm.exceptions.set` of the JVM inspector bundle that
+//! [`ExceptionClassBreakpoints`] over `osiris.jvm.exceptions.set` of the JVM inspector bundle that
 //! runs inside jdtls (`java/jvm-inspect`).
 
 use super::jvm_inspect::{command_error, decode, target_json};
@@ -44,7 +44,7 @@ impl ExceptionClassBreakpoints for JdtExceptionBreakpoints {
             let arguments = vec![target_json(target), json!({ "breakpoints": breakpoints })];
             let reply = timeout(
                 COMMAND_TIMEOUT,
-                self.lsp.jdtls_command(&self.server, "openidea.jvm.exceptions.set", arguments),
+                self.lsp.jdtls_command(&self.server, "osiris.jvm.exceptions.set", arguments),
             )
             .await
             .map_err(|_| InspectError::TimedOut)?

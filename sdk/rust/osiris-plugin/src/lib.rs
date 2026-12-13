@@ -23,7 +23,7 @@
 //! ```
 //!
 //! On `wasm32-wasip2` the [`host`] functions and handles call the IDE through
-//! the `openidea:plugin@1.0.0` WIT world. On any other target they call the
+//! the `osiris:plugin@1.0.0` WIT world. On any other target they call the
 //! [`mock`] host, so plugin logic is tested with plain `cargo test`:
 //!
 //! ```ignore
@@ -119,7 +119,7 @@ pub mod completion_list_bindings {
         export_macro_name: "__export_completion_list_world",
         default_bindings_module: "osiris_plugin::completion_list_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
         },
     });
 }
@@ -135,7 +135,7 @@ pub mod completion_resolve_bindings {
         export_macro_name: "__export_completion_resolve_world",
         default_bindings_module: "osiris_plugin::completion_resolve_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
         },
     });
 }
@@ -151,7 +151,7 @@ pub mod rename_bindings {
         export_macro_name: "__export_rename_world",
         default_bindings_module: "osiris_plugin::rename_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
         },
     });
 }
@@ -168,7 +168,7 @@ pub mod providers_bindings {
         export_macro_name: "__export_editor_providers_world",
         default_bindings_module: "osiris_plugin::providers_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
         },
     });
 }
@@ -185,10 +185,10 @@ pub mod views_bindings {
         export_macro_name: "__export_views_world",
         default_bindings_module: "osiris_plugin::views_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace@1.23.0": crate::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor@1.23.0": crate::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -200,7 +200,7 @@ pub mod indexing_bindings {
         world: "indexing", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_indexing_world",
         default_bindings_module: "osiris_plugin::indexing_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -212,10 +212,10 @@ pub mod details_bindings {
         export_macro_name: "__export_details_world",
         default_bindings_module: "osiris_plugin::details_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace@1.23.0": crate::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor@1.23.0": crate::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -227,7 +227,7 @@ pub mod semantic_bindings {
         world: "semantic-tokens", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_semantic_tokens_world",
         default_bindings_module: "osiris_plugin::semantic_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -239,8 +239,8 @@ pub mod diagnostics_bindings {
         export_macro_name: "__export_diagnostics_world",
         default_bindings_module: "osiris_plugin::diagnostics_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/diagnostics@1.23.0": crate::bindings::openidea::plugin::diagnostics,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/diagnostics@1.23.0": crate::bindings::osiris::plugin::diagnostics,
         },
     });
 }
@@ -252,7 +252,7 @@ pub mod hover_bindings {
         world: "hover", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_hover_world",
         default_bindings_module: "osiris_plugin::hover_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -264,11 +264,11 @@ pub mod commit_checks_bindings {
         export_macro_name: "__export_commit_checks_world",
         default_bindings_module: "osiris_plugin::commit_checks_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
-            "openidea:plugin/commit@1.23.0": crate::bindings::openidea::plugin::commit,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace@1.23.0": crate::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor@1.23.0": crate::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
+            "osiris:plugin/commit@1.23.0": crate::bindings::osiris::plugin::commit,
         },
     });
 }
@@ -280,7 +280,7 @@ pub mod inlay_bindings {
         world: "inlay-hints", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_inlay_hints_world",
         default_bindings_module: "osiris_plugin::inlay_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -291,7 +291,7 @@ pub mod syntax_decoration_bindings {
         world: "syntax-decorations", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_syntax_decorations_world",
         default_bindings_module: "osiris_plugin::syntax_decoration_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -302,7 +302,7 @@ pub mod file_actions_bindings {
         world: "file-actions-provider", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_file_actions_world",
         default_bindings_module: "osiris_plugin::file_actions_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -314,10 +314,10 @@ pub mod endpoints_bindings {
         export_macro_name: "__export_endpoints_world",
         default_bindings_module: "osiris_plugin::endpoints_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace@1.23.0": crate::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor@1.23.0": crate::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -330,10 +330,10 @@ pub mod search_bindings {
         export_macro_name: "__export_search_world",
         default_bindings_module: "osiris_plugin::search_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace@1.23.0": crate::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor@1.23.0": crate::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -346,11 +346,11 @@ pub mod project_view_bindings {
         export_macro_name: "__export_project_view_world",
         default_bindings_module: "osiris_plugin::project_view_bindings",
         with: {
-            "openidea:plugin/project-view-types@1.23.0": crate::bindings::openidea::plugin::project_view_types,
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace@1.23.0": crate::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor@1.23.0": crate::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "osiris:plugin/project-view-types@1.23.0": crate::bindings::osiris::plugin::project_view_types,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace@1.23.0": crate::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor@1.23.0": crate::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -463,11 +463,11 @@ macro_rules! __optional_exports {
         $crate::__syntax_decorations_exports!($plugin, $component);
     };
     (syntax, $plugin:ty, $component:ident) => {
-        impl $crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Guest for $component {
+        impl $crate::syntax_bindings::exports::osiris::plugin::syntax_provider::Guest for $component {
             fn highlights(
                 language: ::std::string::String,
                 text: ::std::string::String,
-            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Token>
+            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::osiris::plugin::syntax_provider::Token>
             {
                 $crate::__rt::highlights::<$plugin>(&language, &text)
             }
@@ -475,7 +475,7 @@ macro_rules! __optional_exports {
             fn outline(
                 language: ::std::string::String,
                 text: ::std::string::String,
-            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Symbol>
+            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::osiris::plugin::syntax_provider::Symbol>
             {
                 $crate::__rt::outline::<$plugin>(&language, &text)
             }
@@ -483,7 +483,7 @@ macro_rules! __optional_exports {
             fn folding(
                 language: ::std::string::String,
                 text: ::std::string::String,
-            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::openidea::plugin::syntax_provider::Fold>
+            ) -> ::std::vec::Vec<$crate::syntax_bindings::exports::osiris::plugin::syntax_provider::Fold>
             {
                 $crate::__rt::folding::<$plugin>(&language, &text)
             }
@@ -500,14 +500,14 @@ macro_rules! __optional_exports {
 #[macro_export]
 macro_rules! __completion_list_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::Guest
+        impl $crate::completion_list_bindings::exports::osiris::plugin::completion_list_provider::Guest
             for $component
         {
             fn completion(
-                doc: $crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
+                doc: $crate::completion_list_bindings::exports::osiris::plugin::completion_list_provider::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
                 trigger: ::core::option::Option<::std::string::String>,
-            ) -> $crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::CompletionList
+            ) -> $crate::completion_list_bindings::exports::osiris::plugin::completion_list_provider::CompletionList
             {
                 $crate::__rt::completion_list::<$plugin>(doc, at, trigger)
             }
@@ -526,24 +526,24 @@ macro_rules! __completion_list_exports {
 #[macro_export]
 macro_rules! __completion_resolve_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Guest
+        impl $crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::Guest
             for $component
         {
             fn completion(
-                doc: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
+                doc: $crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
                 trigger: ::core::option::Option<::std::string::String>,
-            ) -> $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
+            ) -> $crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::ResolvableCompletionList
             {
                 $crate::__rt::completion_resolve_list::<$plugin>(doc, at, trigger)
             }
 
             fn resolve(
-                doc: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
-                item: $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItemRef,
+                doc: $crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::Document,
+                item: $crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::CompletionItemRef,
             ) -> ::core::result::Result<
-                $crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItem,
-                $crate::bindings::openidea::plugin::types::Error,
+                $crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::CompletionItem,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::resolve_completion_item::<$plugin>(doc, item)
             }
@@ -563,22 +563,22 @@ macro_rules! __completion_resolve_exports {
 #[macro_export]
 macro_rules! __rename_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::rename_bindings::exports::openidea::plugin::rename_provider::Guest for $component {
+        impl $crate::rename_bindings::exports::osiris::plugin::rename_provider::Guest for $component {
             fn prepare_rename(
-                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
-            ) -> ::core::option::Option<$crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult>
+                doc: $crate::rename_bindings::exports::osiris::plugin::rename_provider::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::rename_bindings::exports::osiris::plugin::rename_provider::PrepareRenameResult>
             {
                 $crate::__rt::prepare_rename::<$plugin>(doc, at)
             }
 
             fn rename(
-                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
+                doc: $crate::rename_bindings::exports::osiris::plugin::rename_provider::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
                 new_name: ::std::string::String,
             ) -> ::core::result::Result<
-                ::std::vec::Vec<$crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>,
-                $crate::bindings::openidea::plugin::types::Error,
+                ::std::vec::Vec<$crate::rename_bindings::exports::osiris::plugin::rename_provider::FileEdit>,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::rename::<$plugin>(doc, at, new_name)
             }
@@ -597,13 +597,13 @@ macro_rules! __rename_exports {
 #[macro_export]
 macro_rules! __hover_actions_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::Guest
+        impl $crate::hover_actions_bindings::exports::osiris::plugin::hover_actions::Guest
             for $component
         {
             fn hover_actions(
-                doc: $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::Document,
+                doc: $crate::hover_actions_bindings::exports::osiris::plugin::hover_actions::Document,
             ) -> ::std::vec::Vec<
-                $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::HoverAction,
+                $crate::hover_actions_bindings::exports::osiris::plugin::hover_actions::HoverAction,
             > {
                 let d = $crate::providers::Document {
                     path: doc.path.clone(),
@@ -615,7 +615,7 @@ macro_rules! __hover_actions_exports {
                 result
                     .into_iter()
                     .map(|v| {
-                        $crate::hover_actions_bindings::exports::openidea::plugin::hover_actions::HoverAction {
+                        $crate::hover_actions_bindings::exports::osiris::plugin::hover_actions::HoverAction {
                             line: v.line,
                             start_line: v.start_line,
                             end_line: v.end_line,
@@ -643,49 +643,49 @@ macro_rules! __hover_actions_exports {
 #[macro_export]
 macro_rules! __providers_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::providers_bindings::exports::openidea::plugin::providers::Guest for $component {
+        impl $crate::providers_bindings::exports::osiris::plugin::providers::Guest for $component {
             fn completion(
-                doc: $crate::providers_bindings::exports::openidea::plugin::providers::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
+                doc: $crate::providers_bindings::exports::osiris::plugin::providers::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
                 trigger: ::core::option::Option<::std::string::String>,
-            ) -> ::std::vec::Vec<$crate::providers_bindings::exports::openidea::plugin::providers::CompletionItem> {
+            ) -> ::std::vec::Vec<$crate::providers_bindings::exports::osiris::plugin::providers::CompletionItem> {
                 $crate::__rt::completion::<$plugin>(doc, at, trigger)
             }
 
             fn inline_completion(
-                doc: $crate::providers_bindings::exports::openidea::plugin::providers::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
-            ) -> ::core::option::Option<$crate::providers_bindings::exports::openidea::plugin::providers::InlineSuggestion> {
+                doc: $crate::providers_bindings::exports::osiris::plugin::providers::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::providers_bindings::exports::osiris::plugin::providers::InlineSuggestion> {
                 $crate::__rt::inline_completion::<$plugin>(doc, at)
             }
 
             fn code_actions(
-                doc: $crate::providers_bindings::exports::openidea::plugin::providers::Document,
-                selection: $crate::bindings::openidea::plugin::types::Range,
-            ) -> ::std::vec::Vec<$crate::providers_bindings::exports::openidea::plugin::providers::CodeAction> {
+                doc: $crate::providers_bindings::exports::osiris::plugin::providers::Document,
+                selection: $crate::bindings::osiris::plugin::types::Range,
+            ) -> ::std::vec::Vec<$crate::providers_bindings::exports::osiris::plugin::providers::CodeAction> {
                 $crate::__rt::code_actions::<$plugin>(doc, selection)
             }
 
             fn resolve_code_action(
-                doc: $crate::providers_bindings::exports::openidea::plugin::providers::Document,
-                action: $crate::providers_bindings::exports::openidea::plugin::providers::CodeAction,
+                doc: $crate::providers_bindings::exports::osiris::plugin::providers::Document,
+                action: $crate::providers_bindings::exports::osiris::plugin::providers::CodeAction,
             ) -> ::core::result::Result<
-                $crate::providers_bindings::exports::openidea::plugin::providers::CodeAction,
-                $crate::bindings::openidea::plugin::types::Error,
+                $crate::providers_bindings::exports::osiris::plugin::providers::CodeAction,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::resolve_code_action::<$plugin>(doc, action)
             }
 
             fn definition(
-                doc: $crate::providers_bindings::exports::openidea::plugin::providers::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
-            ) -> ::std::vec::Vec<$crate::bindings::openidea::plugin::types::Location> {
+                doc: $crate::providers_bindings::exports::osiris::plugin::providers::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
+            ) -> ::std::vec::Vec<$crate::bindings::osiris::plugin::types::Location> {
                 $crate::__rt::definition::<$plugin>(doc, at)
             }
 
             fn line_markers(
-                doc: $crate::providers_bindings::exports::openidea::plugin::providers::Document,
-            ) -> ::std::vec::Vec<$crate::providers_bindings::exports::openidea::plugin::providers::LineMarker> {
+                doc: $crate::providers_bindings::exports::osiris::plugin::providers::Document,
+            ) -> ::std::vec::Vec<$crate::providers_bindings::exports::osiris::plugin::providers::LineMarker> {
                 $crate::__rt::line_markers::<$plugin>(doc)
             }
         }
@@ -702,23 +702,23 @@ macro_rules! __providers_exports {
 #[macro_export]
 macro_rules! __views_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::views_bindings::exports::openidea::plugin::view_provider::Guest for $component {
+        impl $crate::views_bindings::exports::osiris::plugin::view_provider::Guest for $component {
             fn render(
                 view: ::std::string::String,
-                viewport: ::core::option::Option<$crate::views_bindings::openidea::plugin::view_types::Viewport>,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+                viewport: ::core::option::Option<$crate::views_bindings::osiris::plugin::view_types::Viewport>,
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
             ) -> ::core::result::Result<
-                $crate::views_bindings::openidea::plugin::view_types::View,
-                $crate::bindings::openidea::plugin::types::Error,
+                $crate::views_bindings::osiris::plugin::view_types::View,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::render_view::<$plugin>(view, viewport, ctx)
             }
 
             fn handle(
                 view: ::std::string::String,
-                event: $crate::views_bindings::openidea::plugin::view_types::ViewEvent,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
-            ) -> ::core::result::Result<(), $crate::bindings::openidea::plugin::types::Error> {
+                event: $crate::views_bindings::osiris::plugin::view_types::ViewEvent,
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
+            ) -> ::core::result::Result<(), $crate::bindings::osiris::plugin::types::Error> {
                 $crate::__rt::view_event::<$plugin>(view, event, ctx)
             }
         }
@@ -731,20 +731,20 @@ macro_rules! __views_exports {
 #[macro_export]
 macro_rules! __file_actions_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::file_actions_bindings::exports::openidea::plugin::file_actions::Guest for $component {
+        impl $crate::file_actions_bindings::exports::osiris::plugin::file_actions::Guest for $component {
             fn code_actions(
-                doc: $crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
-                selection: $crate::bindings::openidea::plugin::types::Range,
-            ) -> ::std::vec::Vec<$crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction> {
+                doc: $crate::file_actions_bindings::exports::osiris::plugin::file_actions::Document,
+                selection: $crate::bindings::osiris::plugin::types::Range,
+            ) -> ::std::vec::Vec<$crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction> {
                 $crate::__rt::file_actions::<$plugin>(doc, selection)
             }
 
             fn resolve(
-                doc: $crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
-                action: $crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
+                doc: $crate::file_actions_bindings::exports::osiris::plugin::file_actions::Document,
+                action: $crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction,
             ) -> ::core::result::Result<
-                $crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
-                $crate::bindings::openidea::plugin::types::Error,
+                $crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::resolve_file_action::<$plugin>(doc, action)
             }
@@ -757,9 +757,9 @@ macro_rules! __file_actions_exports {
 #[macro_export]
 macro_rules! __indexing_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::indexing_bindings::exports::openidea::plugin::document_indexer::Guest for $component {
-            fn index(doc: $crate::indexing_bindings::exports::openidea::plugin::document_indexer::Document)
-                -> $crate::indexing_bindings::exports::openidea::plugin::document_indexer::Edges {
+        impl $crate::indexing_bindings::exports::osiris::plugin::document_indexer::Guest for $component {
+            fn index(doc: $crate::indexing_bindings::exports::osiris::plugin::document_indexer::Document)
+                -> $crate::indexing_bindings::exports::osiris::plugin::document_indexer::Edges {
                 $crate::__rt::index_document::<$plugin>(doc)
             }
         }
@@ -771,10 +771,10 @@ macro_rules! __indexing_exports {
 #[macro_export]
 macro_rules! __search_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::search_bindings::exports::openidea::plugin::search_provider::Guest for $component {
-            fn search(category: String, query: String, limit: u32, ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> ::core::result::Result<
-                $crate::search_bindings::exports::openidea::plugin::search_provider::SearchPage,
-                $crate::bindings::openidea::plugin::types::Error,
+        impl $crate::search_bindings::exports::osiris::plugin::search_provider::Guest for $component {
+            fn search(category: String, query: String, limit: u32, ctx: &$crate::bindings::osiris::plugin::invocation::Invocation) -> ::core::result::Result<
+                $crate::search_bindings::exports::osiris::plugin::search_provider::SearchPage,
+                $crate::bindings::osiris::plugin::types::Error,
             > { $crate::__rt::search::<$plugin>(category, query, limit, ctx) }
         }
         $crate::search_bindings::__export_search_world!($component with_types_in $crate::search_bindings);
@@ -785,14 +785,14 @@ macro_rules! __search_exports {
 #[macro_export]
 macro_rules! __project_view_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::project_view_bindings::exports::openidea::plugin::project_view_provider::Guest for $component {
+        impl $crate::project_view_bindings::exports::osiris::plugin::project_view_provider::Guest for $component {
             fn modify_children(
                 view_id: String,
-                parent: $crate::bindings::openidea::plugin::project_view_types::NativeNode,
-                children: Vec<$crate::bindings::openidea::plugin::project_view_types::NativeNode>,
+                parent: $crate::bindings::osiris::plugin::project_view_types::NativeNode,
+                children: Vec<$crate::bindings::osiris::plugin::project_view_types::NativeNode>,
                 settings: String,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
-            ) -> Option<Vec<$crate::bindings::openidea::plugin::project_view_types::ProjectionNode>> {
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
+            ) -> Option<Vec<$crate::bindings::osiris::plugin::project_view_types::ProjectionNode>> {
                 $crate::__rt::modify_project_view_children::<$plugin>(view_id, parent, children, settings, ctx)
             }
         }
@@ -804,10 +804,10 @@ macro_rules! __project_view_exports {
 #[macro_export]
 macro_rules! __endpoints_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Guest for $component {
-            fn endpoints(ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> ::core::result::Result<
-                ::std::vec::Vec<$crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Endpoint>,
-                $crate::bindings::openidea::plugin::types::Error,
+        impl $crate::endpoints_bindings::exports::osiris::plugin::endpoints_provider::Guest for $component {
+            fn endpoints(ctx: &$crate::bindings::osiris::plugin::invocation::Invocation) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::endpoints_bindings::exports::osiris::plugin::endpoints_provider::Endpoint>,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::endpoints::<$plugin>(ctx)
             }
@@ -821,14 +821,14 @@ macro_rules! __endpoints_exports {
 #[macro_export]
 macro_rules! __details_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::details_bindings::exports::openidea::plugin::detail_provider::Guest for $component {
+        impl $crate::details_bindings::exports::osiris::plugin::detail_provider::Guest for $component {
             fn detail(
                 view: ::std::string::String,
                 key: ::std::string::String,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
             ) -> ::core::result::Result<
-                ::std::vec::Vec<$crate::details_bindings::openidea::plugin::detail_types::Tab>,
-                $crate::bindings::openidea::plugin::types::Error,
+                ::std::vec::Vec<$crate::details_bindings::osiris::plugin::detail_types::Tab>,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::service_detail::<$plugin>(view, key, ctx)
             }
@@ -842,14 +842,14 @@ macro_rules! __details_exports {
 #[macro_export]
 macro_rules! __commit_checks_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::commit_checks_bindings::exports::openidea::plugin::commit_checker::Guest for $component {
+        impl $crate::commit_checks_bindings::exports::osiris::plugin::commit_checker::Guest for $component {
             fn check(
                 check: ::std::string::String,
-                draft: $crate::bindings::openidea::plugin::commit::CommitDraft,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+                draft: $crate::bindings::osiris::plugin::commit::CommitDraft,
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
             ) -> ::core::result::Result<
-                ::std::vec::Vec<$crate::commit_checks_bindings::exports::openidea::plugin::commit_checker::CommitProblem>,
-                $crate::bindings::openidea::plugin::types::Error,
+                ::std::vec::Vec<$crate::commit_checks_bindings::exports::osiris::plugin::commit_checker::CommitProblem>,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::commit_check::<$plugin>(check, draft, ctx)
             }
@@ -862,11 +862,11 @@ macro_rules! __commit_checks_exports {
 #[macro_export]
 macro_rules! __semantic_tokens_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::Guest for $component {
+        impl $crate::semantic_bindings::exports::osiris::plugin::semantic_tokens_provider::Guest for $component {
             fn semantic_tokens(
-                doc: $crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::Document,
+                doc: $crate::semantic_bindings::exports::osiris::plugin::semantic_tokens_provider::Document,
             ) -> ::std::vec::Vec<
-                $crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::SemanticToken,
+                $crate::semantic_bindings::exports::osiris::plugin::semantic_tokens_provider::SemanticToken,
             > {
                 $crate::__rt::semantic_tokens::<$plugin>(doc)
             }
@@ -879,10 +879,10 @@ macro_rules! __semantic_tokens_exports {
 #[macro_export]
 macro_rules! __diagnostics_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest for $component {
+        impl $crate::diagnostics_bindings::exports::osiris::plugin::diagnostics_provider::Guest for $component {
             fn diagnostics(
-                doc: $crate::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Document,
-            ) -> ::std::vec::Vec<$crate::bindings::openidea::plugin::diagnostics::Diagnostic> {
+                doc: $crate::diagnostics_bindings::exports::osiris::plugin::diagnostics_provider::Document,
+            ) -> ::std::vec::Vec<$crate::bindings::osiris::plugin::diagnostics::Diagnostic> {
                 $crate::__rt::diagnostics::<$plugin>(doc)
             }
         }
@@ -894,11 +894,11 @@ macro_rules! __diagnostics_exports {
 #[macro_export]
 macro_rules! __hover_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::hover_bindings::exports::openidea::plugin::hover_provider::Guest for $component {
+        impl $crate::hover_bindings::exports::osiris::plugin::hover_provider::Guest for $component {
             fn hover(
-                doc: $crate::hover_bindings::exports::openidea::plugin::hover_provider::Document,
-                at: $crate::bindings::openidea::plugin::types::Position,
-            ) -> ::core::option::Option<$crate::hover_bindings::exports::openidea::plugin::hover_provider::HoverContent> {
+                doc: $crate::hover_bindings::exports::osiris::plugin::hover_provider::Document,
+                at: $crate::bindings::osiris::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::hover_bindings::exports::osiris::plugin::hover_provider::HoverContent> {
                 $crate::__rt::hover::<$plugin>(doc, at)
             }
         }
@@ -910,11 +910,11 @@ macro_rules! __hover_exports {
 #[macro_export]
 macro_rules! __inlay_hints_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::Guest for $component {
+        impl $crate::inlay_bindings::exports::osiris::plugin::inlay_hints_provider::Guest for $component {
             fn inlay_hints(
-                doc: $crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::Document,
-                range: $crate::bindings::openidea::plugin::types::Range,
-            ) -> ::std::vec::Vec<$crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::InlayHint> {
+                doc: $crate::inlay_bindings::exports::osiris::plugin::inlay_hints_provider::Document,
+                range: $crate::bindings::osiris::plugin::types::Range,
+            ) -> ::std::vec::Vec<$crate::inlay_bindings::exports::osiris::plugin::inlay_hints_provider::InlayHint> {
                 $crate::__rt::inlay_hints::<$plugin>(doc, range)
             }
         }
@@ -929,13 +929,13 @@ macro_rules! __inlay_hints_exports {
 #[macro_export]
 macro_rules! __syntax_decorations_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::Guest
+        impl $crate::syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider::Guest
             for $component
         {
             fn syntax_decorations(
-                request: $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+                request: $crate::syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider::DecorationRequest,
             ) -> ::std::vec::Vec<
-                $crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::SyntaxMark,
+                $crate::syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider::SyntaxMark,
             > {
                 $crate::__rt::syntax_decorations::<$plugin>(request)
             }
@@ -950,10 +950,10 @@ macro_rules! __syntax_decorations_exports {
 #[macro_export]
 macro_rules! __plugin_exports {
     ($plugin:ty, $component:ident, $b:path) => {
-        impl $crate::bindings::exports::openidea::plugin::lifecycle::Guest for $component {
+        impl $crate::bindings::exports::osiris::plugin::lifecycle::Guest for $component {
             fn activate(
-                ctx: $crate::bindings::openidea::plugin::types::Context,
-            ) -> ::core::result::Result<(), $crate::bindings::openidea::plugin::types::Error> {
+                ctx: $crate::bindings::osiris::plugin::types::Context,
+            ) -> ::core::result::Result<(), $crate::bindings::osiris::plugin::types::Error> {
                 $crate::__rt::activate::<$plugin>(ctx)
             }
 
@@ -962,23 +962,23 @@ macro_rules! __plugin_exports {
             }
         }
 
-        impl $crate::bindings::exports::openidea::plugin::commands::Guest for $component {
+        impl $crate::bindings::exports::osiris::plugin::commands::Guest for $component {
             fn run(
                 id: ::std::string::String,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
                 arg: ::core::option::Option<::std::string::String>,
             ) -> ::core::result::Result<
                 ::core::option::Option<::std::string::String>,
-                $crate::bindings::openidea::plugin::types::Error,
+                $crate::bindings::osiris::plugin::types::Error,
             > {
                 $crate::__rt::run_command::<$plugin>(id, ctx, arg)
             }
         }
 
-        impl $crate::bindings::exports::openidea::plugin::event_handler::Guest for $component {
+        impl $crate::bindings::exports::osiris::plugin::event_handler::Guest for $component {
             fn handle(
-                events: ::std::vec::Vec<$crate::bindings::openidea::plugin::events::Event>,
-                ctx: &$crate::bindings::openidea::plugin::invocation::Invocation,
+                events: ::std::vec::Vec<$crate::bindings::osiris::plugin::events::Event>,
+                ctx: &$crate::bindings::osiris::plugin::invocation::Invocation,
             ) {
                 $crate::__rt::handle_events::<$plugin>(events, ctx)
             }
@@ -992,8 +992,8 @@ pub mod __rt {
     //! The single plugin instance behind the exports.
     use super::syntax::SyntaxProvider;
     use super::{Context, Invocation, Plugin};
-    use crate::bindings::openidea::plugin as b;
-    use crate::syntax_bindings::exports::openidea::plugin::syntax_provider as wit;
+    use crate::bindings::osiris::plugin as b;
+    use crate::syntax_bindings::exports::osiris::plugin::syntax_provider as wit;
     use std::any::Any;
     use std::cell::RefCell;
 
@@ -1036,7 +1036,7 @@ pub mod __rt {
     // ---- providers ----
 
     use crate::providers as p;
-    use crate::providers_bindings::exports::openidea::plugin::providers as w;
+    use crate::providers_bindings::exports::osiris::plugin::providers as w;
 
     /// A completion item in the bindings of `$m` (`providers` or `completion-list-provider`).
     macro_rules! completion_item {
@@ -1082,11 +1082,11 @@ pub mod __rt {
     }
 
     pub fn completion_list<T: Plugin + p::Providers + Default>(
-        d: crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::Document,
+        d: crate::completion_list_bindings::exports::osiris::plugin::completion_list_provider::Document,
         pos: b::types::Position,
         trigger: Option<String>,
-    ) -> crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider::CompletionList {
-        use crate::completion_list_bindings::exports::openidea::plugin::completion_list_provider as cl;
+    ) -> crate::completion_list_bindings::exports::osiris::plugin::completion_list_provider::CompletionList {
+        use crate::completion_list_bindings::exports::osiris::plugin::completion_list_provider as cl;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         let list = with::<T, _>(|x| x.completion_list(&d, at(pos), trigger.as_deref()));
         cl::CompletionList {
@@ -1096,12 +1096,12 @@ pub mod __rt {
     }
 
     pub fn completion_resolve_list<T: Plugin + p::CompletionResolveProvider + Default>(
-        d: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
+        d: crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::Document,
         pos: b::types::Position,
         trigger: Option<String>,
-    ) -> crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::ResolvableCompletionList
+    ) -> crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::ResolvableCompletionList
 {
-        use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
+        use crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider as cr;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         let list = with::<T, _>(|x| x.completion(&d, at(pos), trigger.as_deref()));
         cr::ResolvableCompletionList {
@@ -1115,13 +1115,13 @@ pub mod __rt {
     }
 
     pub fn resolve_completion_item<T: Plugin + p::CompletionResolveProvider + Default>(
-        d: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::Document,
-        r: crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItemRef,
+        d: crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::Document,
+        r: crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::CompletionItemRef,
     ) -> Result<
-        crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider::CompletionItem,
+        crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider::CompletionItem,
         b::types::Error,
     > {
-        use crate::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as cr;
+        use crate::completion_resolve_bindings::exports::osiris::plugin::completion_resolve_provider as cr;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         let kind = r.item.kind.as_deref().and_then(|k| match k {
             "text" => Some(p::CompletionKind::Text),
@@ -1175,22 +1175,22 @@ pub mod __rt {
     }
 
     pub fn prepare_rename<T: Plugin + p::RenameProvider + Default>(
-        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        d: crate::rename_bindings::exports::osiris::plugin::rename_provider::Document,
         pos: b::types::Position,
-    ) -> Option<crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult> {
-        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+    ) -> Option<crate::rename_bindings::exports::osiris::plugin::rename_provider::PrepareRenameResult> {
+        use crate::rename_bindings::exports::osiris::plugin::rename_provider as wr;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|x| x.prepare_rename(&d, at(pos)))
             .map(|r| wr::PrepareRenameResult { range: crate::host::__range_to(r.range), placeholder: r.placeholder })
     }
 
     pub fn rename<T: Plugin + p::RenameProvider + Default>(
-        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        d: crate::rename_bindings::exports::osiris::plugin::rename_provider::Document,
         pos: b::types::Position,
         new_name: String,
-    ) -> Result<Vec<crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>, b::types::Error>
+    ) -> Result<Vec<crate::rename_bindings::exports::osiris::plugin::rename_provider::FileEdit>, b::types::Error>
     {
-        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        use crate::rename_bindings::exports::osiris::plugin::rename_provider as wr;
         let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|x| x.rename(&d, at(pos), &new_name))
             .map(|files| {
@@ -1285,10 +1285,10 @@ pub mod __rt {
     }
 
     pub fn index_document<T: Plugin + crate::indexing::DocumentIndexer + Default>(
-        d: crate::indexing_bindings::exports::openidea::plugin::document_indexer::Document,
-    ) -> crate::indexing_bindings::exports::openidea::plugin::document_indexer::Edges {
+        d: crate::indexing_bindings::exports::osiris::plugin::document_indexer::Document,
+    ) -> crate::indexing_bindings::exports::osiris::plugin::document_indexer::Edges {
         use crate::indexing as i;
-        use crate::indexing_bindings::exports::openidea::plugin::document_indexer as w;
+        use crate::indexing_bindings::exports::osiris::plugin::document_indexer as w;
         let doc = i::Document {
             path: d.path,
             text: d.text,
@@ -1316,9 +1316,9 @@ pub mod __rt {
     }
 
     pub fn semantic_tokens<T: Plugin + crate::semantic_tokens::SemanticTokens + Default>(
-        d: crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::Document,
-    ) -> Vec<crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider::SemanticToken> {
-        use crate::semantic_bindings::exports::openidea::plugin::semantic_tokens_provider as w;
+        d: crate::semantic_bindings::exports::osiris::plugin::semantic_tokens_provider::Document,
+    ) -> Vec<crate::semantic_bindings::exports::osiris::plugin::semantic_tokens_provider::SemanticToken> {
+        use crate::semantic_bindings::exports::osiris::plugin::semantic_tokens_provider as w;
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.semantic_tokens(&doc))
             .into_iter()
@@ -1331,27 +1331,27 @@ pub mod __rt {
     }
 
     pub fn diagnostics<T: Plugin + crate::diagnostics::DiagnosticsProvider + Default>(
-        d: crate::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Document,
+        d: crate::diagnostics_bindings::exports::osiris::plugin::diagnostics_provider::Document,
     ) -> Vec<b::diagnostics::Diagnostic> {
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.diagnostics(&doc)).iter().map(crate::host::__diagnostic_to).collect()
     }
 
     pub fn hover<T: Plugin + crate::hover::HoverProvider + Default>(
-        d: crate::hover_bindings::exports::openidea::plugin::hover_provider::Document,
+        d: crate::hover_bindings::exports::osiris::plugin::hover_provider::Document,
         pos: b::types::Position,
-    ) -> Option<crate::hover_bindings::exports::openidea::plugin::hover_provider::HoverContent> {
-        use crate::hover_bindings::exports::openidea::plugin::hover_provider as w;
+    ) -> Option<crate::hover_bindings::exports::osiris::plugin::hover_provider::HoverContent> {
+        use crate::hover_bindings::exports::osiris::plugin::hover_provider as w;
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.hover(&doc, at(pos)))
             .map(|h| w::HoverContent { markdown: h.markdown, range: h.range.map(crate::host::__range_to) })
     }
 
     pub fn syntax_decorations<T: Plugin + crate::syntax_decorations::SyntaxDecorations + Default>(
-        request: crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
-    ) -> Vec<crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider::SyntaxMark>
+        request: crate::syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider::DecorationRequest,
+    ) -> Vec<crate::syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider::SyntaxMark>
     {
-        use crate::syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider as w;
+        use crate::syntax_decoration_bindings::exports::osiris::plugin::syntax_decorations_provider as w;
         let request = crate::syntax_decorations::SyntaxDecorationRequest {
             document: crate::syntax_decorations::SyntaxDocument {
                 path: request.document.path,
@@ -1380,10 +1380,10 @@ pub mod __rt {
     }
 
     pub fn inlay_hints<T: Plugin + crate::inlay_hints::InlayHints + Default>(
-        d: crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::Document,
+        d: crate::inlay_bindings::exports::osiris::plugin::inlay_hints_provider::Document,
         range: b::types::Range,
-    ) -> Vec<crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider::InlayHint> {
-        use crate::inlay_bindings::exports::openidea::plugin::inlay_hints_provider as w;
+    ) -> Vec<crate::inlay_bindings::exports::osiris::plugin::inlay_hints_provider::InlayHint> {
+        use crate::inlay_bindings::exports::osiris::plugin::inlay_hints_provider as w;
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.inlay_hints(&doc, crate::host::__range_from(range)))
             .into_iter()
@@ -1399,32 +1399,32 @@ pub mod __rt {
     }
 
     pub fn file_actions<T: Plugin + crate::file_actions::FileActions + Default>(
-        d: crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
+        d: crate::file_actions_bindings::exports::osiris::plugin::file_actions::Document,
         sel: b::types::Range,
-    ) -> Vec<crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction> {
+    ) -> Vec<crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction> {
         let doc = file_doc(d);
         let actions = with::<T, _>(|x| x.file_actions(&doc, crate::host::__range_from(sel)));
         actions.into_iter().map(file_action_out).collect()
     }
 
     pub fn resolve_file_action<T: Plugin + crate::file_actions::FileActions + Default>(
-        d: crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document,
-        action: crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
-    ) -> Result<crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction, b::types::Error>
+        d: crate::file_actions_bindings::exports::osiris::plugin::file_actions::Document,
+        action: crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction,
+    ) -> Result<crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction, b::types::Error>
     {
         let doc = file_doc(d);
         with::<T, _>(|x| x.resolve_file_action(&doc, file_action_in(action))).map(file_action_out).map_err(error_out)
     }
 
-    fn file_doc(d: crate::file_actions_bindings::exports::openidea::plugin::file_actions::Document) -> p::Document {
+    fn file_doc(d: crate::file_actions_bindings::exports::osiris::plugin::file_actions::Document) -> p::Document {
         p::Document { path: d.path, language: d.language, version: d.version, text: d.text }
     }
 
     fn file_action_out(
         a: crate::file_actions::FileAction,
-    ) -> crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction {
+    ) -> crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction {
         use crate::file_actions as f;
-        use crate::file_actions_bindings::exports::openidea::plugin::file_actions as w;
+        use crate::file_actions_bindings::exports::osiris::plugin::file_actions as w;
         w::FileAction {
             title: a.title,
             kind: a.kind,
@@ -1453,10 +1453,10 @@ pub mod __rt {
     }
 
     fn file_action_in(
-        a: crate::file_actions_bindings::exports::openidea::plugin::file_actions::FileAction,
+        a: crate::file_actions_bindings::exports::osiris::plugin::file_actions::FileAction,
     ) -> crate::file_actions::FileAction {
         use crate::file_actions as f;
-        use crate::file_actions_bindings::exports::openidea::plugin::file_actions as w;
+        use crate::file_actions_bindings::exports::osiris::plugin::file_actions as w;
         f::FileAction {
             title: a.title,
             kind: a.kind,
@@ -1492,7 +1492,7 @@ pub mod __rt {
     // ---- views ----
 
     use crate::views as v;
-    use crate::views_bindings::openidea::plugin::view_types as vt;
+    use crate::views_bindings::osiris::plugin::view_types as vt;
 
     fn error_out(e: crate::Error) -> b::types::Error {
         use b::types::Error as E;
@@ -1591,8 +1591,8 @@ pub mod __rt {
         project: &str,
         prefix: &str,
         text: &str,
-    ) -> Vec<crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::RunAnythingItem> {
-        use crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::RunAnythingItem as I;
+    ) -> Vec<crate::run_anything_bindings::exports::osiris::plugin::run_anything_provider::RunAnythingItem> {
+        use crate::run_anything_bindings::exports::osiris::plugin::run_anything_provider::RunAnythingItem as I;
         with::<T, _>(|p| p.suggest(project, prefix, text))
             .into_iter()
             .map(|i| I { label: i.label, detail: i.detail, line: i.line })
@@ -1609,9 +1609,9 @@ pub mod __rt {
         field: &str,
         text: &str,
         caret: u32,
-    ) -> Vec<crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::CompletionItem>
+    ) -> Vec<crate::run_configuration_completion_bindings::exports::osiris::plugin::run_configuration_completion::CompletionItem>
 {
-        use crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::CompletionItem as I;
+        use crate::run_configuration_completion_bindings::exports::osiris::plugin::run_configuration_completion::CompletionItem as I;
         with::<T, _>(|p| p.complete(project, config, field, text, caret))
             .into_iter()
             .map(|i| I {
@@ -1627,9 +1627,9 @@ pub mod __rt {
     pub fn validate_run_target<T: Plugin + crate::RunTargetValidation + Default>(
         root: &str,
         target: &str,
-        launch: crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::LaunchInfo,
+        launch: crate::run_target_validation_bindings::exports::osiris::plugin::run_target_validation::LaunchInfo,
     ) -> Result<(), String> {
-        use crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::Operation;
+        use crate::run_target_validation_bindings::exports::osiris::plugin::run_target_validation::Operation;
         let launch = crate::RunTargetLaunch {
             operation: match launch.operation {
                 Operation::Run => crate::RunTargetOperation::Run,
@@ -1643,8 +1643,8 @@ pub mod __rt {
 
     pub fn configurations<T: Plugin + crate::RunConfigurations + Default>(
         root: &str,
-    ) -> Vec<crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::RunConfiguration> {
-        use crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::RunConfiguration as C;
+    ) -> Vec<crate::run_configurations_bindings::exports::osiris::plugin::run_configurations::RunConfiguration> {
+        use crate::run_configurations_bindings::exports::osiris::plugin::run_configurations::RunConfiguration as C;
         with::<T, _>(|p| p.configurations(root))
             .into_iter()
             .map(|c| C {
@@ -1660,9 +1660,9 @@ pub mod __rt {
     }
     pub fn launch_configurations<T: Plugin + crate::LaunchConfigurations + Default>(
         root: &str,
-    ) -> Vec<crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations::LaunchConfiguration>
+    ) -> Vec<crate::launch_configurations_bindings::exports::osiris::plugin::launch_configurations::LaunchConfiguration>
     {
-        use crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as w;
+        use crate::launch_configurations_bindings::exports::osiris::plugin::launch_configurations as w;
         with::<T, _>(|p| p.launch_configurations(root))
             .into_iter()
             .map(|l| w::LaunchConfiguration {
@@ -1685,11 +1685,11 @@ pub mod __rt {
     }
     pub fn execution_configurations<T: Plugin + crate::ExecutionConfigurations + Default>(
         root: &str,
-    ) -> Vec<crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations::ExecutionConfiguration>
+    ) -> Vec<crate::execution_configurations_bindings::exports::osiris::plugin::execution_configurations::ExecutionConfiguration>
 {
-        use crate::bindings::openidea::plugin::run::OutputMode as WitMode;
-        use crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as w;
-        use crate::execution_configurations_bindings::openidea::plugin::launch_configurations as w_launch;
+        use crate::bindings::osiris::plugin::run::OutputMode as WitMode;
+        use crate::execution_configurations_bindings::exports::osiris::plugin::execution_configurations as w;
+        use crate::execution_configurations_bindings::osiris::plugin::launch_configurations as w_launch;
         with::<T, _>(|p| p.execution_configurations(root))
             .into_iter()
             .map(|e| w::ExecutionConfiguration {
@@ -1723,9 +1723,9 @@ pub mod __rt {
     pub fn test_results<T: Plugin + crate::TestResults + Default>(
         config: &str,
         chunk: &str,
-    ) -> Vec<crate::test_results_bindings::exports::openidea::plugin::test_results::TestEvent> {
+    ) -> Vec<crate::test_results_bindings::exports::osiris::plugin::test_results::TestEvent> {
         use crate::PluginTestEvent as E;
-        use crate::test_results_bindings::exports::openidea::plugin::test_results as w;
+        use crate::test_results_bindings::exports::osiris::plugin::test_results as w;
         let location = |l: crate::Location| b::types::Location {
             path: l.path,
             range: b::types::Range {
@@ -1804,9 +1804,9 @@ pub mod __rt {
         query: String,
         limit: u32,
         ctx: &b::invocation::Invocation,
-    ) -> Result<crate::search_bindings::exports::openidea::plugin::search_provider::SearchPage, b::types::Error> {
+    ) -> Result<crate::search_bindings::exports::osiris::plugin::search_provider::SearchPage, b::types::Error> {
         use crate::search::SearchTarget;
-        use crate::search_bindings::exports::openidea::plugin::search_provider as w;
+        use crate::search_bindings::exports::osiris::plugin::search_provider as w;
         let ctx = Invocation::__new(ctx);
         with::<T, _>(|p| p.search(&category, &query, limit, &ctx))
             .map(|page| w::SearchPage {
@@ -1830,9 +1830,9 @@ pub mod __rt {
 
     pub fn endpoints<T: Plugin + crate::endpoints::EndpointsProvider + Default>(
         ctx: &b::invocation::Invocation,
-    ) -> Result<Vec<crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider::Endpoint>, b::types::Error>
+    ) -> Result<Vec<crate::endpoints_bindings::exports::osiris::plugin::endpoints_provider::Endpoint>, b::types::Error>
     {
-        use crate::endpoints_bindings::exports::openidea::plugin::endpoints_provider as w;
+        use crate::endpoints_bindings::exports::osiris::plugin::endpoints_provider as w;
         let ctx = Invocation::__new(ctx);
         with::<T, _>(|p| p.endpoints(&ctx))
             .map(|items| {
@@ -1854,9 +1854,9 @@ pub mod __rt {
         view: String,
         key: String,
         ctx: &b::invocation::Invocation,
-    ) -> Result<Vec<crate::details_bindings::openidea::plugin::detail_types::Tab>, b::types::Error> {
+    ) -> Result<Vec<crate::details_bindings::osiris::plugin::detail_types::Tab>, b::types::Error> {
         use crate::details as s;
-        use crate::details_bindings::openidea::plugin::detail_types as w;
+        use crate::details_bindings::osiris::plugin::detail_types as w;
         let ctx = Invocation::__new(ctx);
         let tab = |t: s::Tab| w::Tab {
             id: t.id,
@@ -1883,10 +1883,10 @@ pub mod __rt {
         draft: b::commit::CommitDraft,
         ctx: &b::invocation::Invocation,
     ) -> Result<
-        Vec<crate::commit_checks_bindings::exports::openidea::plugin::commit_checker::CommitProblem>,
+        Vec<crate::commit_checks_bindings::exports::osiris::plugin::commit_checker::CommitProblem>,
         b::types::Error,
     > {
-        use crate::commit_checks_bindings::exports::openidea::plugin::commit_checker as w;
+        use crate::commit_checks_bindings::exports::osiris::plugin::commit_checker as w;
         let ctx = Invocation::__new(ctx);
         let draft = crate::host::__draft_in(draft);
         with::<T, _>(|p| p.check(&check, &draft, &ctx))
@@ -1985,7 +1985,7 @@ pub mod run_configurations_bindings {
 pub mod launch_configurations_bindings {
     wit_bindgen::generate!({ world: "launch-configurations-provider", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_launch_configurations_world", default_bindings_module: "osiris_plugin::launch_configurations_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 #[cfg(target_arch = "wasm32")]
@@ -1994,8 +1994,8 @@ pub mod execution_configurations_bindings {
     wit_bindgen::generate!({ world: "execution-configurations-provider", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_execution_configurations_world", default_bindings_module: "osiris_plugin::execution_configurations_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/run@1.23.0": crate::bindings::openidea::plugin::run,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/run@1.23.0": crate::bindings::osiris::plugin::run,
         },
     });
 }
@@ -2004,15 +2004,15 @@ pub mod execution_configurations_bindings {
 pub mod test_results_bindings {
     wit_bindgen::generate!({ world: "test-results-provider", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_tests_world", default_bindings_module: "osiris_plugin::test_results_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __run_configurations_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::Guest for $component {
-            fn configurations(root: String) -> Vec<$crate::run_configurations_bindings::exports::openidea::plugin::run_configurations::RunConfiguration> {
+        impl $crate::run_configurations_bindings::exports::osiris::plugin::run_configurations::Guest for $component {
+            fn configurations(root: String) -> Vec<$crate::run_configurations_bindings::exports::osiris::plugin::run_configurations::RunConfiguration> {
                 $crate::__rt::configurations::<$plugin>(&root)
             }
         }
@@ -2023,8 +2023,8 @@ macro_rules! __run_configurations_exports {
 #[macro_export]
 macro_rules! __launch_configurations_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations::Guest for $component {
-            fn configurations(root: String) -> Vec<$crate::launch_configurations_bindings::exports::openidea::plugin::launch_configurations::LaunchConfiguration> {
+        impl $crate::launch_configurations_bindings::exports::osiris::plugin::launch_configurations::Guest for $component {
+            fn configurations(root: String) -> Vec<$crate::launch_configurations_bindings::exports::osiris::plugin::launch_configurations::LaunchConfiguration> {
                 $crate::__rt::launch_configurations::<$plugin>(&root)
             }
         }
@@ -2038,8 +2038,8 @@ macro_rules! __launch_configurations_exports {
 #[macro_export]
 macro_rules! __execution_configurations_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations::Guest for $component {
-            fn configurations(root: String) -> Vec<$crate::execution_configurations_bindings::exports::openidea::plugin::execution_configurations::ExecutionConfiguration> {
+        impl $crate::execution_configurations_bindings::exports::osiris::plugin::execution_configurations::Guest for $component {
+            fn configurations(root: String) -> Vec<$crate::execution_configurations_bindings::exports::osiris::plugin::execution_configurations::ExecutionConfiguration> {
                 $crate::__rt::execution_configurations::<$plugin>(&root)
             }
         }
@@ -2053,8 +2053,8 @@ macro_rules! __execution_configurations_exports {
 #[macro_export]
 macro_rules! __test_results_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::test_results_bindings::exports::openidea::plugin::test_results::Guest for $component {
-            fn parse(config: String, chunk: String) -> Vec<$crate::test_results_bindings::exports::openidea::plugin::test_results::TestEvent> {
+        impl $crate::test_results_bindings::exports::osiris::plugin::test_results::Guest for $component {
+            fn parse(config: String, chunk: String) -> Vec<$crate::test_results_bindings::exports::osiris::plugin::test_results::TestEvent> {
                 $crate::__rt::test_results::<$plugin>(&config, &chunk)
             }
             fn select_tests(config: String, tests: Vec<Vec<String>>) -> Option<Vec<String>> {
@@ -2072,7 +2072,7 @@ pub mod language_features;
 pub mod language_features_bindings {
     wit_bindgen::generate!({world: "editor-language-features", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_language_features_world", default_bindings_module: "osiris_plugin::language_features_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -2080,20 +2080,20 @@ pub mod language_features_bindings {
 #[macro_export]
 macro_rules! __language_features_exports {
  ($plugin:ty, $component:ident) => {
-  impl $crate::language_features_bindings::exports::openidea::plugin::language_features::Guest for $component {
-fn format(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, range: Option<$crate::bindings::openidea::plugin::types::Range>, options: $crate::language_features_bindings::exports::openidea::plugin::language_features::FormatOptions) -> Result<Vec<$crate::bindings::openidea::plugin::types::TextEdit>, $crate::bindings::openidea::plugin::types::Error> { $crate::language_features::wasm::format::<$plugin>(doc, range, options) }
-fn signature_help(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Option<$crate::language_features_bindings::exports::openidea::plugin::language_features::SignatureHelpResult> { $crate::language_features::wasm::signature_help::<$plugin>(doc, at) }
-fn document_highlights(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::Highlight> { $crate::language_features::wasm::document_highlights::<$plugin>(doc, at) }
-fn document_links(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::DocumentLink> { $crate::language_features::wasm::document_links::<$plugin>(doc) }
-fn code_lenses(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::CodeLens> { $crate::language_features::wasm::code_lenses::<$plugin>(doc) }
-fn selection_ranges(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::bindings::openidea::plugin::types::Range> { $crate::language_features::wasm::selection_ranges::<$plugin>(doc, at) }
-fn folding(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::FoldRange> { $crate::language_features::wasm::folding::<$plugin>(doc) }
-fn colors(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::ColorInfo> { $crate::language_features::wasm::colors::<$plugin>(doc) }
-fn color_presentations(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, color: $crate::language_features_bindings::exports::openidea::plugin::language_features::ColorInfo) -> Vec<String> { $crate::language_features::wasm::color_presentations::<$plugin>(doc, color) }
-fn document_symbols(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::DocumentSymbol> { $crate::language_features::wasm::document_symbols::<$plugin>(doc) }
-fn implementation(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::bindings::openidea::plugin::types::Location> { $crate::language_features::wasm::implementation::<$plugin>(doc, at) }
-fn type_definition(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document, at: $crate::bindings::openidea::plugin::types::Position) -> Vec<$crate::bindings::openidea::plugin::types::Location> { $crate::language_features::wasm::type_definition::<$plugin>(doc, at) }
-fn gutter_actions(doc: $crate::language_features_bindings::exports::openidea::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::openidea::plugin::language_features::GutterAction> { $crate::language_features::wasm::gutter_actions::<$plugin>(doc) }
+  impl $crate::language_features_bindings::exports::osiris::plugin::language_features::Guest for $component {
+fn format(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, range: Option<$crate::bindings::osiris::plugin::types::Range>, options: $crate::language_features_bindings::exports::osiris::plugin::language_features::FormatOptions) -> Result<Vec<$crate::bindings::osiris::plugin::types::TextEdit>, $crate::bindings::osiris::plugin::types::Error> { $crate::language_features::wasm::format::<$plugin>(doc, range, options) }
+fn signature_help(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, at: $crate::bindings::osiris::plugin::types::Position) -> Option<$crate::language_features_bindings::exports::osiris::plugin::language_features::SignatureHelpResult> { $crate::language_features::wasm::signature_help::<$plugin>(doc, at) }
+fn document_highlights(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, at: $crate::bindings::osiris::plugin::types::Position) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::Highlight> { $crate::language_features::wasm::document_highlights::<$plugin>(doc, at) }
+fn document_links(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::DocumentLink> { $crate::language_features::wasm::document_links::<$plugin>(doc) }
+fn code_lenses(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::CodeLens> { $crate::language_features::wasm::code_lenses::<$plugin>(doc) }
+fn selection_ranges(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, at: $crate::bindings::osiris::plugin::types::Position) -> Vec<$crate::bindings::osiris::plugin::types::Range> { $crate::language_features::wasm::selection_ranges::<$plugin>(doc, at) }
+fn folding(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::FoldRange> { $crate::language_features::wasm::folding::<$plugin>(doc) }
+fn colors(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::ColorInfo> { $crate::language_features::wasm::colors::<$plugin>(doc) }
+fn color_presentations(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, color: $crate::language_features_bindings::exports::osiris::plugin::language_features::ColorInfo) -> Vec<String> { $crate::language_features::wasm::color_presentations::<$plugin>(doc, color) }
+fn document_symbols(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::DocumentSymbol> { $crate::language_features::wasm::document_symbols::<$plugin>(doc) }
+fn implementation(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, at: $crate::bindings::osiris::plugin::types::Position) -> Vec<$crate::bindings::osiris::plugin::types::Location> { $crate::language_features::wasm::implementation::<$plugin>(doc, at) }
+fn type_definition(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document, at: $crate::bindings::osiris::plugin::types::Position) -> Vec<$crate::bindings::osiris::plugin::types::Location> { $crate::language_features::wasm::type_definition::<$plugin>(doc, at) }
+fn gutter_actions(doc: $crate::language_features_bindings::exports::osiris::plugin::language_features::Document) -> Vec<$crate::language_features_bindings::exports::osiris::plugin::language_features::GutterAction> { $crate::language_features::wasm::gutter_actions::<$plugin>(doc) }
   }
  #[allow(dead_code)]
  fn __a_export_langfeatures() {
@@ -2107,7 +2107,7 @@ fn gutter_actions(doc: $crate::language_features_bindings::exports::openidea::pl
 pub mod injections_bindings {
     wit_bindgen::generate!({world: "language-injections", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_injections_world", default_bindings_module: "osiris_plugin::injections_bindings",
-        with: { "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types },
     });
 }
 
@@ -2115,8 +2115,8 @@ pub mod injections_bindings {
 #[macro_export]
 macro_rules! __injections_exports {
  ($plugin:ty, $component:ident) => {
-  impl $crate::injections_bindings::exports::openidea::plugin::injections::Guest for $component {
-fn injections(doc: $crate::injections_bindings::exports::openidea::plugin::injections::Document) -> Vec<$crate::injections_bindings::exports::openidea::plugin::injections::Injection> { $crate::language_features::wasm::injections::<$plugin>(doc) }
+  impl $crate::injections_bindings::exports::osiris::plugin::injections::Guest for $component {
+fn injections(doc: $crate::injections_bindings::exports::osiris::plugin::injections::Document) -> Vec<$crate::injections_bindings::exports::osiris::plugin::injections::Injection> { $crate::language_features::wasm::injections::<$plugin>(doc) }
   }
  $crate::injections_bindings::__export_injections_world!($component with_types_in $crate::injections_bindings);
  };
@@ -2137,8 +2137,8 @@ pub mod mcp_bindings {
     wit_bindgen::generate!({ world: "mcp-tools", path: "wit", pub_export_macro: true,
         export_macro_name: "__export_mcp_world", default_bindings_module: "osiris_plugin::mcp_bindings",
         with: {
-            "openidea:plugin/types@1.23.0": crate::bindings::openidea::plugin::types,
-            "openidea:plugin/invocation@1.23.0": crate::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types@1.23.0": crate::bindings::osiris::plugin::types,
+            "osiris:plugin/invocation@1.23.0": crate::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -2146,8 +2146,8 @@ pub mod mcp_bindings {
 #[macro_export]
 macro_rules! __mcp_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest for $component {
-            fn call(tool: String, arguments: String, ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> Result<String, $crate::bindings::openidea::plugin::types::Error> {
+        impl $crate::mcp_bindings::exports::osiris::plugin::mcp_provider::Guest for $component {
+            fn call(tool: String, arguments: String, ctx: &$crate::bindings::osiris::plugin::invocation::Invocation) -> Result<String, $crate::bindings::osiris::plugin::types::Error> {
                 $crate::__rt::mcp_call::<$plugin>(&tool, &arguments, ctx)
             }
         }
@@ -2173,8 +2173,8 @@ pub mod run_configuration_completion_bindings {
 #[macro_export]
 macro_rules! __run_configuration_completion_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::Guest for $component {
-            fn complete(project: String, config: String, field: String, text: String, caret: u32) -> Vec<$crate::run_configuration_completion_bindings::exports::openidea::plugin::run_configuration_completion::CompletionItem> {
+        impl $crate::run_configuration_completion_bindings::exports::osiris::plugin::run_configuration_completion::Guest for $component {
+            fn complete(project: String, config: String, field: String, text: String, caret: u32) -> Vec<$crate::run_configuration_completion_bindings::exports::osiris::plugin::run_configuration_completion::CompletionItem> {
                 $crate::__rt::run_configuration_complete::<$plugin>(&project, &config, &field, &text, caret)
             }
         }
@@ -2186,8 +2186,8 @@ macro_rules! __run_configuration_completion_exports {
 #[macro_export]
 macro_rules! __run_anything_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::Guest for $component {
-            fn suggest(project: String, prefix: String, text: String) -> Vec<$crate::run_anything_bindings::exports::openidea::plugin::run_anything_provider::RunAnythingItem> {
+        impl $crate::run_anything_bindings::exports::osiris::plugin::run_anything_provider::Guest for $component {
+            fn suggest(project: String, prefix: String, text: String) -> Vec<$crate::run_anything_bindings::exports::osiris::plugin::run_anything_provider::RunAnythingItem> {
                 $crate::__rt::run_anything_suggest::<$plugin>(&project, &prefix, &text)
             }
             fn run(project: String, prefix: String, line: String) -> bool {
@@ -2209,8 +2209,8 @@ pub mod run_target_validation_bindings {
 #[macro_export]
 macro_rules! __run_target_validation_exports {
     ($plugin:ty, $component:ident) => {
-        impl $crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::Guest for $component {
-            fn validate(project: String, target: String, launch: $crate::run_target_validation_bindings::exports::openidea::plugin::run_target_validation::LaunchInfo) -> Result<(), String> {
+        impl $crate::run_target_validation_bindings::exports::osiris::plugin::run_target_validation::Guest for $component {
+            fn validate(project: String, target: String, launch: $crate::run_target_validation_bindings::exports::osiris::plugin::run_target_validation::LaunchInfo) -> Result<(), String> {
                 $crate::__rt::validate_run_target::<$plugin>(&project, &target, launch)
             }
         }

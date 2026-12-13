@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const RUN: &str = include_str!("../../../../src/features/run/gradleRun.gradle");
-const BOOT: &str = include_str!("../../../../src/features/run/gradleBoot.gradle");
-const TESTS: &str = include_str!("../../../../src/features/run/gradleTests.gradle");
+const RUN: &str = include_str!("../../gradle/gradleRun.gradle");
+const BOOT: &str = include_str!("../../gradle/gradleBoot.gradle");
+const TESTS: &str = include_str!("../../gradle/gradleTests.gradle");
 
 const MAIN: &str = r#"package a;
 public class Main {

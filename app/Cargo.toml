@@ -5,18 +5,46 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "osiris"
 path = "src/main.rs"
 
+# The native shell only links the backend crates it uses, so the binary stays
+# small and nothing (no WebView, no JS runtime, no async runtime) loads at start.
 [dependencies]
 ide-core.workspace = true
-ide-host.workspace = true
 ide-language.workspace = true
-ide-workspace.workspace = true
-ide-vfs.workspace = true
-tokio.workspace = true
+ropey.workspace = true
 parking_lot.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-numerics = "0.3"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+
+[build-dependencies]
+embed-resource = "3"

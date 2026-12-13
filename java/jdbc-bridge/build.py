@@ -27,13 +27,13 @@ with tempfile.TemporaryDirectory() as scratch:
     subprocess.run([tool("javac"), "--release", "17", "-encoding", "UTF-8", "-g:none",
                     "-d", classes, *sources], check=True)
     if args.test:
-        subprocess.run([tool("java"), "-ea", "-cp", classes, "ai.openidea.jdbc.SelfTest"], check=True, timeout=45)
+        subprocess.run([tool("java"), "-ea", "-cp", classes, "ai.osiris.jdbc.SelfTest"], check=True, timeout=45)
         if args.duckdb_jar:
             classpath = os.pathsep.join((str(classes), str(args.duckdb_jar.resolve(strict=True))))
-            subprocess.run([tool("java"), "-ea", "-cp", classpath, "ai.openidea.jdbc.DuckDbSelfTest"],
+            subprocess.run([tool("java"), "-ea", "-cp", classpath, "ai.osiris.jdbc.DuckDbSelfTest"],
                            check=True, timeout=45)
     if not args.test or args.out:
-        with zipfile.ZipFile(args.out or root / "openidea-jdbc-bridge.jar", "w") as jar:
+        with zipfile.ZipFile(args.out or root / "osiris-jdbc-bridge.jar", "w") as jar:
             for path in sorted(classes.rglob("SelfTest*.class" if args.test else "*.class")):
                 entry = zipfile.ZipInfo(path.relative_to(classes).as_posix(), (2026, 1, 1, 0, 0, 0))
                 jar.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)

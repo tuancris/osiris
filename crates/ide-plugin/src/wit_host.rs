@@ -1,4 +1,4 @@
-//! The host side of the `openidea:plugin@1.0.0` world: bindings, resource
+//! The host side of the `osiris:plugin@1.0.0` world: bindings, resource
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
@@ -20,15 +20,15 @@ pub(crate) mod bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/workspace.project": super::ProjectRes,
-            "openidea:plugin/editor.text-editor": super::EditorRes,
-            "openidea:plugin/invocation.invocation": super::InvocationRes,
-            "openidea:plugin/tasks.task": super::TaskRes,
-            "openidea:plugin/process.child": super::ChildRes,
-            "openidea:plugin/ipc.connection": super::ConnectionRes,
-            "openidea:plugin/net.websocket": super::WebSocketRes,
-            "openidea:plugin/net.response-stream": super::ResponseStreamRes,
-            "openidea:plugin/auth.loopback": super::LoopbackRes,
+            "osiris:plugin/workspace.project": super::ProjectRes,
+            "osiris:plugin/editor.text-editor": super::EditorRes,
+            "osiris:plugin/invocation.invocation": super::InvocationRes,
+            "osiris:plugin/tasks.task": super::TaskRes,
+            "osiris:plugin/process.child": super::ChildRes,
+            "osiris:plugin/ipc.connection": super::ConnectionRes,
+            "osiris:plugin/net.websocket": super::WebSocketRes,
+            "osiris:plugin/net.response-stream": super::ResponseStreamRes,
+            "osiris:plugin/auth.loopback": super::LoopbackRes,
         },
     });
 }
@@ -40,35 +40,35 @@ pub(crate) mod syntax_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
@@ -80,35 +80,35 @@ pub(crate) mod hover_actions_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
@@ -120,35 +120,35 @@ pub(crate) mod completion_list_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
@@ -160,35 +160,35 @@ pub(crate) mod completion_resolve_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
@@ -200,35 +200,35 @@ pub(crate) mod rename_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
@@ -240,35 +240,35 @@ pub(crate) mod providers_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
@@ -280,40 +280,40 @@ pub(crate) mod views_bindings {
         path: "../../wit",
         imports: { default: trappable },
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/log": super::bindings::openidea::plugin::log,
-            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
-            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
-            "openidea:plugin/build": super::bindings::openidea::plugin::build,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
-            "openidea:plugin/events": super::bindings::openidea::plugin::events,
-            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
-            "openidea:plugin/net": super::bindings::openidea::plugin::net,
-            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
-            "openidea:plugin/process": super::bindings::openidea::plugin::process,
-            "openidea:plugin/output": super::bindings::openidea::plugin::output,
-            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
-            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
-            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
-            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
-            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
-            "openidea:plugin/views": super::bindings::openidea::plugin::views,
-            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
-            "openidea:plugin/database": super::bindings::openidea::plugin::database,
-            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
-            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/log": super::bindings::osiris::plugin::log,
+            "osiris:plugin/ui": super::bindings::osiris::plugin::ui,
+            "osiris:plugin/storage": super::bindings::osiris::plugin::storage,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/decorations": super::bindings::osiris::plugin::decorations,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/vcs": super::bindings::osiris::plugin::vcs,
+            "osiris:plugin/build": super::bindings::osiris::plugin::build,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
+            "osiris:plugin/events": super::bindings::osiris::plugin::events,
+            "osiris:plugin/tasks": super::bindings::osiris::plugin::tasks,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
+            "osiris:plugin/net": super::bindings::osiris::plugin::net,
+            "osiris:plugin/secrets": super::bindings::osiris::plugin::secrets,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
+            "osiris:plugin/process": super::bindings::osiris::plugin::process,
+            "osiris:plugin/output": super::bindings::osiris::plugin::output,
+            "osiris:plugin/auth": super::bindings::osiris::plugin::auth,
+            "osiris:plugin/command-runner": super::bindings::osiris::plugin::command_runner,
+            "osiris:plugin/language-servers": super::bindings::osiris::plugin::language_servers,
+            "osiris:plugin/ipc": super::bindings::osiris::plugin::ipc,
+            "osiris:plugin/fs": super::bindings::osiris::plugin::fs,
+            "osiris:plugin/views": super::bindings::osiris::plugin::views,
+            "osiris:plugin/settings": super::bindings::osiris::plugin::settings,
+            "osiris:plugin/database": super::bindings::osiris::plugin::database,
+            "osiris:plugin/mcp": super::bindings::osiris::plugin::mcp,
+            "osiris:plugin/extensions": super::bindings::osiris::plugin::extensions,
         },
     });
 }
 
-use bindings::openidea::plugin::{
+use bindings::osiris::plugin::{
     build, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process, secrets,
     settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
@@ -2073,7 +2073,7 @@ impl events::Host for StoreData {
     fn subscribe_paths_with_options(
         &mut self,
         kind: String,
-        options: bindings::openidea::plugin::events::SubscriptionOptions,
+        options: bindings::osiris::plugin::events::SubscriptionOptions,
     ) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Events) {
             return Ok(Err(e));
@@ -3175,7 +3175,7 @@ impl StoreData {
     }
 }
 
-impl views_bindings::openidea::plugin::view_types::Host for StoreData {}
+impl views_bindings::osiris::plugin::view_types::Host for StoreData {}
 
 fn file_kind(t: std::fs::FileType) -> workspace::FileKind {
     if t.is_file() {
@@ -3326,7 +3326,7 @@ const MAX_VIEW_MESSAGE: usize = 8 << 20;
 pub(crate) mod indexing_bindings {
     wasmtime::component::bindgen!({
         world: "indexing", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
@@ -3335,10 +3335,10 @@ pub(crate) mod details_bindings {
     wasmtime::component::bindgen!({
         world: "details", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -3348,11 +3348,11 @@ pub(crate) mod commit_checks_bindings {
     wasmtime::component::bindgen!({
         world: "commit-checks", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/commit": super::bindings::osiris::plugin::commit,
         },
     });
 }
@@ -3360,28 +3360,28 @@ pub(crate) mod commit_checks_bindings {
 pub(crate) mod semantic_bindings {
     wasmtime::component::bindgen!({
         world: "semantic-tokens", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
 pub(crate) mod hover_bindings {
     wasmtime::component::bindgen!({
         world: "hover", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
 pub(crate) mod inlay_bindings {
     wasmtime::component::bindgen!({
         world: "inlay-hints", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
 pub(crate) mod syntax_decoration_bindings {
     wasmtime::component::bindgen!({
         world: "syntax-decorations", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
@@ -3389,10 +3389,10 @@ pub(crate) mod endpoints_bindings {
     wasmtime::component::bindgen!({
         world: "endpoints", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -3401,10 +3401,10 @@ pub(crate) mod search_bindings {
     wasmtime::component::bindgen!({
         world: "search", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
         },
     });
 }
@@ -3413,18 +3413,18 @@ pub(crate) mod project_view_bindings {
     wasmtime::component::bindgen!({
         world: "project-view-exports", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
-            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
-            "openidea:plugin/project-view-types": super::bindings::openidea::plugin::project_view_types,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/workspace": super::bindings::osiris::plugin::workspace,
+            "osiris:plugin/editor": super::bindings::osiris::plugin::editor,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
+            "osiris:plugin/project-view-types": super::bindings::osiris::plugin::project_view_types,
         },
     });
 }
 
-impl bindings::openidea::plugin::project_view_types::Host for StoreData {}
+impl bindings::osiris::plugin::project_view_types::Host for StoreData {}
 
-impl bindings::openidea::plugin::project_view::Host for StoreData {
+impl bindings::osiris::plugin::project_view::Host for StoreData {
     fn refresh(&mut self, view_id: String, directory: Option<String>) -> Fallible<()> {
         if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_interactive()) {
             return Ok(Err(error));
@@ -3450,7 +3450,7 @@ impl bindings::openidea::plugin::project_view::Host for StoreData {
 pub(crate) mod file_actions_bindings {
     wasmtime::component::bindgen!({
         world: "file-actions-provider", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
@@ -3468,14 +3468,14 @@ fn validate_ui_path(path: &str) -> Result<(), wit::Error> {
     Ok(())
 }
 
-impl From<bindings::openidea::plugin::views::ContentAction> for crate::ContentAction {
-    fn from(v: bindings::openidea::plugin::views::ContentAction) -> Self {
+impl From<bindings::osiris::plugin::views::ContentAction> for crate::ContentAction {
+    fn from(v: bindings::osiris::plugin::views::ContentAction) -> Self {
         Self { id: v.id, label: v.label, icon: v.icon, primary: v.primary, save: v.save }
     }
 }
 
-impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
-    fn from(v: bindings::openidea::plugin::views::ContentTab) -> Self {
+impl From<bindings::osiris::plugin::views::ContentTab> for crate::ContentTab {
+    fn from(v: bindings::osiris::plugin::views::ContentTab) -> Self {
         Self {
             key: v.key,
             title: v.title,
@@ -3488,20 +3488,20 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
     }
 }
 
-impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
-    fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
+impl From<bindings::osiris::plugin::views::ContentDiff> for crate::ContentDiff {
+    fn from(v: bindings::osiris::plugin::views::ContentDiff) -> Self {
         Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
     }
 }
 
-impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
-    fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
+impl From<bindings::osiris::plugin::views::FileDiff> for crate::FileDiff {
+    fn from(v: bindings::osiris::plugin::views::FileDiff) -> Self {
         Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
     }
 }
 
-impl From<bindings::openidea::plugin::views::ContentTabReply> for crate::ContentTabReply {
-    fn from(v: bindings::openidea::plugin::views::ContentTabReply) -> Self {
+impl From<bindings::osiris::plugin::views::ContentTabReply> for crate::ContentTabReply {
+    fn from(v: bindings::osiris::plugin::views::ContentTabReply) -> Self {
         Self {
             content: v.content,
             saved: v.saved,
@@ -3531,11 +3531,11 @@ impl StoreData {
     }
 }
 
-impl bindings::openidea::plugin::run_targets::Host for StoreData {
+impl bindings::osiris::plugin::run_targets::Host for StoreData {
     fn register(
         &mut self,
         project: Resource<ProjectRes>,
-        target: bindings::openidea::plugin::run_targets::RunTarget,
+        target: bindings::osiris::plugin::run_targets::RunTarget,
     ) -> Fallible<()> {
         self.register_plugin_run_target(
             project,
@@ -3561,7 +3561,7 @@ impl bindings::openidea::plugin::run_targets::Host for StoreData {
     fn register_with_overrides(
         &mut self,
         project: Resource<ProjectRes>,
-        target: bindings::openidea::plugin::run_targets::RunTargetWithOverrides,
+        target: bindings::osiris::plugin::run_targets::RunTargetWithOverrides,
     ) -> Fallible<()> {
         self.register_plugin_run_target(
             project,
@@ -3591,12 +3591,12 @@ impl bindings::openidea::plugin::run_targets::Host for StoreData {
     }
 }
 
-impl bindings::openidea::plugin::run::Host for StoreData {
+impl bindings::osiris::plugin::run::Host for StoreData {
     fn start(&mut self, config: String, args: Vec<String>, debug: bool) -> Fallible<String> {
         self.start_with_options(
             config,
             args,
-            bindings::openidea::plugin::run::StartOptions { debug, output_mode: None },
+            bindings::osiris::plugin::run::StartOptions { debug, output_mode: None },
         )
     }
 
@@ -3604,9 +3604,9 @@ impl bindings::openidea::plugin::run::Host for StoreData {
         &mut self,
         config: String,
         args: Vec<String>,
-        options: bindings::openidea::plugin::run::StartOptions,
+        options: bindings::osiris::plugin::run::StartOptions,
     ) -> Fallible<String> {
-        use bindings::openidea::plugin::run::OutputMode as WitOutputMode;
+        use bindings::osiris::plugin::run::OutputMode as WitOutputMode;
         if let Err(e) = self.require_window() {
             return Ok(Err(e));
         }
@@ -3646,7 +3646,7 @@ impl bindings::openidea::plugin::run::Host for StoreData {
             .map_err(to_wit))
     }
 
-    fn upsert_configuration(&mut self, draft: bindings::openidea::plugin::run::RunConfigDraft) -> Fallible<String> {
+    fn upsert_configuration(&mut self, draft: bindings::osiris::plugin::run::RunConfigDraft) -> Fallible<String> {
         if let Err(e) = self.require_window() {
             return Ok(Err(e));
         }
@@ -3716,20 +3716,20 @@ pub(crate) mod run_configurations_bindings {
 }
 pub(crate) mod launch_configurations_bindings {
     wasmtime::component::bindgen!({ world: "launch-configurations-provider", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 pub(crate) mod execution_configurations_bindings {
     wasmtime::component::bindgen!({ world: "execution-configurations-provider", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/run": super::bindings::osiris::plugin::run,
         },
     });
 }
 pub(crate) mod test_results_bindings {
     wasmtime::component::bindgen!({ world: "test-results-provider", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
@@ -3752,8 +3752,8 @@ pub(crate) mod diagnostics_bindings {
     wasmtime::component::bindgen!({
         world: "editor-diagnostics", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/diagnostics": super::bindings::osiris::plugin::diagnostics,
         },
     });
 }
@@ -3848,7 +3848,7 @@ impl ipc::HostConnection for StoreData {
     }
 }
 
-impl bindings::openidea::plugin::command_runner::Host for StoreData {
+impl bindings::osiris::plugin::command_runner::Host for StoreData {
     fn execute(&mut self, id: String, arg: Option<String>) -> Fallible<Option<String>> {
         if let Err(e) = self.require_window() {
             return Ok(Err(e));
@@ -3887,7 +3887,7 @@ pub fn validate_loopback_port(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-impl bindings::openidea::plugin::auth::Host for StoreData {
+impl bindings::osiris::plugin::auth::Host for StoreData {
     fn begin_loopback(&mut self, path: String) -> Fallible<Resource<LoopbackRes>> {
         if let Err(e) = self.require_window() {
             return Ok(Err(e));
@@ -3913,7 +3913,7 @@ impl bindings::openidea::plugin::auth::Host for StoreData {
         }
     }
 }
-impl bindings::openidea::plugin::auth::HostLoopback for StoreData {
+impl bindings::osiris::plugin::auth::HostLoopback for StoreData {
     fn redirect_uri(&mut self, this: Resource<LoopbackRes>) -> wasmtime::Result<String> {
         Ok(self.table.get(&this)?.uri.clone())
     }
@@ -3937,7 +3937,7 @@ impl bindings::openidea::plugin::auth::HostLoopback for StoreData {
     }
 }
 
-impl bindings::openidea::plugin::output::Host for StoreData {
+impl bindings::osiris::plugin::output::Host for StoreData {
     fn append(&mut self, channel: String, text: String) -> Fallible<()> {
         Ok(self.host.output_write(&channel, Some(&text)).map_err(to_wit))
     }
@@ -3989,12 +3989,12 @@ impl StoreData {
     }
 }
 
-impl bindings::openidea::plugin::decorations::Host for StoreData {
+impl bindings::osiris::plugin::decorations::Host for StoreData {
     fn set(
         &mut self,
         path: String,
         set_id: String,
-        items: Vec<bindings::openidea::plugin::decorations::Decoration>,
+        items: Vec<bindings::osiris::plugin::decorations::Decoration>,
     ) -> Fallible<()> {
         let items = items
             .into_iter()
@@ -4014,7 +4014,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
         &mut self,
         path: String,
         set_id: String,
-        items: Vec<bindings::openidea::plugin::decorations::MarkdownDecoration>,
+        items: Vec<bindings::osiris::plugin::decorations::MarkdownDecoration>,
     ) -> Fallible<()> {
         let items = items
             .into_iter()
@@ -4034,7 +4034,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
         &mut self,
         path: String,
         set_id: String,
-        items: Vec<bindings::openidea::plugin::decorations::StyledDecoration>,
+        items: Vec<bindings::osiris::plugin::decorations::StyledDecoration>,
     ) -> Fallible<()> {
         let items = items
             .into_iter()
@@ -4056,7 +4056,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
         &mut self,
         path: String,
         set_id: String,
-        items: Vec<bindings::openidea::plugin::decorations::ActionableDecoration>,
+        items: Vec<bindings::osiris::plugin::decorations::ActionableDecoration>,
     ) -> Fallible<()> {
         if let Err(e) = self.host.require_api("decorations.set-actionable", 21) {
             return Ok(Err(to_wit(e)));
@@ -4097,7 +4097,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
         &mut self,
         path: String,
         set_id: String,
-        item: bindings::openidea::plugin::decorations::FileDecoration,
+        item: bindings::osiris::plugin::decorations::FileDecoration,
     ) -> Fallible<()> {
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
@@ -4169,21 +4169,21 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
 
 pub(crate) mod language_features_bindings {
     wasmtime::component::bindgen!({ world: "editor-language-features", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 pub(crate) mod injections_bindings {
     wasmtime::component::bindgen!({ world: "language-injections", path: "../../wit",
-        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+        with: { "osiris:plugin/types": super::bindings::osiris::plugin::types },
     });
 }
 
-impl bindings::openidea::plugin::database::Host for StoreData {
+impl bindings::osiris::plugin::database::Host for StoreData {
     fn describe_table(
         &mut self,
         project: Resource<ProjectRes>,
-        table: bindings::openidea::plugin::database::TableRef,
-    ) -> Fallible<bindings::openidea::plugin::database::TableSchema> {
+        table: bindings::osiris::plugin::database::TableRef,
+    ) -> Fallible<bindings::osiris::plugin::database::TableSchema> {
         if let Err(e) = self.require(Capability::DatabaseSchema) {
             return Ok(Err(e));
         }
@@ -4199,7 +4199,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         if result.is_err() {
             self.grant_io_error_grace();
         }
-        use bindings::openidea::plugin::database as db;
+        use bindings::osiris::plugin::database as db;
         Ok(result
             .map(|s| db::TableSchema {
                 comment: s.comment,
@@ -4236,7 +4236,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
     fn connected_sources(
         &mut self,
         project: Resource<ProjectRes>,
-    ) -> Fallible<Vec<bindings::openidea::plugin::database::ConnectedSource>> {
+    ) -> Fallible<Vec<bindings::osiris::plugin::database::ConnectedSource>> {
         if let Err(e) = self.require(Capability::DatabaseSchema) {
             return Ok(Err(e));
         }
@@ -4245,7 +4245,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         if result.is_err() {
             self.grant_io_error_grace();
         }
-        use bindings::openidea::plugin::database as db;
+        use bindings::osiris::plugin::database as db;
         Ok(result
             .map(|sources| {
                 sources
@@ -4277,7 +4277,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         project: Resource<ProjectRes>,
         source_id: String,
         schema: String,
-    ) -> Fallible<Vec<bindings::openidea::plugin::database::TableSummary>> {
+    ) -> Fallible<Vec<bindings::osiris::plugin::database::TableSummary>> {
         if let Err(e) = self.require(Capability::DatabaseSchema) {
             return Ok(Err(e));
         }
@@ -4293,7 +4293,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         if result.is_err() {
             self.grant_io_error_grace();
         }
-        use bindings::openidea::plugin::database as db;
+        use bindings::osiris::plugin::database as db;
         Ok(result
             .map(|tables| {
                 tables
@@ -4309,7 +4309,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         source_id: String,
         sql: String,
         max_rows: Option<u32>,
-    ) -> Fallible<bindings::openidea::plugin::database::QueryResult> {
+    ) -> Fallible<bindings::osiris::plugin::database::QueryResult> {
         if let Err(e) = self.require(Capability::DatabaseQuery) {
             return Ok(Err(e));
         }
@@ -4326,7 +4326,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         if result.is_err() {
             self.grant_io_error_grace();
         }
-        use bindings::openidea::plugin::database as db;
+        use bindings::osiris::plugin::database as db;
         Ok(result
             .map(|r| db::QueryResult {
                 columns: r
@@ -4364,7 +4364,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
     fn open_table_data(
         &mut self,
         project: Resource<ProjectRes>,
-        table: bindings::openidea::plugin::database::TableRef,
+        table: bindings::osiris::plugin::database::TableRef,
     ) -> Fallible<()> {
         if let Err(e) = self.require(Capability::DatabaseQuery) {
             return Ok(Err(e));
@@ -4385,7 +4385,7 @@ impl bindings::openidea::plugin::database::Host for StoreData {
     fn upsert_source(
         &mut self,
         project: Resource<ProjectRes>,
-        source: bindings::openidea::plugin::database::DataSource,
+        source: bindings::osiris::plugin::database::DataSource,
     ) -> Fallible<()> {
         if let Err(e) = self.require(Capability::DatabaseSources) {
             return Ok(Err(e));
@@ -4482,7 +4482,7 @@ impl StoreData {
     }
 }
 
-impl bindings::openidea::plugin::language_servers::Host for StoreData {
+impl bindings::osiris::plugin::language_servers::Host for StoreData {
     fn request(
         &mut self,
         project: Resource<ProjectRes>,
@@ -4650,26 +4650,26 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     }
 }
 
-impl bindings::openidea::plugin::extensions::Host for StoreData {
-    fn contributions(&mut self, point: String) -> Fallible<Vec<bindings::openidea::plugin::extensions::Contribution>> {
+impl bindings::osiris::plugin::extensions::Host for StoreData {
+    fn contributions(&mut self, point: String) -> Fallible<Vec<bindings::osiris::plugin::extensions::Contribution>> {
         Ok(self
             .host
             .extension_contributions(&clip(point, 128))
             .map(|list| {
                 list.into_iter()
-                    .map(|(plugin, data)| bindings::openidea::plugin::extensions::Contribution { plugin, data })
+                    .map(|(plugin, data)| bindings::osiris::plugin::extensions::Contribution { plugin, data })
                     .collect()
             })
             .map_err(to_wit))
     }
 }
-impl bindings::openidea::plugin::mcp::Host for StoreData {
+impl bindings::osiris::plugin::mcp::Host for StoreData {
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
 }
 
-impl bindings::openidea::plugin::agents::Host for StoreData {
+impl bindings::osiris::plugin::agents::Host for StoreData {
     fn fork_session(&mut self, agent: String, session_id: String, cwd: String) -> Fallible<String> {
         if let Err(e) = self.require(Capability::Agents) {
             return Ok(Err(e));
@@ -4680,7 +4680,7 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         let client = self.invocation.client.clone().unwrap_or_default();
         Ok(self.host.fork_agent_session(&client, &agent, &session_id, Path::new(&cwd)).map_err(to_wit))
     }
-    fn start_task(&mut self, task: bindings::openidea::plugin::agents::NewTask) -> Fallible<String> {
+    fn start_task(&mut self, task: bindings::osiris::plugin::agents::NewTask) -> Fallible<String> {
         if let Err(e) = self.host.require_api("agents.start-task", 21) {
             return Ok(Err(to_wit(e)));
         }
@@ -4699,8 +4699,8 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
 pub(crate) mod mcp_bindings {
     wasmtime::component::bindgen!({ world: "mcp-tools", path: "../../wit",
         with: {
-            "openidea:plugin/types": super::bindings::openidea::plugin::types,
-            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "osiris:plugin/types": super::bindings::osiris::plugin::types,
+            "osiris:plugin/invocation": super::bindings::osiris::plugin::invocation,
         },
     });
 }

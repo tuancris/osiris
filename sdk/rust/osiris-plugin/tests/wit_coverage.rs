@@ -71,7 +71,7 @@ fn every_optional_export_can_be_registered() {
                 continue;
             }
             let module = resolve.interfaces[*id].name.as_deref().unwrap().replace('-', "_");
-            let guest = format!("exports::openidea::plugin::{module}::Guest for");
+            let guest = format!("exports::osiris::plugin::{module}::Guest for");
             checked += 1;
             if !source.contains(&guest) {
                 missing.push(format!("{name}: {module}"));

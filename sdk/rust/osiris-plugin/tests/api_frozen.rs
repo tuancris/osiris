@@ -121,10 +121,10 @@ fn released() -> std::path::PathBuf {
     root().join("tests/api/released")
 }
 
-/// The `package openidea:plugin@x.y.z` version of a WIT directory.
+/// The `package osiris:plugin@x.y.z` version of a WIT directory.
 fn version(dir: &Path) -> Vec<u64> {
     let src = std::fs::read_to_string(dir.join("plugin.wit")).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let v = src.lines().find_map(|l| l.trim().strip_prefix("package openidea:plugin@")).unwrap();
+    let v = src.lines().find_map(|l| l.trim().strip_prefix("package osiris:plugin@")).unwrap();
     v.trim_end_matches(';').split('.').map(|p| p.parse().unwrap()).collect()
 }
 

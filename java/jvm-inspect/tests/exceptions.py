@@ -1,7 +1,7 @@
 """Drive the exception breakpoint command inside a real JDT LS with java-debug.
 
 Usage: python3 -I exceptions.py /path/to/jdtls /path/to/com.microsoft.java.debug.plugin-<v>.jar \
-       [--bundle /path/to/openidea-jvm-inspect.jar]
+       [--bundle /path/to/osiris-jvm-inspect.jar]
 
 JDT LS and the debuggees run on the `java` on PATH (JDK 25 for 1.63.0). The breakpoints are set the
 way ide-dap sets them: after `initialized`, `setExceptionBreakpoints`, then this command, then
@@ -20,7 +20,7 @@ sys.path.append(str(pathlib.Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 from jdtls_harness import check, debug_session, finish, free_port, kill, report, start_jdtls, stop_jdtls, wait_ready  # noqa: E402
 
-COMMAND = 'openidea.jvm.exceptions.set'
+COMMAND = 'osiris.jvm.exceptions.set'
 # `// @name` names a line for `line('name')`.
 PROGRAM = '''public class Exc {
     static class Lazy { static void boom() { throw new Boom("lazy"); } } // @boom
@@ -41,14 +41,14 @@ class Filtered { static void run() { throw new UnsupportedOperationException("fi
 '''
 
 args = sys.argv[1:]
-bundle = pathlib.Path(__file__).resolve().parents[1] / 'openidea-jvm-inspect.jar'
+bundle = pathlib.Path(__file__).resolve().parents[1] / 'osiris-jvm-inspect.jar'
 if '--bundle' in args:
     i = args.index('--bundle')
     bundle = pathlib.Path(args[i + 1]).resolve()
     del args[i:i + 2]
 home, java_debug = (pathlib.Path(a).resolve() for a in args[:2])
 # resolved: on macOS the temp dir is under the /var symlink, and JDT LS matches canonical URIs
-work = pathlib.Path(tempfile.mkdtemp(prefix='openidea-jvm-exceptions-')).resolve()
+work = pathlib.Path(tempfile.mkdtemp(prefix='osiris-jvm-exceptions-')).resolve()
 project = work / 'project'
 (project / 'src').mkdir(parents=True)
 source = project / 'src' / 'Exc.java'
@@ -113,7 +113,7 @@ def configure(d, target, *breakpoints, filters=()):
 
 
 def launch_case(project_name, classpaths):
-    d = debug_session(lsp, 'openidea-jvm-exceptions')
+    d = debug_session(lsp, 'osiris-jvm-exceptions')
     d.start('launch', {'mainClass': 'Exc', 'projectName': project_name, 'modulePaths': [], 'classPaths': classpaths,
                        'cwd': str(project), 'console': 'internalConsole', 'shortenCommandLine': 'none'})
     pid = d.wait_event(lambda e: e['event'] == 'processid', 60, 'processid')['body']['processId']
@@ -168,7 +168,7 @@ def launch_case(project_name, classpaths):
 
 def hot_swap_case(project_name, classpaths):
     """Hot swap of the exception class itself while its request is on it. Last: it edits the source."""
-    d = debug_session(lsp, 'openidea-jvm-exceptions')
+    d = debug_session(lsp, 'osiris-jvm-exceptions')
     d.start('launch', {'mainClass': 'Exc', 'projectName': project_name, 'modulePaths': [], 'classPaths': classpaths,
                        'cwd': str(project), 'console': 'internalConsole', 'shortenCommandLine': 'none'})
     pid = d.wait_event(lambda e: e['event'] == 'processid', 60, 'processid')['body']['processId']
@@ -209,7 +209,7 @@ def attach_case(project_name):
     jvms.append(p)
     p.stdout.readline()  # "Listening for transport dt_socket ..."
     threading.Thread(target=lambda: [None for _ in p.stdout], daemon=True).start()
-    d = debug_session(lsp, 'openidea-jvm-exceptions')
+    d = debug_session(lsp, 'osiris-jvm-exceptions')
     d.start('attach', {'hostName': '127.0.0.1', 'port': port, 'timeout': 30000, 'projectName': project_name})
     target = {'pid': None, 'host': 'localhost', 'port': port, 'generation': 0}
     states = configure(d, target, bp('ise', 'java.lang.IllegalStateException', uncaught=False))
