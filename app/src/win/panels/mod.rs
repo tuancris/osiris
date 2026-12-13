@@ -6,6 +6,7 @@ use super::tools::Tool;
 
 mod database;
 mod nav;
+pub(super) use nav::Nav;
 mod notifications;
 mod python;
 mod remote;

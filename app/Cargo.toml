@@ -17,11 +17,19 @@ path = "src/main.rs"
 ide-core.workspace = true
 ide-language.workspace = true
 ide-run.workspace = true
+ide-remote.workspace = true
 ropey.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
+regex = "1"
+ignore = "0.4"
+memchr = "2"
 
 [target.'cfg(windows)'.dependencies]
+ide-analysis.workspace = true
+ide-db.workspace = true
+ide-ssh.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

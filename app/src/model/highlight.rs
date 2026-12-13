@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 pub struct Languages {
     registry: LanguageRegistry,
-    syntax: Syntax,
+    pub(crate) syntax: Syntax,
 }
 
 pub fn languages() -> &'static Languages {

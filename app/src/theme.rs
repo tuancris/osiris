@@ -23,6 +23,8 @@ pub fn system_dark() -> bool {
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub input_bg:u32,
+    pub button_bg:u32,
     pub dark: bool,
     pub frame: u32,
     pub island: u32,
@@ -74,6 +76,7 @@ impl Theme {
 
     pub const DARK: Theme = Theme {
         dark: true,
+        input_bg:0x1e1f22ff, button_bg:0x2b2d30ff,
         frame: 0x26282cff,
         island: 0x191a1cff,
         elev: 0x212326ff,
@@ -146,6 +149,7 @@ impl Theme {
 
     pub const LIGHT: Theme = Theme {
         dark: false,
+        input_bg:0xffffffff, button_bg:0xffffffff,
         frame: 0xe9eaeeff,
         island: 0xffffffff,
         elev: 0xf7f8f9ff,

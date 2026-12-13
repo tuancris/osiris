@@ -33,6 +33,7 @@ pub enum Action {
     /// Routed to the tool window's `Panel::action`.
     Panel(Tool, u32),
     /// Routed to the open dialog's `Dialog::action`.
+    RunConfig(usize,bool),
     Dialog(u32),
     /// A named workbench command (see `actions.rs`).
     Cmd(&'static str),
@@ -100,6 +101,8 @@ pub struct Menu {
     /// Laid out on the last paint.
     pub rect: R,
     pub min_w: f32,
+    pub database: bool,
+    row_h: f32,
 }
 
 const ROW: f32 = 26.0;
@@ -108,19 +111,21 @@ const PAD: f32 = 6.0;
 
 impl Menu {
     pub fn new(items: Vec<MenuItem>, x: f32, y: f32) -> Self {
-        Self { items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0 }
+        Self { items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0, database:false, row_h:ROW }
     }
 
+    fn padding(&self) -> f32 { if self.database { 7. } else { PAD } }
+
     fn row_y(&self, i: usize) -> f32 {
-        let mut y = self.rect.y + PAD;
+        let mut y = self.rect.y + self.padding();
         for it in &self.items[..i] {
-            y += if it.separator { SEP } else { ROW };
+            y += if it.separator { SEP } else { self.row_h };
         }
         y
     }
 
     fn height(&self) -> f32 {
-        PAD * 2.0 + self.items.iter().map(|i| if i.separator { SEP } else { ROW }).sum::<f32>()
+        self.padding() * 2.0 + self.items.iter().map(|i| if i.separator { SEP } else { self.row_h }).sum::<f32>()
     }
 
     /// The deepest open menu.
@@ -144,11 +149,12 @@ impl Menu {
             self.child = None;
             return;
         }
-        if self.child.as_ref().is_some_and(|c| c.y == self.row_y(i) - PAD) {
+        if self.child.as_ref().is_some_and(|c| c.y == self.row_y(i) - if self.database {12.} else {PAD}) {
             return;
         }
-        let mut c = Menu::new(it.children.clone(), self.rect.r() - 2.0, self.row_y(i) - PAD);
-        c.min_w = 0.0;
+        let mut c = Menu::new(it.children.clone(), self.rect.r() - 2.0, self.row_y(i) - if self.database {12.} else {PAD});
+        c.database=self.database;
+        if c.database { c.step(true); }
         self.child = Some(Box::new(c));
     }
 
@@ -184,30 +190,37 @@ impl App {
 
     pub fn paint_menus(&mut self) {
         let Some(mut m) = self.menu.take() else { return };
-        self.paint_menu(&mut m, 0);
+        self.paint_menu(&mut m, 0, 0.);
         self.menu = Some(m);
     }
 
-    fn paint_menu(&mut self, m: &mut Menu, depth: u8) {
+    fn paint_menu(&mut self, m: &mut Menu, depth: u8, parent_w:f32) {
         let t = self.theme;
+        let font = if m.database { Font::Ui14 } else { Font::Ui13 };
         let has_icons = m.items.iter().any(|i| i.icon.is_some() || i.checked);
-        let icon_w = if has_icons { 24.0 } else { 0.0 };
+        let icon_w = if m.database {20.} else if has_icons { 24.0 } else { 0.0 };
         let mut label_w: f32 = 0.0;
         let mut key_w: f32 = 0.0;
         for it in &m.items {
-            label_w = label_w.max(self.gfx.measure(&it.label, Font::Ui13));
+            label_w = label_w.max(self.gfx.measure(&it.label, font));
             if !it.shortcut.is_empty() {
-                key_w = key_w.max(self.gfx.measure(&it.shortcut, Font::Ui13));
+                key_w = key_w.max(self.gfx.measure(&it.shortcut, font));
             }
         }
         let has_sub = m.items.iter().any(|i| !i.children.is_empty());
         let w = (PAD + 10.0 + icon_w + label_w + if key_w > 0.0 { 32.0 + key_w } else { 0.0 } + if has_sub { 28.0 } else { 16.0 } + PAD).max(m.min_w).max(160.0);
+        let w=if m.database {
+            let rows=m.items.iter().filter(|i|!i.separator).count() as f32;
+            let available=self.height-8.-m.padding()*2.-(m.items.len() as f32-rows)*SEP;
+            m.row_h=(available/rows.max(1.)).floor().clamp(16.,24.);
+            (label_w+49.).max(if depth==0{198.}else{216.})
+        }else{w};
         let h = m.height();
         let mut x = m.x;
         let mut y = m.y;
         if x + w > self.width - 4.0 {
             // Submenus flip to the parent's left side; roots slide in.
-            x = if depth > 0 { (m.x - w - (self.menu_parent_w(depth) - 4.0)).max(4.0) } else { (self.width - 4.0 - w).max(4.0) };
+            x = if depth > 0 { (m.x - w - (parent_w - 4.0)).max(4.0) } else { (self.width - 4.0 - w).max(4.0) };
         }
         if y + h > self.height - 4.0 {
             y = (self.height - 4.0 - h).max(4.0);
@@ -221,50 +234,43 @@ impl App {
         self.gfx.fill_round(r, 8.0, t.popup);
         self.gfx.stroke_round(r, 8.0, t.border_popup, 1.0);
         self.hits.push((r, Hit::MenuArea(depth)));
-        let mut yy = r.y + PAD;
+        let mut yy = r.y + m.padding();
         for (i, it) in m.items.iter().enumerate() {
             if it.separator {
                 self.gfx.fill(R::new(r.x + PAD + 8.0, yy + SEP / 2.0, r.w - 2.0 * PAD - 16.0, 1.0), t.border_popup);
                 yy += SEP;
                 continue;
             }
-            let row = R::new(r.x + PAD, yy, r.w - 2.0 * PAD, ROW);
+            let row = R::new(r.x + PAD, yy, r.w - 2.0 * PAD, m.row_h);
             if m.sel == Some(i) && it.enabled {
                 self.gfx.fill_round(row, 4.0, t.tree_selected);
             }
             let fg = if it.enabled { t.fg_strong } else { t.fg_faint };
-            let mut tx = row.x + 10.0;
+            let mut tx = row.x + if m.database{8.}else{10.};
             if has_icons {
                 if let Some(ic) = it.icon {
-                    self.gfx.icon(ic, t.dark, tx, row.y + 5.0, 16.0);
+                    let size = if m.database { 14. } else { 16. };
+                    self.gfx.icon(ic, t.dark, tx, row.y + (m.row_h-size)/2., size);
                 } else if it.checked {
-                    self.gfx.icon(icons::CHECKED, t.dark, tx, row.y + 5.0, 16.0);
+                    self.gfx.icon(icons::CHECKED, t.dark, tx, row.y + (m.row_h-16.)/2., 16.0);
                 }
                 tx += icon_w;
             }
-            self.gfx.text(&it.label, R::new(tx, row.y, row.r() - tx - 8.0, ROW), Font::Ui13, fg, Align::Left);
+            self.gfx.text(&it.label, R::new(tx, row.y, row.r() - tx - 8.0, m.row_h), font, fg, Align::Left);
             if !it.shortcut.is_empty() {
-                let sr = R::new(row.r() - 12.0 - key_w - if has_sub { 12.0 } else { 0.0 }, row.y, key_w + 2.0, ROW);
-                self.gfx.text(&it.shortcut, sr, Font::Ui13, t.fg_muted, Align::Right);
+                let sr = R::new(row.r() - 12.0 - key_w - if has_sub { 12.0 } else { 0.0 }, row.y, key_w + 2.0, m.row_h);
+                self.gfx.text(&it.shortcut, sr, font, t.fg_muted, Align::Right);
             }
             if !it.children.is_empty() {
-                self.gfx.icon(icons::CHEVRON_RIGHT, t.dark, row.r() - 22.0, row.y + 5.0, 16.0);
+                self.gfx.icon(icons::CHEVRON_RIGHT, t.dark, row.r() - 22.0, row.y + (m.row_h-16.)/2., 16.0);
             }
             self.hits.push((row, Hit::MenuItem(depth, i as u16)));
-            yy += ROW;
+            yy += m.row_h;
         }
         if let Some(c) = m.child.as_mut() {
-            c.x = r.r() - 2.0;
-            self.paint_menu(c, depth + 1);
+            c.x = r.r() - if m.database {5.}else{2.};
+            self.paint_menu(c, depth + 1,r.w);
         }
-    }
-
-    fn menu_parent_w(&self, depth: u8) -> f32 {
-        let mut m = self.menu.as_ref();
-        for _ in 0..depth.saturating_sub(1) {
-            m = m.and_then(|m| m.child.as_deref());
-        }
-        m.map(|m| m.rect.w).unwrap_or(0.0)
     }
 
     /// Pointer over a menu row: select it and open its submenu.
@@ -291,7 +297,7 @@ impl App {
             m.sel = Some(i);
             m.open_child(i);
             if let Some(c) = m.child.as_mut() {
-                c.step(true);
+                if c.sel.is_none() { c.step(true); }
             }
             return None;
         }
@@ -320,7 +326,7 @@ impl App {
                 if let Some(i) = d.sel {
                     d.open_child(i);
                     if let Some(c) = d.child.as_mut() {
-                        c.step(true);
+                        if c.sel.is_none() { c.step(true); }
                     }
                 }
             }
@@ -340,7 +346,7 @@ impl App {
                     if !it.children.is_empty() {
                         d.open_child(i);
                         if let Some(c) = d.child.as_mut() {
-                            c.step(true);
+                            if c.sel.is_none() { c.step(true); }
                         }
                     } else {
                         self.menu = None;

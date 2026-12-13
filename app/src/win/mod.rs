@@ -565,6 +565,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::Panel(t, id)) => {
                         if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
                     }
+                    Some(Hit::Dialog(runconfigs::SPLIT | runconfigs::RIGHT)) => IDC_SIZEWE,
+                    Some(Hit::Dialog(runconfigs::BOTTOM)) => IDC_SIZENS,
+                    Some(Hit::Dialog(runconfigs::CORNER)) => IDC_SIZENWSE,
+                    Some(Hit::Dialog(runconfigs::MOVE)) => IDC_SIZEALL,
                     Some(Hit::Dialog(id)) => {
                         if a.dialog.as_ref().is_some_and(|d| d.text_cursor(id)) { IDC_IBEAM } else { IDC_ARROW }
                     }

@@ -272,7 +272,7 @@ impl App {
             for (i, c) in configs.iter().enumerate() {
                 v.push(MenuItem::sub(
                     &c.name,
-                    vec![m("Run", Action::Cmd(RUN_CONFIG_RUN[i.min(15)])).icon(icons::RUN), m("Debug", Action::Cmd(RUN_CONFIG_DEBUG[i.min(15)])).icon(icons::DEBUG)],
+                    vec![m("Run", Action::RunConfig(i,false)).icon(icons::RUN), m("Debug", Action::RunConfig(i,true)).enabled(super::runconfigs::debuggable(c)).icon(icons::DEBUG)],
                 ));
             }
         }
@@ -460,8 +460,6 @@ impl App {
     }
 }
 
-const RUN_CONFIG_RUN: [&str; 16] = ["rc.run.0", "rc.run.1", "rc.run.2", "rc.run.3", "rc.run.4", "rc.run.5", "rc.run.6", "rc.run.7", "rc.run.8", "rc.run.9", "rc.run.10", "rc.run.11", "rc.run.12", "rc.run.13", "rc.run.14", "rc.run.15"];
-const RUN_CONFIG_DEBUG: [&str; 16] = ["rc.debug.0", "rc.debug.1", "rc.debug.2", "rc.debug.3", "rc.debug.4", "rc.debug.5", "rc.debug.6", "rc.debug.7", "rc.debug.8", "rc.debug.9", "rc.debug.10", "rc.debug.11", "rc.debug.12", "rc.debug.13", "rc.debug.14", "rc.debug.15"];
 const REMOVE_STRIPE: [&str; 35] = [
     "rm.0", "rm.1", "rm.2", "rm.3", "rm.4", "rm.5", "rm.6", "rm.7", "rm.8", "rm.9", "rm.10", "rm.11", "rm.12", "rm.13", "rm.14", "rm.15", "rm.16", "rm.17", "rm.18", "rm.19", "rm.20", "rm.21", "rm.22", "rm.23", "rm.24", "rm.25",
     "rm.26", "rm.27", "rm.28", "rm.29", "rm.30", "rm.31", "rm.32", "rm.33", "rm.34",
@@ -511,6 +509,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::Panel(t, id) => {
             super::with_app(|app| app.with_panel(t, |p, app| p.action(app, id)));
         }
+        Action::RunConfig(i,debug) => {super::with_app(|app|app.run_config(i,debug));}
         Action::Dialog(id) => {
             super::with_app(|app| app.with_dialog(|d, app| d.action(app, id)));
         }
@@ -526,14 +525,6 @@ pub fn run_action(hwnd: HWND, a: Action) {
 }
 
 fn run_cmd(hwnd: HWND, c: &'static str) {
-    if let Some(i) = c.strip_prefix("rc.run.").and_then(|s| s.parse::<usize>().ok()) {
-        super::with_app(|app| app.run_config(i, false));
-        return;
-    }
-    if let Some(i) = c.strip_prefix("rc.debug.").and_then(|s| s.parse::<usize>().ok()) {
-        super::with_app(|app| app.run_config(i, true));
-        return;
-    }
     if let Some(i) = c.strip_prefix("rm.").and_then(|s| s.parse::<usize>().ok()) {
         super::with_app(|app| app.remove_from_stripe(Tool::ALL[i]));
         return;

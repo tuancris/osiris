@@ -53,6 +53,7 @@ impl App {
     fn pos_at(&self, x: f32, y: f32) -> Option<usize> {
         let d = &self.doc()?.doc;
         let body = self.editor_rect;
+        if body.w <= 0. || body.h <= 0. { return None; }
         let line_h = self.gfx.line_h;
         let line = ((y - body.y) / line_h + d.scroll_line).floor().max(0.0) as usize;
         let line = line.min(d.line_count().saturating_sub(1));
@@ -79,6 +80,8 @@ impl App {
 
     pub fn ensure_caret_visible(&mut self) {
         let body = self.editor_rect;
+        // The first result can open before the first editor paint.
+        if body.w <= 0. || body.h <= 0. { return; }
         let line_h = self.gfx.line_h;
         let char_w = self.gfx.char_w;
         let text_x = self.text_x;
@@ -560,6 +563,10 @@ impl App {
             }
             (false, false, true, VK_0) => {
                 self.toggle_tool(Tool::Commit);
+                return (Command::Repaint, true);
+            }
+            (false, false, false, VK_F11) if self.focus == Focus::Editor => {
+                self.with_panel(Tool::Bookmarks, |p, app| p.action(app, super::panel::ACTION_TOGGLE_BOOKMARK));
                 return (Command::Repaint, true);
             }
             (true, true, false, VK_F) => {

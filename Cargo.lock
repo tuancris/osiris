@@ -6572,15 +6572,23 @@ name = "osiris"
 version = "0.1.59"
 dependencies = [
  "embed-resource",
+ "ide-analysis",
  "ide-core",
+ "ide-db",
  "ide-language",
+ "ide-remote",
  "ide-run",
+ "ide-ssh",
+ "ignore",
+ "memchr",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "parking_lot 0.12.5",
+ "regex",
  "ropey",
  "serde_json",
+ "tokio",
  "windows",
  "windows-numerics",
 ]

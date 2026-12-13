@@ -235,12 +235,48 @@ pub enum LocKind {
     References,
 }
 
+/// A `textDocument/documentSymbol` entry (flat SymbolInformation results have no children).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symbol {
+    pub name: String,
+    pub detail: String,
+    /// LSP SymbolKind (5 class, 6 method, 12 function, 13 variable…).
+    pub kind: u8,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub children: Vec<Symbol>,
+}
+
+/// A call hierarchy item; for incoming calls `call` is the first call site in the caller.
+#[derive(Clone, Debug)]
+pub struct CallItem {
+    pub name: String,
+    pub detail: String,
+    pub kind: u8,
+    pub path: PathBuf,
+    pub line: u32,
+    pub col: u32,
+    pub call: Option<(u32, u32)>,
+    pub calls: usize,
+    /// The item as the server sent it (sent back for `callHierarchy/incomingCalls`).
+    pub raw: Value,
+}
+
 #[derive(Debug)]
 pub enum Event {
     Diagnostics { path: PathBuf, items: Vec<Diag> },
     Completion { path: PathBuf, items: Vec<Completion>, incomplete: bool },
     Hover { path: PathBuf, pos: usize, lines: Vec<(bool, String)> },
     Locations { kind: LocKind, items: Vec<Loc> },
+    /// Outline of a document (Structure tool window).
+    Symbols { path: PathBuf, items: Vec<Symbol> },
+    /// Hover requested by the Documentation tool window (empty when there's nothing).
+    HoverDoc { path: PathBuf, pos: usize, lines: Vec<(bool, String)> },
+    /// Call hierarchy: `token` 0 answers `prepareCallHierarchy`, others `incomingCalls` of that node.
+    CallItems { token: u64, items: Vec<CallItem> },
+    /// A tool-window request failed (`what` is the LSP method).
+    NavError { what: &'static str, token: u64, message: String },
     Message(String),
     Progress(Option<String>),
     Exited(String),
@@ -251,6 +287,9 @@ enum Req {
     Completion { path: PathBuf },
     Hover { path: PathBuf, pos: usize },
     Locations(LocKind),
+    Symbols { path: PathBuf },
+    HoverDoc { path: PathBuf, pos: usize },
+    Calls { token: u64, prepare: bool },
     Ignore,
 }
 
@@ -270,6 +309,8 @@ pub struct Lsp {
     root: PathBuf,
     pub dead: Option<String>,
     progress: HashMap<String, String>,
+    /// Server capabilities from the `initialize` response.
+    pub caps: Value,
 }
 
 impl Lsp {
@@ -288,6 +329,7 @@ impl Lsp {
             root: root.to_path_buf(),
             dead: None,
             progress: HashMap::new(),
+            caps: Value::Null,
         };
         let root_uri = path_to_uri(root);
         let folder_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -311,6 +353,8 @@ impl Lsp {
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
                     "definition": { "linkSupport": true },
                     "references": {},
+                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+                    "callHierarchy": { "dynamicRegistration": false },
                     "publishDiagnostics": { "relatedInformation": false, "versionSupport": false }
                 }
             }
@@ -413,6 +457,33 @@ impl Lsp {
         self.request_raw("textDocument/references", p, Req::Locations(LocKind::References), false);
     }
 
+    pub fn document_symbols(&mut self, path: &Path) {
+        let p = json!({ "textDocument": { "uri": path_to_uri(path) } });
+        self.request_raw("textDocument/documentSymbol", p, Req::Symbols { path: path.to_path_buf() }, false);
+    }
+
+    pub fn hover_doc(&mut self, path: &Path, rope: &Rope, pos: usize) {
+        let p = Self::pos_params(path, rope, pos);
+        self.request_raw("textDocument/hover", p, Req::HoverDoc { path: path.to_path_buf(), pos }, false);
+    }
+
+    /// Whether the server advertised a capability (e.g. "callHierarchyProvider"); `None` before `initialize` answered.
+    pub fn supports(&self, cap: &str) -> Option<bool> {
+        if !self.initialized {
+            return None;
+        }
+        Some(self.caps.get("capabilities").and_then(|c| c.get(cap)).is_some_and(|v| !v.is_null() && v != &Value::Bool(false)))
+    }
+
+    pub fn prepare_call_hierarchy(&mut self, path: &Path, rope: &Rope, pos: usize) {
+        let p = Self::pos_params(path, rope, pos);
+        self.request_raw("textDocument/prepareCallHierarchy", p, Req::Calls { token: 0, prepare: true }, false);
+    }
+
+    pub fn incoming_calls(&mut self, item: Value, token: u64) {
+        self.request_raw("callHierarchy/incomingCalls", json!({ "item": item }), Req::Calls { token, prepare: false }, false);
+    }
+
     pub fn stop(&mut self) {
         if self.wire.alive() {
             let id = self.next_id;
@@ -462,6 +533,13 @@ impl Lsp {
                             let m = err.get("message").and_then(Value::as_str).unwrap_or("initialize failed").to_owned();
                             self.dead = Some(m.clone());
                             out.push(Event::Exited(m));
+                        }
+                        let message = err.get("message").and_then(Value::as_str).unwrap_or("request failed").to_owned();
+                        match req {
+                            Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
+                            Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
+                            Req::Calls { token, prepare } => out.push(Event::NavError { what: if prepare { "textDocument/prepareCallHierarchy" } else { "callHierarchy/incomingCalls" }, token, message }),
+                            _ => {}
                         }
                         continue;
                     }
@@ -541,6 +619,7 @@ impl Lsp {
         match req {
             Req::Initialize => {
                 self.initialized = true;
+                self.caps = r.clone();
                 if let Some(t) = r.pointer("/capabilities/completionProvider/triggerCharacters").and_then(Value::as_array) {
                     self.triggers = t.iter().filter_map(Value::as_str).filter_map(|s| s.chars().next()).collect();
                 }
@@ -574,6 +653,16 @@ impl Lsp {
                 };
                 let items = arr.iter().filter_map(parse_location).collect();
                 out.push(Event::Locations { kind, items });
+            }
+            Req::Symbols { path } => out.push(Event::Symbols { path, items: parse_symbols(&r) }),
+            Req::HoverDoc { path, pos } => {
+                let lines = hover_lines(r.get("contents").unwrap_or(&Value::Null));
+                out.push(Event::HoverDoc { path, pos, lines });
+            }
+            Req::Calls { token, prepare } => {
+                let arr = r.as_array().cloned().unwrap_or_default();
+                let items = if prepare { arr.iter().filter_map(parse_call_item).collect() } else { arr.iter().filter_map(parse_incoming_call).collect() };
+                out.push(Event::CallItems { token, items });
             }
             Req::Ignore => {}
         }
@@ -614,6 +703,58 @@ fn parse_location(v: &Value) -> Option<Loc> {
     let (line, col) = pos_of(range.get("start")?);
     let (_, end_col) = pos_of(range.get("end")?);
     Some(Loc { path: uri_to_path(uri)?, line, col, end_col })
+}
+
+/// `DocumentSymbol[]` (hierarchical) or `SymbolInformation[]` (flat).
+pub fn parse_symbols(v: &Value) -> Vec<Symbol> {
+    fn one(v: &Value) -> Option<Symbol> {
+        let name = v.get("name")?.as_str()?.to_owned();
+        let kind = v.get("kind").and_then(Value::as_u64).unwrap_or(13) as u8;
+        let detail = v.get("detail").and_then(Value::as_str).or_else(|| v.get("containerName").and_then(Value::as_str)).unwrap_or_default().to_owned();
+        // DocumentSymbol: selectionRange/range; SymbolInformation: location.range.
+        let range = v.get("range").or_else(|| v.pointer("/location/range"))?;
+        let sel = v.get("selectionRange").unwrap_or(range);
+        let (line, col) = pos_of(sel.get("start")?);
+        let (end_line, _) = pos_of(range.get("end")?);
+        let children = v.get("children").and_then(Value::as_array).map(|a| a.iter().filter_map(one).collect()).unwrap_or_default();
+        Some(Symbol { name, detail, kind, line, col, end_line, children })
+    }
+    fn sort(v: &mut [Symbol]) {
+        v.sort_by_key(|s| (s.line, s.col));
+        for s in v {
+            sort(&mut s.children);
+        }
+    }
+    let mut out: Vec<Symbol> = v.as_array().map(|a| a.iter().filter_map(one).collect()).unwrap_or_default();
+    sort(&mut out);
+    out
+}
+
+fn parse_call_item(v: &Value) -> Option<CallItem> {
+    let name = v.get("name")?.as_str()?.to_owned();
+    let path = uri_to_path(v.get("uri")?.as_str()?)?;
+    let range = v.get("selectionRange").or_else(|| v.get("range"))?;
+    let (line, col) = pos_of(range.get("start")?);
+    Some(CallItem {
+        name,
+        detail: v.get("detail").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        kind: v.get("kind").and_then(Value::as_u64).unwrap_or(12) as u8,
+        path,
+        line,
+        col,
+        call: None,
+        calls: 0,
+        raw: v.clone(),
+    })
+}
+
+/// `CallHierarchyIncomingCall`: the caller (`from`) and where it calls (`fromRanges`).
+fn parse_incoming_call(v: &Value) -> Option<CallItem> {
+    let mut item = parse_call_item(v.get("from")?)?;
+    let ranges = v.get("fromRanges").and_then(Value::as_array).cloned().unwrap_or_default();
+    item.calls = ranges.len();
+    item.call = ranges.first().and_then(|r| r.get("start")).map(pos_of);
+    Some(item)
 }
 
 fn strip_snippet(s: &str) -> String {
@@ -827,6 +968,34 @@ mod tests {
         let l = hover_lines(&v);
         assert_eq!(l[0], (true, "def f(x: int) -> str".to_owned()));
         assert_eq!(l.last().unwrap(), &(false, "Does _things_ with x.".to_owned()));
+    }
+
+    #[test]
+    fn document_symbols_both_shapes() {
+        let hier = json!([{ "name": "Foo", "kind": 5, "range": { "start": { "line": 3, "character": 0 }, "end": { "line": 9, "character": 0 } },
+            "selectionRange": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 9 } },
+            "children": [{ "name": "bar", "kind": 6, "detail": "(self)", "range": { "start": { "line": 5, "character": 4 }, "end": { "line": 6, "character": 0 } },
+                "selectionRange": { "start": { "line": 5, "character": 8 }, "end": { "line": 5, "character": 11 } } }] },
+            { "name": "x", "kind": 13, "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 5 } }, "selectionRange": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } } }]);
+        let s = parse_symbols(&hier);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].name, "x");
+        assert_eq!((s[1].line, s[1].col, s[1].end_line), (3, 6, 9));
+        assert_eq!(s[1].children[0].name, "bar");
+        assert_eq!(s[1].children[0].detail, "(self)");
+        let flat = json!([{ "name": "f", "kind": 12, "containerName": "m", "location": { "uri": "file:///C:/a.py", "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 2, "character": 0 } } } }]);
+        let s = parse_symbols(&flat);
+        assert_eq!((s[0].name.as_str(), s[0].kind, s[0].line, s[0].detail.as_str()), ("f", 12, 1, "m"));
+    }
+
+    #[test]
+    fn incoming_calls() {
+        let v = json!({ "from": { "name": "caller", "kind": 12, "uri": "file:///C:/p/a.py", "range": { "start": { "line": 10, "character": 0 }, "end": { "line": 20, "character": 0 } },
+            "selectionRange": { "start": { "line": 10, "character": 4 }, "end": { "line": 10, "character": 10 } } },
+            "fromRanges": [{ "start": { "line": 12, "character": 8 }, "end": { "line": 12, "character": 12 } }, { "start": { "line": 15, "character": 8 }, "end": { "line": 15, "character": 12 } }] });
+        let c = parse_incoming_call(&v).unwrap();
+        assert_eq!(c.name, "caller");
+        assert_eq!((c.line, c.col, c.call, c.calls), (10, 4, Some((12, 8)), 2));
     }
 
     #[test]

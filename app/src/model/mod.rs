@@ -34,3 +34,6 @@ pub fn fuzzy_score(name: &str, q: &[char]) -> Option<i32> {
     (qi == q.len()).then_some(score * 100 - chars.len() as i32)
 }
 
+pub mod runtypes;
+
+pub mod nav;

@@ -48,7 +48,10 @@ pub struct VarRow {
 #[derive(Debug, PartialEq)]
 pub enum Event {
     /// Execution stopped here (0-based line).
-    Stopped { path: Option<PathBuf>, line: usize },
+    Stopped {
+        path: Option<PathBuf>,
+        line: usize,
+    },
     Continued,
     Ended,
     Error(String),
@@ -95,12 +98,48 @@ pub struct Dap {
 
 impl Dap {
     /// Starts debugpy's adapter with `python` and launches `program args` in `cwd`.
-    pub fn start_python(python: &Path, program: &Path, args: &[String], cwd: &Path, breakpoints: Breakpoints, notify: Notify) -> std::io::Result<Dap> {
-        let wire = Wire::spawn(python, &["-m".into(), "debugpy.adapter".into()], cwd, &[("PYTHONIOENCODING", "utf-8".into())], notify)?;
+    pub fn start_python(
+        python: &Path,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        breakpoints: Breakpoints,
+        notify: Notify,
+    ) -> std::io::Result<Dap> {
+        Self::configured(python, program, args, cwd, breakpoints, notify, &[], false, true, None)
+    }
+    pub fn configured(
+        python: &Path,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        breakpoints: Breakpoints,
+        notify: Notify,
+        env: &[(String, String)],
+        module: bool,
+        just_my_code: bool,
+        adapter: Option<&Path>,
+    ) -> std::io::Result<Dap> {
+        let wire = Wire::spawn(
+            adapter.unwrap_or(python),
+            &["-m".into(), "debugpy.adapter".into()],
+            cwd,
+            &[("PYTHONIOENCODING", "utf-8".into())],
+            notify,
+        )?;
         let title = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let console = Arc::new(Mutex::new(Console { lines: Vec::new(), running: true, title, revision: 0 }));
-        console.lock().push(Stream::System, format!("{} -m debugpy {} {}", python.display(), program.display(), args.join(" ")));
-        let launch = json!({
+        let console = Arc::new(Mutex::new(Console {
+            lines: Vec::new(),
+            running: true,
+            generation: 0,
+            pending: 0,
+            title,
+            revision: 0,
+        }));
+        console
+            .lock()
+            .push(Stream::System, format!("{} -m debugpy {} {}", python.display(), program.display(), args.join(" ")));
+        let mut launch = json!({
             "name": "Osiris",
             "type": "python",
             "request": "launch",
@@ -109,11 +148,18 @@ impl Dap {
             "cwd": cwd.to_string_lossy(),
             "python": [python.to_string_lossy()],
             "console": "internalConsole",
-            "justMyCode": true,
+            "justMyCode": just_my_code,
             "redirectOutput": true,
             "showReturnValue": true,
             "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" }
         });
+        if module {
+            launch.as_object_mut().unwrap().remove("program");
+            launch["module"] = json!(program.to_string_lossy());
+        }
+        for (k, v) in env {
+            launch["env"][k.as_str()] = json!(v);
+        }
         let mut expanded = HashSet::new();
         expanded.insert("Locals".to_owned());
         let mut d = Dap {
@@ -280,7 +326,11 @@ impl Dap {
         let Some(frame) = self.frames.get(self.frame).map(|f| f.id) else { return };
         for i in 0..self.watches.len() {
             let e = self.watches[i].0.clone();
-            self.request("evaluate", json!({ "expression": e, "frameId": frame, "context": "watch" }), Req::Evaluate(i));
+            self.request(
+                "evaluate",
+                json!({ "expression": e, "frameId": frame, "context": "watch" }),
+                Req::Evaluate(i),
+            );
         }
     }
 
@@ -313,16 +363,36 @@ impl Dap {
             let expanded = self.expanded.contains(&key);
             let (value, ty, reference) = match v {
                 Some(v) => (v.value.clone(), v.ty.clone(), v.reference),
-                None => (if self.state == State::Stopped { "…".into() } else { "Not available".into() }, String::new(), 0),
+                None => {
+                    (if self.state == State::Stopped { "…".into() } else { "Not available".into() }, String::new(), 0)
+                }
             };
-            out.push(VarRow { depth: 0, key: key.clone(), name: expr.clone(), value, ty, has_children: reference > 0, expanded, scope: false });
+            out.push(VarRow {
+                depth: 0,
+                key: key.clone(),
+                name: expr.clone(),
+                value,
+                ty,
+                has_children: reference > 0,
+                expanded,
+                scope: false,
+            });
             if expanded && reference > 0 {
                 self.walk(reference, &key, 1, &mut out, &mut want);
             }
         }
         for (name, reference) in self.scopes.clone() {
             let expanded = self.expanded.contains(&name);
-            out.push(VarRow { depth: 0, key: name.clone(), name: name.clone(), value: String::new(), ty: String::new(), has_children: true, expanded, scope: true });
+            out.push(VarRow {
+                depth: 0,
+                key: name.clone(),
+                name: name.clone(),
+                value: String::new(),
+                ty: String::new(),
+                has_children: true,
+                expanded,
+                scope: true,
+            });
             if expanded {
                 self.walk(reference, &name, 1, &mut out, &mut want);
             }
@@ -343,7 +413,16 @@ impl Dap {
         for v in list {
             let key = format!("{prefix}/{}", v.name);
             let expanded = self.expanded.contains(&key);
-            out.push(VarRow { depth, key: key.clone(), name: v.name.clone(), value: v.value.clone(), ty: v.ty.clone(), has_children: v.reference > 0, expanded, scope: false });
+            out.push(VarRow {
+                depth,
+                key: key.clone(),
+                name: v.name.clone(),
+                value: v.value.clone(),
+                ty: v.ty.clone(),
+                has_children: v.reference > 0,
+                expanded,
+                scope: false,
+            });
             if expanded && v.reference > 0 && depth < 12 {
                 self.walk(v.reference, &key, depth + 1, out, want);
             }
@@ -357,11 +436,20 @@ impl Dap {
         for msg in self.wire.drain() {
             match msg.get("type").and_then(Value::as_str) {
                 Some("response") => {
-                    let Some(req) = msg.get("request_seq").and_then(Value::as_i64).and_then(|s| self.pending.remove(&s)) else { continue };
+                    let Some(req) =
+                        msg.get("request_seq").and_then(Value::as_i64).and_then(|s| self.pending.remove(&s))
+                    else {
+                        continue;
+                    };
                     let ok = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
                     let body = msg.get("body").cloned().unwrap_or(Value::Null);
                     if !ok {
-                        let m = msg.get("message").and_then(Value::as_str).map(str::to_owned).or_else(|| body.pointer("/error/format").and_then(Value::as_str).map(str::to_owned)).unwrap_or_else(|| "request failed".into());
+                        let m = msg
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .or_else(|| body.pointer("/error/format").and_then(Value::as_str).map(str::to_owned))
+                            .unwrap_or_else(|| "request failed".into());
                         match req {
                             Req::Launch | Req::Initialize => {
                                 self.sys(format!("Cannot start the debugger: {m}"));
@@ -431,7 +519,20 @@ impl Dap {
                 }
             }
             Req::Threads => {
-                self.threads = body.get("threads").and_then(Value::as_array).map(|a| a.iter().map(|t| (t.get("id").and_then(Value::as_i64).unwrap_or(0), t.get("name").and_then(Value::as_str).unwrap_or_default().to_owned())).collect()).unwrap_or_default();
+                self.threads = body
+                    .get("threads")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|t| {
+                                (
+                                    t.get("id").and_then(Value::as_i64).unwrap_or(0),
+                                    t.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
             }
             Req::StackTrace => {
                 self.frames = body
@@ -455,11 +556,28 @@ impl Dap {
                 }
             }
             Req::Scopes => {
-                self.scopes = body.get("scopes").and_then(Value::as_array).map(|a| a.iter().map(|s| (s.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), s.get("variablesReference").and_then(Value::as_i64).unwrap_or(0))).collect()).unwrap_or_default();
+                self.scopes = body
+                    .get("scopes")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|s| {
+                                (
+                                    s.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                                    s.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let _ = self.rows();
             }
             Req::Variables(r) => {
-                let list = body.get("variables").and_then(Value::as_array).map(|a| a.iter().map(parse_var).collect()).unwrap_or_default();
+                let list = body
+                    .get("variables")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(parse_var).collect())
+                    .unwrap_or_default();
                 self.vars.insert(r, list);
             }
             Req::Evaluate(i) => {
@@ -567,4 +685,43 @@ impl Drop for Dap {
             self.stop();
         }
     }
+}
+
+#[test]
+#[ignore = "requires OSIRIS_TEST_PYTHON with debugpy installed"]
+fn debugpy_module_breakpoint() {
+    let py = PathBuf::from(std::env::var_os("OSIRIS_TEST_PYTHON").unwrap());
+    let root = std::env::temp_dir().join(super::runconfig::fresh_id());
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("qa_module.py");
+    std::fs::write(&file, "import os\nassert os.environ['QA_ENV']=='ok'\nprint('done')\n").unwrap();
+    let mut d = Dap::configured(
+        &py,
+        Path::new("qa_module"),
+        &[],
+        &root,
+        BTreeMap::from([(file, BTreeSet::from([2]))]),
+        Arc::new(|| {}),
+        &[("QA_ENV".into(), "ok".into())],
+        true,
+        true,
+        Some(&py),
+    )
+    .unwrap();
+    let mut stopped = false;
+    for _ in 0..500 {
+        d.poll();
+        if d.state == State::Stopped && !stopped {
+            stopped = true;
+            d.resume()
+        }
+        if !d.is_active() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let ended = !d.is_active();
+    d.stop();
+    let _ = std::fs::remove_dir_all(root);
+    assert!(stopped && ended, "stopped={stopped}, ended={ended}");
 }

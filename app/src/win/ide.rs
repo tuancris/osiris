@@ -32,6 +32,11 @@ pub struct Ide {
     pub debug_sel: usize,
     pub var_keys: Vec<String>,
     pub problem_list: Vec<(PathBuf, usize, usize)>,
+    /// Language server results for the code-navigation tool windows (Find Usages,
+    /// Structure, Hierarchy, Documentation); drained by their `Panel::poll`.
+    pub nav_events: Vec<lsp::Event>,
+    /// Bookmarked lines per file (kept by the Bookmarks tool window, painted in the gutter).
+    pub bookmarks: HashMap<PathBuf, std::collections::BTreeSet<usize>>,
 }
 
 fn is_ident(c: char) -> bool {
@@ -106,12 +111,63 @@ impl App {
         self.with_lsp(|l, p, r, c| l.definition(p, r, c));
     }
 
-    pub fn find_usages(&mut self) {
-        self.with_lsp(|l, p, r, c| l.references(p, r, c));
+    pub fn find_usages(&mut self) -> bool {
+        let mut sent=false;
+        self.with_lsp(|l, p, r, c| {l.references(p, r, c);sent=true;});
+        if !sent {self.flash("No language server for this file");}
+        sent
     }
 
     pub fn quick_doc(&mut self) {
         self.with_lsp(|l, p, r, c| l.hover(p, r, c));
+    }
+
+    /// The language server of the active file (started if needed) and the file.
+    fn active_lsp(&mut self) -> Option<(&'static str, PathBuf)> {
+        self.lsp_sync();
+        let path = self.doc()?.doc.path.clone()?;
+        let lang = lsp::language_id(&path)?;
+        self.ide.lsp.contains_key(lang).then_some((lang, path))
+    }
+
+    /// Asks for the outline of the active file; the server's name when sent.
+    pub fn lsp_document_symbols(&mut self) -> Option<&'static str> {
+        let (lang, path) = self.active_lsp()?;
+        let l = self.ide.lsp.get_mut(lang)?;
+        l.document_symbols(&path);
+        Some(l.name)
+    }
+
+    /// Hover at the caret for the Documentation tool window.
+    pub fn lsp_hover_doc(&mut self) -> bool {
+        let mut sent = false;
+        self.with_lsp(|l, p, r, c| {
+            l.hover_doc(p, r, c);
+            sent = true;
+        });
+        sent
+    }
+
+    /// `textDocument/prepareCallHierarchy` at the caret; Err explains why it can't run.
+    pub fn lsp_prepare_call_hierarchy(&mut self) -> Result<&'static str, String> {
+        let Some(path) = self.doc().and_then(|d| d.doc.path.clone()) else { return Err("Open a file and place the caret on a function".into()) };
+        let Some((lang, _)) = self.active_lsp() else {
+            return Err(format!("No language server for {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        };
+        let Some(od) = self.docs.get(self.active) else { return Err(String::new()) };
+        let Some(l) = self.ide.lsp.get_mut(lang) else { return Err(String::new()) };
+        if l.supports("callHierarchyProvider") == Some(false) {
+            return Err(format!("{} doesn't support the call hierarchy", l.name));
+        }
+        l.prepare_call_hierarchy(&path, &od.doc.rope, od.doc.caret);
+        Ok(l.name)
+    }
+
+    /// `callHierarchy/incomingCalls` for an item a server of `path`'s language returned.
+    pub fn lsp_incoming_calls(&mut self, path: &Path, item: serde_json::Value, token: u64) -> bool {
+        let Some(l) = lsp::language_id(path).and_then(|lang| self.ide.lsp.get_mut(lang)) else { return false };
+        l.incoming_calls(item, token);
+        true
     }
 
     pub fn lsp_saved(&mut self) {
@@ -226,8 +282,14 @@ impl App {
             self.ide.lsp.remove(k);
             self.ide.lsp_failed.insert(k);
         }
+        self.ide.nav_events.clear();
         for e in evs {
             match e {
+                lsp::Event::Symbols { .. } | lsp::Event::HoverDoc { .. } | lsp::Event::CallItems { .. } | lsp::Event::NavError { .. } => self.ide.nav_events.push(e),
+                lsp::Event::Locations { kind: lsp::LocKind::References, items } => {
+                    self.ide.nav_events.push(lsp::Event::Locations { kind: lsp::LocKind::References, items });
+                    self.show_tool(Tool::FindUsages);
+                }
                 lsp::Event::Diagnostics { path, items } => {
                     self.ide.diags.insert(path, items);
                 }
@@ -241,38 +303,15 @@ impl App {
                 lsp::Event::Hover { lines, .. } => {
                     self.ide.hover = (!lines.is_empty()).then_some(lines);
                 }
-                lsp::Event::Locations { kind, items } => {
-                    if items.len() == 1 || kind == lsp::LocKind::Definition {
-                        if let Some(l) = items.first() {
-                            let line = l.line as usize;
-                            let col16 = l.col;
-                            let path = l.path.clone();
-                            self.goto(&path, line, 0);
-                            if let Some(od) = self.doc_mut() {
-                                let p = lsp::from_lsp(&od.doc.rope, line as u32, col16);
-                                od.doc.caret = p;
-                                od.doc.anchor = p;
-                            }
-                        } else {
-                            self.flash("No definition found");
+                lsp::Event::Locations { kind:lsp::LocKind::Definition, items } => {
+                    if let Some(l)=items.first(){
+                        self.goto(&l.path,l.line as usize,0);
+                        if let Some(od)=self.doc_mut().filter(|d|d.doc.path.as_ref()==Some(&l.path)){
+                            let p=lsp::from_lsp(&od.doc.rope,l.line,l.col);
+                            od.doc.caret=p;
+                            od.doc.anchor=p;
                         }
-                    } else {
-                        let proj = self.project.clone().unwrap_or_default();
-                        let mut lines = vec![format!("{} usages", items.len())];
-                        for l in &items {
-                            let rel = l.path.strip_prefix(&proj).unwrap_or(&l.path);
-                            lines.push(format!("{}:{}:{}", rel.display(), l.line + 1, l.col + 1));
-                        }
-                        let con = self.runner.console.clone();
-                        let mut c = con.lock();
-                        c.title = "Find Usages".into();
-                        c.lines.clear();
-                        for s in lines {
-                            c.push(crate::model::run::Stream::System, s);
-                        }
-                        drop(c);
-                        self.bottom_tool = Some(Tool::Run);
-                    }
+                    } else {self.flash("No definition found");}
                 }
                 lsp::Event::Message(m) => self.flash(m),
                 lsp::Event::Progress(_) => {}

@@ -172,3 +172,6 @@ pub fn darken(svg: &[u8]) -> Vec<u8> {
     let s = String::from_utf8_lossy(svg);
     s.replace("#6C707E", "#CED0D6").replace("#6c707e", "#CED0D6").replace("#818594", "#B4B8BF").replace("#000000", "#DFE1E5").into_bytes()
 }
+
+pub const DB_LINK: Icon = icon!("expui/ide/externalLink");
+pub const DB_PASTE: Icon = icon!("expui/general/paste");

@@ -326,6 +326,16 @@ impl App {
         root.toggle();
         self.tree = Some(root);
         self.project = Some(dir.clone());
+        self.find_scope = None;
+        for tool in [Tool::DatabaseOutput, Tool::PythonConsole, Tool::PythonPackages, Tool::UnitTests] {
+            self.panels.remove(&tool);
+        }
+        self.ide.bookmarks.clear();
+        self.ide.diags.clear();
+        self.ide.lsp.clear();
+        self.ide.lsp_failed.clear();
+        self.ide.nav_events.clear();
+        self.panels.retain(|_, p| !p.as_any().is::<super::panels::Nav>());
         self.tree_sel = 0;
         self.tree_scroll = 0.0;
         self.docs.clear();

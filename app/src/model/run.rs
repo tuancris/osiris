@@ -2,9 +2,9 @@
 //! into a shared console buffer and wakes the UI through `notify`.
 
 use parking_lot::Mutex;
+use std::io::Write;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
 
@@ -18,6 +18,8 @@ pub enum Stream {
 pub struct Console {
     pub lines: Vec<(Stream, String)>,
     pub running: bool,
+    pub(super) generation: u64,
+    pub(super) pending: usize,
     pub title: String,
     /// Bumped whenever lines are appended, so the view can auto-scroll.
     pub revision: u64,
@@ -36,9 +38,10 @@ impl Console {
     }
 }
 
+pub type Launch = (PathBuf, Vec<String>, PathBuf, Vec<(String, String)>);
 pub struct Runner {
     pub console: Arc<Mutex<Console>>,
-    child: Arc<Mutex<Option<Child>>>,
+    children: Mutex<Vec<Arc<Mutex<Option<Child>>>>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
 }
 
@@ -47,8 +50,15 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 impl Runner {
     pub fn new() -> Self {
         Self {
-            console: Arc::new(Mutex::new(Console { lines: Vec::new(), running: false, title: String::new(), revision: 0 })),
-            child: Arc::new(Mutex::new(None)),
+            console: Arc::new(Mutex::new(Console {
+                lines: Vec::new(),
+                running: false,
+                generation: 0,
+                pending: 0,
+                title: String::new(),
+                revision: 0,
+            })),
+            children: Mutex::new(Vec::new()),
             stdin: Arc::new(Mutex::new(None)),
         }
     }
@@ -58,8 +68,10 @@ impl Runner {
     }
 
     pub fn stop(&self) {
-        if let Some(c) = self.child.lock().as_mut() {
-            let _ = c.kill();
+        for handle in self.children.lock().iter() {
+            if let Some(c) = handle.lock().as_mut() {
+                let _ = c.kill();
+            }
         }
     }
 
@@ -67,7 +79,15 @@ impl Runner {
         self.start_opts(title, program, args, cwd, &[], false, notify);
     }
 
-    pub fn start_env(&self, title: String, program: PathBuf, args: Vec<String>, cwd: &Path, env: &[(String, String)], notify: Notify) {
+    pub fn start_env(
+        &self,
+        title: String,
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: &Path,
+        env: &[(String, String)],
+        notify: Notify,
+    ) {
         self.start_opts(title, program, args, cwd, env, false, notify);
     }
 
@@ -76,8 +96,16 @@ impl Runner {
         let mut g = self.stdin.lock();
         match g.as_mut() {
             Some(w) => {
-                let ok = w.write_all(line.as_bytes()).and_then(|_| w.write_all(b"
-")).and_then(|_| w.flush()).is_ok();
+                let ok = w
+                    .write_all(line.as_bytes())
+                    .and_then(|_| {
+                        w.write_all(
+                            b"
+",
+                        )
+                    })
+                    .and_then(|_| w.flush())
+                    .is_ok();
                 if !ok {
                     *g = None;
                 }
@@ -93,91 +121,184 @@ impl Runner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn start_opts(&self, title: String, program: PathBuf, args: Vec<String>, cwd: &Path, env: &[(String, String)], interactive: bool, notify: Notify) {
+    pub fn start_opts(
+        &self,
+        title: String,
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: &Path,
+        env: &[(String, String)],
+        interactive: bool,
+        notify: Notify,
+    ) {
+        self.launch(title, vec![(String::new(), (program, args, cwd.into(), env.to_vec()))], interactive, notify)
+    }
+
+    pub fn launch(&self, title: String, jobs: Vec<(String, Launch)>, interactive: bool, notify: Notify) {
+        self.configured(title, jobs, interactive, notify, &[], Path::new("."))
+    }
+    pub fn configured(
+        &self,
+        title: String,
+        jobs: Vec<(String, Launch)>,
+        interactive: bool,
+        notify: Notify,
+        configs: &[super::runconfig::RunConfig],
+        root: &Path,
+    ) {
         self.stop();
+        self.children.lock().clear();
+        let generation;
         *self.stdin.lock() = None;
         {
             let mut c = self.console.lock();
             c.lines.clear();
             c.title = title;
-            c.running = true;
-            let cmd = std::iter::once(program.to_string_lossy().into_owned()).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
-            c.push(Stream::System, cmd);
+            c.generation += 1;
+            generation = c.generation;
+            c.pending = jobs.len();
+            c.running = c.pending > 0;
         }
-        let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(cwd).stdin(if interactive { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8");
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        match cmd.spawn() {
-            Err(e) => {
-                let mut c = self.console.lock();
-                c.push(Stream::Err, format!("Cannot start {}: {e}", program.display()));
-                c.running = false;
-                drop(c);
-                notify();
-            }
-            Ok(mut child) => {
-                *self.stdin.lock() = child.stdin.take();
-                let out = child.stdout.take();
-                let err = child.stderr.take();
-                *self.child.lock() = Some(child);
-                let pump = |r: Option<Box<dyn Read + Send>>, s: Stream| {
-                    let console = self.console.clone();
-                    let notify = notify.clone();
-                    std::thread::spawn(move || {
-                        let Some(r) = r else { return };
-                        let mut reader = BufReader::new(r);
-                        let mut buf = Vec::new();
-                        while reader.read_until(b'\n', &mut buf).map(|n| n > 0).unwrap_or(false) {
-                            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_owned();
-                            console.lock().push(s, line);
-                            notify();
-                            buf.clear();
-                        }
-                    })
-                };
-                let t1 = pump(out.map(|o| Box::new(o) as Box<dyn Read + Send>), Stream::Out);
-                let t2 = pump(err.map(|e| Box::new(e) as Box<dyn Read + Send>), Stream::Err);
-                let console = self.console.clone();
-                let child = self.child.clone();
-                std::thread::spawn(move || {
-                    let _ = t1.join();
-                    let _ = t2.join();
-                    // Poll instead of wait(): stop() must be able to take the lock to kill.
-                    let code = loop {
-                        let mut guard = child.lock();
-                        match guard.as_mut().map(|c| c.try_wait()) {
-                            Some(Ok(Some(status))) => {
-                                *guard = None;
-                                break status.code();
-                            }
-                            Some(Ok(None)) => {}
-                            _ => {
-                                *guard = None;
-                                break None;
-                            }
-                        }
-                        drop(guard);
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    };
-                    let mut c = console.lock();
-                    c.push(Stream::System, String::new());
-                    c.push(Stream::System, match code {
-                        Some(code) => format!("Process finished with exit code {code}"),
-                        None => "Process terminated".into(),
-                    });
-                    c.running = false;
+        for (name, (program, args, cwd, env)) in jobs {
+            let config = configs.iter().find(|c| c.name == name);
+            let path = |k: &str| {
+                config.and_then(|c| c.values.get(k)).filter(|s| !s.trim().is_empty()).map(|s| root.join(s.trim()))
+            };
+            let files = (|| -> std::io::Result<_> {
+                let input = path("$stdin").map(std::fs::File::open).transpose()?;
+                let output = path("$output")
+                    .map(|p| std::fs::OpenOptions::new().create(true).append(true).open(p))
+                    .transpose()?;
+                Ok((input, output.map(|f| Arc::new(Mutex::new(f)))))
+            })();
+            let (input, output) = match files {
+                Ok(f) => f,
+                Err(e) => {
+                    let mut c = self.console.lock();
+                    c.push(Stream::Err, format!("{name}: {e}"));
+                    c.pending -= 1;
+                    c.running = c.pending > 0;
                     drop(c);
                     notify();
-                });
+                    continue;
+                }
+            };
+            let prefix = if name.is_empty() || configs.len() == 1 { String::new() } else { format!("[{name}] ") };
+            let notify = notify.clone();
+            {
+                let mut c = self.console.lock();
+                let cmd = std::iter::once(program.to_string_lossy().into_owned())
+                    .chain(args.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                c.push(Stream::System, format!("{prefix}{cmd}"));
+            }
+            let mut cmd = Command::new(&program);
+            cmd.args(&args)
+                .current_dir(cwd)
+                .stdin(if let Some(f) = input {
+                    Stdio::from(f)
+                } else if interactive {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd.env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8");
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            match cmd.spawn() {
+                Err(e) => {
+                    let mut c = self.console.lock();
+                    c.push(Stream::Err, format!("{prefix}Cannot start {}: {e}", program.display()));
+                    c.pending -= 1;
+                    c.running = c.pending > 0;
+                    drop(c);
+                    notify();
+                }
+                Ok(mut child) => {
+                    *self.stdin.lock() = child.stdin.take();
+                    let out = child.stdout.take();
+                    let err = child.stderr.take();
+                    let child = Arc::new(Mutex::new(Some(child)));
+                    self.children.lock().push(child.clone());
+                    let pump = |r: Option<Box<dyn Read + Send>>, s: Stream| {
+                        let console = self.console.clone();
+                        let prefix = prefix.clone();
+                        let mut output = output.clone();
+                        let notify = notify.clone();
+                        std::thread::spawn(move || {
+                            let Some(r) = r else { return };
+                            let mut reader = BufReader::new(r);
+                            let mut buf = Vec::new();
+                            while reader.read_until(b'\n', &mut buf).map(|n| n > 0).unwrap_or(false) {
+                                if let Some(e) = output.as_ref().and_then(|f| f.lock().write_all(&buf).err()) {
+                                    console.lock().push(Stream::Err, format!("Log: {e}"));
+                                    output = None;
+                                }
+                                let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_owned();
+                                {
+                                    let mut c = console.lock();
+                                    if c.generation != generation {
+                                        break;
+                                    }
+                                    c.push(s, format!("{prefix}{line}"));
+                                }
+                                notify();
+                                buf.clear();
+                            }
+                        })
+                    };
+                    let t1 = pump(out.map(|o| Box::new(o) as Box<dyn Read + Send>), Stream::Out);
+                    let t2 = pump(err.map(|e| Box::new(e) as Box<dyn Read + Send>), Stream::Err);
+                    let console = self.console.clone();
+
+                    std::thread::spawn(move || {
+                        let _ = t1.join();
+                        let _ = t2.join();
+                        // Poll instead of wait(): stop() must be able to take the lock to kill.
+                        let code = loop {
+                            let mut guard = child.lock();
+                            match guard.as_mut().map(|c| c.try_wait()) {
+                                Some(Ok(Some(status))) => {
+                                    *guard = None;
+                                    break status.code();
+                                }
+                                Some(Ok(None)) => {}
+                                _ => {
+                                    *guard = None;
+                                    break None;
+                                }
+                            }
+                            drop(guard);
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        };
+                        let mut c = console.lock();
+                        if c.generation != generation {
+                            return;
+                        }
+                        c.push(Stream::System, String::new());
+                        c.push(
+                            Stream::System,
+                            match code {
+                                Some(code) => format!("{prefix}Process finished with exit code {code}"),
+                                None => format!("{prefix}Process terminated"),
+                            },
+                        );
+                        c.pending -= 1;
+                        c.running = c.pending > 0;
+                        drop(c);
+                        notify();
+                    });
+                }
             }
         }
     }
@@ -268,4 +389,38 @@ mod tests {
         assert_eq!(args[1], "-c");
         assert!(args[2].ends_with("odoo.conf"));
     }
+}
+
+#[test]
+fn compound_stop_restart_and_failed_spawn() {
+    let r = Runner::new();
+    let dir = std::env::temp_dir();
+    let job = |name: &str, script: &str| {
+        (name.to_owned(), (python_for(&dir), vec!["-c".into(), script.into()], dir.clone(), vec![]))
+    };
+    let notify: Notify = Arc::new(|| {});
+    let wait = |pred: &dyn Fn() -> bool| {
+        for _ in 0..250 {
+            if pred() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        r.stop();
+        panic!("timeout");
+    };
+    let slow = "import time; print('ready',flush=True);time.sleep(10)";
+    r.launch("group".into(), vec![job("a", slow), job("b", slow)], false, notify.clone());
+    wait(&|| r.console.lock().lines.iter().filter(|(_, l)| l.ends_with("] ready")).count() == 2);
+    r.stop();
+    wait(&|| !r.is_running());
+    r.launch("old".into(), vec![job("old", slow)], false, notify.clone());
+    let mut bad = job("bad", "");
+    bad.1.0 = dir.join("osiris-missing-command-12345.exe");
+    r.launch("new".into(), vec![bad, job("ok", "print(123)")], false, notify);
+    wait(&|| !r.is_running());
+    let c = r.console.lock();
+    assert!(c.lines.iter().any(|(_, l)| l == "[ok] 123"));
+    assert!(c.lines.iter().any(|(_, l)| l.starts_with("[bad] Cannot start")));
+    assert!(!c.lines.iter().any(|(_, l)| l.starts_with("[old]")));
 }

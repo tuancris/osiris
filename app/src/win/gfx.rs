@@ -48,6 +48,7 @@ pub enum Font {
     Ui13Bold,
     Ui12,
     Ui11,
+    Ui14,
     Ui15,
     Code,
     Code12,
@@ -146,6 +147,7 @@ impl Gfx {
             self.formats.insert(Font::Ui13Bold, mk(&self.ui_family, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
             self.formats.insert(Font::Ui12, mk(&self.ui_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Ui11, mk(&self.ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui14, mk(&self.ui_family, 14.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Ui15, mk(&self.ui_family, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;

@@ -63,6 +63,8 @@ pub trait Panel: Any {
 }
 
 pub trait Dialog: Any {
+    fn source_form(&self) -> bool { false }
+    fn floating(&self) -> Option<R> { None }
     fn title(&self) -> String;
     /// Preferred size in DIPs (clamped to the window).
     fn size(&self) -> (f32, f32);

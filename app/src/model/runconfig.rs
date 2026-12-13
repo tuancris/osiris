@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunConfig {
     pub name: String,
+    pub folder: String,
+    pub id: String,
+    pub compound: Vec<String>,
+    pub kind: String,
+    pub values: super::runtypes::Params,
     /// Script or module to run (relative to the project or absolute).
     pub script: String,
     /// Arguments, split like a shell would (quotes group words).
@@ -25,14 +30,24 @@ fn file(project: &Path) -> PathBuf {
 }
 
 pub fn load(project: Option<&Path>) -> Vec<RunConfig> {
+    read(project, "runConfigurations.json")
+}
+pub fn read(project: Option<&Path>, name: &str) -> Vec<RunConfig> {
     let Some(project) = project else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(file(project)) else { return Vec::new() };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(file(project).with_file_name(name)) else { return Vec::new() };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
     items
         .iter()
         .map(|v| RunConfig {
             name: s(v, "name"),
+            folder: s(v, "folder"),
+            id: s(v, "id"),
+            compound: serde_json::from_value(v["compound"].clone()).unwrap_or_default(),
+            kind: s(v, "kind"),
+            values: serde_json::from_value(v["values"].clone()).unwrap_or_default(),
             script: s(v, "script"),
             params: s(v, "params"),
             cwd: s(v, "cwd"),
@@ -45,16 +60,19 @@ pub fn load(project: Option<&Path>) -> Vec<RunConfig> {
 }
 
 pub fn save(project: &Path, configs: &[RunConfig]) -> std::io::Result<()> {
+    write(project, configs, "runConfigurations.json")
+}
+pub fn write(project: &Path, configs: &[RunConfig], name: &str) -> std::io::Result<()> {
     let arr: Vec<serde_json::Value> = configs
         .iter()
         .map(|c| {
             serde_json::json!({
-                "name": c.name, "script": c.script, "params": c.params, "cwd": c.cwd,
+                "name": c.name,"folder":c.folder,"id":c.id,"compound":c.compound, "kind":c.kind,"values":c.values, "script": c.script, "params": c.params, "cwd": c.cwd,
                 "interpreter": c.interpreter, "env": c.env, "module": c.module,
             })
         })
         .collect();
-    let p = file(project);
+    let p = file(project).with_file_name(name);
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -91,14 +109,186 @@ pub fn split_args(s: &str) -> Vec<String> {
 }
 
 pub fn parse_env(s: &str) -> Vec<(String, String)> {
-    s.split([';', '\n']).filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !k.is_empty()).collect()
+    s.split([';', '\n'])
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
 }
 
 impl RunConfig {
+    pub fn upgrade(&mut self) {
+        if !self.kind.is_empty() {
+            return;
+        }
+        self.kind = "python".into();
+        self.values = super::runtypes::Params::from([
+            ("mode".into(), if self.module { "module" } else { "script" }.into()),
+            (if self.module { "module" } else { "script" }.into(), self.script.clone()),
+            ("args".into(), self.params.clone()),
+            ("command".into(), self.interpreter.clone()),
+        ]);
+    }
+    pub fn launch(&self, project: &Path) -> Result<super::run::Launch, String> {
+        self.prepare(project, true)
+    }
+    pub fn resolve(&self, project: &Path) -> Result<super::run::Launch, String> {
+        self.prepare(project, false)
+    }
+    fn prepare(&self, project: &Path, launch: bool) -> Result<super::run::Launch, String> {
+        let (exe, args, cwd, mut env) = self.local(project)?;
+        if launch && let Some(files) = self.values.get("$envFiles").filter(|s| !s.trim().is_empty()) {
+            let paths: Vec<_> =
+                files.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| project.join(s)).collect();
+            let mut vars = ide_run::envfile::load(&paths, &std::env::vars().collect())
+                .map_err(|e| format!("Environment files: {e}"))?;
+            vars.extend(env);
+            env = vars.into_iter().collect();
+        }
+        let get = |k: &str| self.values.get(k).map(String::as_str).unwrap_or("").trim();
+        let mode = get("$target");
+        if mode.is_empty() || mode == "local" {
+            return Ok((exe, args, cwd, env));
+        }
+        use ide_core::remote_settings::{RunTarget, RunTargetKind as K};
+        use ide_remote::{docker, wsl};
+        let kind = match mode {
+            "docker" => K::Docker,
+            "compose" => K::Compose,
+            "wsl" => K::Wsl,
+            _ => return Err("Unknown run target".into()),
+        };
+        let name = get("$destination");
+        if name.is_empty() || name.starts_with('-') {
+            return Err("Specify the run target".into());
+        }
+        let target = RunTarget {
+            kind,
+            id: mode.into(),
+            name: name.into(),
+            image: name.into(),
+            service: name.into(),
+            distro: name.into(),
+            ..Default::default()
+        };
+        let command = if self.kind == "python" && super::runtypes::interpreter_choice(&self.values).is_empty() {
+            "python3".to_string()
+        } else {
+            exe.to_string_lossy().to_string()
+        };
+        let config = ide_run::RunConfig {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            command,
+            args,
+            cwd: Some(ide_core::IpcPath(cwd)),
+            env: env.into_iter().collect(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        let empty = std::collections::BTreeMap::new();
+        let result = if mode == "wsl" {
+            let linux = wsl::project_root(&target, project).map_err(|e| e.message)?;
+            wsl::wsl_config(
+                &config,
+                &target,
+                project,
+                &linux,
+                "wsl.exe",
+                &empty,
+                std::env::var("WSLENV").ok().as_deref(),
+            )
+        } else {
+            docker::container_config(
+                &config,
+                &docker::ContainerRun {
+                    target: &target,
+                    root: project,
+                    container_root: "/workspace",
+                    docker: "docker",
+                    endpoint_env: &empty,
+                    file_env: &empty,
+                    service_env: &empty,
+                    service_ports: &[],
+                    name: &docker::container_name(&self.id, &fresh_id()),
+                    user: None,
+                    debug: None,
+                    xdebug: None,
+                },
+            )
+        }
+        .map_err(|e| e.message)?;
+        Ok((
+            result.command.into(),
+            result.args,
+            result.cwd.map(|p| p.0).unwrap_or_else(|| project.into()),
+            result.env.into_iter().collect(),
+        ))
+    }
+    fn local(&self, project: &Path) -> Result<super::run::Launch, String> {
+        use super::runtypes::*;
+        if self.kind.is_empty() {
+            return Ok(self.command(project));
+        }
+        let ty = by_id(&self.kind).ok_or("Unknown configuration type")?;
+        for f in &ty.fields {
+            if f.required && (f.visible)(&self.values) && self.values.get(f.key).is_none_or(|s| s.trim().is_empty()) {
+                return Err(format!("{} is required", f.label));
+            }
+        }
+        let line = (ty.command_line)(&self.values).ok_or("No executable command")?;
+        if line.command.trim().is_empty() {
+            return Err("Command is required".into());
+        }
+        if ty.id == "shell" && self.values.get("mode").is_some_and(|m| m == "text") {
+            #[cfg(windows)]
+            let (shell, opts) = ("cmd.exe", vec!["/D".into(), "/S".into(), "/C".into(), line.command]);
+            #[cfg(not(windows))]
+            let (shell, opts) = ("/bin/sh", vec!["-c".into(), line.command]);
+            return Ok((shell.into(), opts, project.join(self.cwd.trim()), parse_env(&self.env)));
+        }
+        let exe = if ty.fields.iter().any(|f| f.control == Control::Interpreter)
+            && interpreter_choice(&self.values).is_empty()
+        {
+            super::run::python_for(project)
+        } else {
+            PathBuf::from(line.command)
+        };
+        let mut env = parse_env(&self.env);
+        for (key, value) in line.set_env {
+            env.retain(|(k, _)| k != key);
+            if let Some(v) = value {
+                env.push((key.into(), v))
+            }
+        }
+        let mut cwd = project.join(line.cwd.as_deref().unwrap_or(self.cwd.trim()));
+        let mut args = line.args;
+        if ty.id == "python" && self.values.get("mode").is_none_or(|v| v != "module") {
+            let path = project.join(self.values.get("script").ok_or("Missing script")?.trim());
+            if self.cwd.trim().is_empty() && path.file_name().is_some_and(|n| n == "odoo-bin") {
+                cwd = path.parent().unwrap_or(project).into()
+            }
+            let pos = self.values.get("runnerArgs").map_or(0, |v| parse_args(v).len());
+            *args.get_mut(pos).ok_or("Missing script argument")? = path.to_string_lossy().into_owned();
+        }
+        Ok((exe, args, cwd, env))
+    }
     /// (interpreter, args, cwd, env) to start this configuration.
     pub fn command(&self, project: &Path) -> (PathBuf, Vec<String>, PathBuf, Vec<(String, String)>) {
-        let python = if self.interpreter.trim().is_empty() { super::run::python_for(project) } else { PathBuf::from(self.interpreter.trim()) };
-        let script = if Path::new(&self.script).is_absolute() { PathBuf::from(&self.script) } else { project.join(&self.script) };
+        let python = if self.interpreter.trim().is_empty() {
+            super::run::python_for(project)
+        } else {
+            PathBuf::from(self.interpreter.trim())
+        };
+        let script = if Path::new(&self.script).is_absolute() {
+            PathBuf::from(&self.script)
+        } else {
+            project.join(&self.script)
+        };
         let mut args = Vec::new();
         if self.module {
             args.push("-m".to_string());
@@ -129,7 +319,10 @@ mod tests {
 
     #[test]
     fn splits_like_a_shell() {
-        assert_eq!(split_args(r#"-c odoo.conf -u "my module" -d db"#), vec!["-c", "odoo.conf", "-u", "my module", "-d", "db"]);
+        assert_eq!(
+            split_args(r#"-c odoo.conf -u "my module" -d db"#),
+            vec!["-c", "odoo.conf", "-u", "my module", "-d", "db"]
+        );
         assert_eq!(split_args("  "), Vec::<String>::new());
         assert_eq!(split_args(r#"--name="" x"#), vec!["--name=", "x"]);
     }
@@ -143,7 +336,13 @@ mod tests {
     fn round_trips() {
         let dir = std::env::temp_dir().join(format!("osiris-rc-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let c = RunConfig { name: "odoo".into(), script: "odoo-bin".into(), params: "-c odoo.conf".into(), module: false, ..Default::default() };
+        let c = RunConfig {
+            name: "odoo".into(),
+            script: "odoo-bin".into(),
+            params: "-c odoo.conf".into(),
+            module: false,
+            ..Default::default()
+        };
         save(&dir, std::slice::from_ref(&c)).unwrap();
         assert_eq!(load(Some(&dir)), vec![c.clone()]);
         let (_, args, cwd, _) = c.command(&dir);
@@ -151,4 +350,189 @@ mod tests {
         assert_eq!(cwd, dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn legacy_python_preserves_launch() {
+        let dir = std::env::temp_dir();
+        for module in [false, true] {
+            let mut c = RunConfig {
+                name: "legacy".into(),
+                script: if module { "pytest" } else { "src/odoo-bin" }.into(),
+                params: r#"-c "my config.conf""#.into(),
+                interpreter: "custom-python".into(),
+                env: "TEST=yes".into(),
+                module,
+                ..Default::default()
+            };
+            let expected = c.command(&dir);
+            c.upgrade();
+            assert_eq!(c.resolve(&dir).unwrap(), expected);
+        }
+    }
+    #[test]
+    fn npm_requires_script_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("osiris-npm-{}", std::process::id()));
+        let ty = super::super::runtypes::by_id("npm").unwrap();
+        let mut c = RunConfig { name: "web".into(), kind: "npm".into(), values: (ty.defaults)(), ..Default::default() };
+        assert!(c.resolve(&dir).is_err());
+        c.values.insert("script".into(), "dev".into());
+        c.values.insert("packageDir".into(), "frontend".into());
+        save(&dir, &[c.clone()]).unwrap();
+        let loaded = load(Some(&dir));
+        assert_eq!(loaded, vec![c]);
+        let (exe, args, cwd, _) = loaded[0].resolve(&dir).unwrap();
+        assert_eq!(exe, PathBuf::from("npm"));
+        assert_eq!(args, ["run", "dev"]);
+        assert_eq!(cwd, dir.join("frontend"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+pub fn fresh_id() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    format!(
+        "{}-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+pub fn plan(all: &[RunConfig], root: usize, project: &Path) -> Result<Vec<(String, super::run::Launch)>, String> {
+    let mut state = vec![0; all.len()];
+    let mut stack = vec![(root, false)];
+    let mut jobs = vec![];
+    while let Some((i, exit)) = stack.pop() {
+        let c = all.get(i).ok_or("Missing configuration")?;
+        if exit {
+            state[i] = 2;
+            continue;
+        }
+        match state[i] {
+            2 => continue,
+            1 => return Err(format!("Circular reference to {}", c.name)),
+            _ => {}
+        }
+        state[i] = 1;
+        stack.push((i, true));
+        if c.kind == "compound" {
+            if c.compound.is_empty() {
+                return Err("Add at least one configuration".into());
+            }
+            for id in c.compound.iter().rev() {
+                let j = all
+                    .iter()
+                    .position(|x| !id.is_empty() && x.id == *id)
+                    .ok_or("Some configurations no longer exist")?;
+                stack.push((j, false));
+            }
+        } else {
+            jobs.push((c.name.clone(), c.resolve(project).map_err(|e| format!("{}: {e}", c.name))?));
+        }
+    }
+    Ok(jobs)
+}
+
+#[test]
+fn compound_order_validation_and_persistence() {
+    let dir = std::env::temp_dir().join(fresh_id());
+    let group = |id: &str, ids: &[&str]| RunConfig {
+        id: id.into(),
+        name: id.into(),
+        kind: "compound".into(),
+        compound: ids.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let leaf = |id: &str| RunConfig { id: id.into(), name: id.into(), script: "main.py".into(), ..Default::default() };
+    let mut all = vec![group("root", &["nested", "a"]), group("nested", &["b", "a"]), leaf("a"), leaf("b")];
+    all[2].name = "renamed".into();
+    save(&dir, &all).unwrap();
+    assert_eq!(load(Some(&dir)), all);
+    assert_eq!(plan(&all, 0, &dir).unwrap().iter().map(|j| j.0.as_str()).collect::<Vec<_>>(), ["b", "renamed"]);
+    for ids in [vec![], vec!["missing"], vec!["root"], vec!["nested"]] {
+        all[1] = group("nested", &ids);
+        assert!(plan(&all, 0, &dir).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn all_templates_persist_and_plan() {
+    let dir = std::env::temp_dir().join(fresh_id());
+    let mut configs = Vec::new();
+    for t in super::runtypes::all() {
+        let mut values = (t.defaults)();
+        for f in &t.fields {
+            if f.required && (f.visible)(&values) && values.get(f.key).is_none_or(String::is_empty) {
+                values.insert(f.key.into(), "example".into());
+            }
+        }
+        let mut c =
+            RunConfig { id: t.id.into(), name: t.label.into(), kind: t.id.into(), values, ..Default::default() };
+        c.folder = "Development".into();
+        if t.id == "compound" {
+            c.compound = vec!["program".into(), "python".into()]
+        }
+        configs.push(c);
+    }
+    assert_eq!(configs.len(), 28);
+    save(&dir, &configs).unwrap();
+    let loaded = load(Some(&dir));
+    assert_eq!(loaded, configs);
+    for (i, c) in loaded.iter().enumerate() {
+        let jobs = plan(&loaded, i, &dir).unwrap_or_else(|e| panic!("{}: {e}", c.kind));
+        assert_eq!(jobs.len(), if c.kind == "compound" { 2 } else { 1 });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn run_target_and_template() {
+    let dir = std::env::temp_dir().join(fresh_id());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = RunConfig { name: "Python".into(), kind: "python".into(), id: "py".into(), ..Default::default() };
+    c.values.insert("script".into(), "app.py".into());
+    c.values.insert("$target".into(), "docker".into());
+    assert!(c.resolve(&dir).is_err());
+    c.values.insert("$destination".into(), "python:3.12".into());
+    let (exe, args, _, _) = c.resolve(&dir).unwrap();
+    assert_eq!(exe, PathBuf::from("docker"));
+    assert!(args.iter().any(|a| a == "python:3.12"));
+    c.values.insert("$target".into(), "wsl".into());
+    c.values.insert("$destination".into(), "Ubuntu".into());
+    assert_eq!(c.resolve(&dir).unwrap().0, PathBuf::from("wsl.exe"));
+    write(&dir, &[c.clone()], "runTemplates.json").unwrap();
+    assert_eq!(read(Some(&dir), "runTemplates.json"), vec![c]);
+    assert!(load(Some(&dir)).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+#[test]
+fn run_redirect_and_env() {
+    use super::run::Runner;
+    let dir = std::env::temp_dir().join(fresh_id());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.py"), "import os;print(input(),os.environ['A'],os.environ['B'])").unwrap();
+    std::fs::write(dir.join("in"), "test").unwrap();
+    std::fs::write(dir.join(".env"), "A=1\nB=2").unwrap();
+    let mut c = RunConfig { name: "Python".into(), kind: "python".into(), env: "B=3".into(), ..Default::default() };
+    for (k, v) in [("script", "app.py"), ("$envFiles", ".env"), ("$stdin", "in"), ("$output", "log")] {
+        c.values.insert(k.into(), v.into());
+    }
+    let runner = Runner::new();
+    runner.configured(
+        "test".into(),
+        vec![(c.name.clone(), c.launch(&dir).unwrap())],
+        false,
+        std::sync::Arc::new(|| {}),
+        &[c],
+        &dir,
+    );
+    for _ in 0..300 {
+        if !runner.is_running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("log")).unwrap().trim(), "test 1 3");
+    let _ = std::fs::remove_dir_all(dir);
 }

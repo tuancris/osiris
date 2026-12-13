@@ -565,6 +565,10 @@ impl App {
         let gutter = self.gutter_width();
         let text_x = body.x + gutter + 1.0 + 4.0;
         self.text_x = text_x;
+        // Bookmarks: the tool window loads local project state into `ide.bookmarks` on first use.
+        if !self.panels.contains_key(&Tool::Bookmarks) {
+            self.with_panel(Tool::Bookmarks, |p, app| p.poll(app));
+        }
         let Some(od) = self.docs.get(self.active) else { return };
         let d = &od.doc;
         let lines = d.line_count();
@@ -583,6 +587,11 @@ impl App {
         let diags = d.path.as_ref().and_then(|p| self.ide.diags.get(p));
         let bps = d.path.as_ref().and_then(|p| self.ide.breakpoints.get(p));
         let exec = self.ide.exec_line.as_ref().filter(|(p, _)| d.path.as_ref() == Some(p)).map(|(_, l)| *l);
+        let marks = d.path.as_ref().and_then(|p| self.ide.bookmarks.get(p));
+        const BOOKMARK: icons::Icon = icons::Icon {
+            light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/bookmarks/bookmark.svg")),
+            dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/bookmarks/bookmark_dark.svg"))),
+        };
         for i in 0..(view_lines.ceil() as usize + 1) {
             let line = first + i;
             if line >= lines {
@@ -601,6 +610,9 @@ impl App {
                 self.gfx.fill(R::new(body.x + gutter * 0.0 + 1.0, y, body.w - 1.0, line_h), (t.danger & 0xffff_ff00) | 0x30);
                 let d = (line_h * 0.55).round();
                 self.gfx.fill_round(R::new(body.x + gutter - 4.0 - 16.0 + (16.0 - d) / 2.0, y + (line_h - d) / 2.0, d, d), d / 2.0, t.danger);
+            }
+            if marks.is_some_and(|s| s.contains(&line)) && !bps.is_some_and(|s| s.contains(&line)) {
+                self.gfx.icon(BOOKMARK, t.dark, body.x + gutter - 4.0 - 16.0 + 1.0, y + (line_h - 14.0) / 2.0, 14.0);
             }
             // Line number, right-aligned in the number column.
             let num_w = gutter - 4.0 - 16.0;
@@ -1152,19 +1164,28 @@ impl App {
         let w = w.min(self.width - 40.0);
         let h = h.min(self.height - 60.0);
         let r = R::new(((self.width - w) / 2.0).round(), ((self.height - h) / 2.0).max(TITLE_H / 2.0).round(), w, h);
+        let floating = d.floating();
+        let r = floating.map_or(r, |p| R::new(
+            if p.w == 0. { r.x } else { p.x.clamp(0., (self.width-w).max(0.)) },
+            if p.h == 0. { r.y } else { p.y.clamp(0., (self.height-h).max(0.)) }, w,h));
+        let source_form = d.source_form();
+        let header = if source_form || floating.is_some() { 34. } else { 44. };
         for i in 1..=6 {
             let s = i as f32 * 2.0;
             self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 3.0, r.w + s, r.h + s), RADIUS + s / 2.0, 0x00000012);
         }
-        self.gfx.fill_round(r, RADIUS, t.popup);
+        self.gfx.fill_round(r, RADIUS, if source_form || floating.is_some(){t.island}else{t.popup});
         self.gfx.stroke_round(r, RADIUS, t.border_popup, 1.0);
         self.hit(r, Hit::DialogArea);
-        self.gfx.text(&title, R::new(r.x + 16.0, r.y, r.w - 60.0, 44.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-        let close = R::new(r.r() - 38.0, r.y + 10.0, 24.0, 24.0);
+        if floating.is_some() {
+            self.hit(R::new(r.x,r.y,r.w,header),Hit::Dialog(super::runconfigs::MOVE));
+        }
+        self.gfx.text(&title, R::new(r.x + 16.0, r.y, r.w - 60.0, header), Font::Ui13Bold, t.fg_strong, Align::Left);
+        let close = R::new(r.r() - 38.0, r.y + (header-24.)/2., 24.0, 24.0);
         self.button_bg(close, Hit::DialogClose, 6.0);
         self.gfx.icon(icons::CLOSE, t.dark, close.x + 4.0, close.y + 4.0, 16.0);
         self.hit(close, Hit::DialogClose);
-        let body = R::new(r.x, r.y + 44.0, r.w, r.h - 44.0);
+        let body = R::new(r.x, r.y + header, r.w, r.h - header);
         self.with_dialog(|d, app| d.paint(app, body));
     }
 

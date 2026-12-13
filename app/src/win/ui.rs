@@ -21,6 +21,7 @@ pub struct TextField {
     pub caret: usize,
     pub anchor: usize,
     pub password: bool,
+    pub large: bool,
     pub multiline: bool,
     pub placeholder: String,
     pub scroll_x: f32,
@@ -232,7 +233,7 @@ impl TextField {
 
     /// Places the caret for a click in a field painted at `r`.
     pub fn click(&mut self, app: &App, r: R, x: f32, y: f32, shift: bool, clicks: u32) {
-        let font = Font::Ui13;
+        let font = if self.large { Font::Ui14 } else { Font::Ui13 };
         let (ls, le) = if self.multiline {
             let line = (((y - r.y - 4.0 + self.scroll_y) / 20.0).max(0.0)) as usize;
             let mut ls = 0;
@@ -273,9 +274,9 @@ impl App {
     /// A bordered text field. `focused` draws the accent border and the caret.
     pub fn ui_field(&mut self, f: &mut TextField, r: R, focused: bool, hit: Hit) {
         let t = self.theme;
-        self.gfx.fill_round(r, 4.0, if t.dark { 0x1e1f22ff } else { 0xffffffff });
+        self.gfx.fill_round(r, 4.0, t.input_bg);
         self.gfx.stroke_round(r, 4.0, if focused { t.accent } else { t.border_popup }, if focused { 2.0 } else { 1.0 });
-        let font = Font::Ui13;
+        let font = if f.large { Font::Ui14 } else { Font::Ui13 };
         let inner = R::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
         self.gfx.clip(R::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0));
         if f.text.is_empty() && !f.placeholder.is_empty() {
@@ -347,7 +348,7 @@ impl App {
             self.gfx.fill_round(r, 4.0, if hot { (t.accent & 0xffffff00) | 0xe0 } else { t.accent });
             self.gfx.text(label, r, Font::Ui13, 0xffffffff, Align::Center);
         } else {
-            self.gfx.fill_round(r, 4.0, if hot { t.toolbar_hover } else if t.dark { 0x2b2d30ff } else { 0xffffffff });
+            self.gfx.fill_round(r, 4.0, if hot { t.toolbar_hover } else { t.button_bg });
             self.gfx.stroke_round(r, 4.0, t.border_popup, 1.0);
             self.gfx.text(label, r, Font::Ui13, if enabled { t.fg_strong } else { t.fg_faint }, Align::Center);
         }
@@ -375,7 +376,7 @@ impl App {
                 self.gfx.fill(R::new(b.x + 6.0 + i as f32, b.y + 9.0 - i as f32, 2.0, 2.0), 0xffffffff);
             }
         } else {
-            self.gfx.fill_round(b, 3.0, if t.dark { 0x1e1f22ff } else { 0xffffffff });
+            self.gfx.fill_round(b, 3.0, t.input_bg);
             self.gfx.stroke_round(b, 3.0, if self.hover_is(hit) { t.accent } else { t.border_popup }, 1.0);
         }
         let lw = self.gfx.measure(label, Font::Ui13);
@@ -388,7 +389,7 @@ impl App {
     /// A combo box face (open a menu on click with `open_menu_below`).
     pub fn ui_combo(&mut self, r: R, text: &str, hit: Hit) {
         let t = self.theme;
-        self.gfx.fill_round(r, 4.0, if self.hover_is(hit) { t.toolbar_hover } else if t.dark { 0x2b2d30ff } else { 0xffffffff });
+        self.gfx.fill_round(r, 4.0, if self.hover_is(hit) { t.toolbar_hover } else { t.button_bg });
         self.gfx.stroke_round(r, 4.0, t.border_popup, 1.0);
         self.gfx.text(text, R::new(r.x + 8.0, r.y, r.w - 30.0, r.h), Font::Ui13, t.fg_strong, Align::Left);
         self.gfx.icon(icons::CHEVRON_DOWN, t.dark, r.r() - 22.0, r.y + (r.h - 16.0) / 2.0, 16.0);
@@ -633,3 +634,4 @@ impl Grid {
         }
     }
 }
+
