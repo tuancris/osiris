@@ -29,6 +29,9 @@ memchr = "2"
 ide-analysis.workspace = true
 ide-db.workspace = true
 ide-ssh.workspace = true
+ide-vcs.workspace = true
+ide-terminal.workspace = true
+vte = "0.15"
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
