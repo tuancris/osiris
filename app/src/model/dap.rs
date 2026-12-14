@@ -118,7 +118,7 @@ fn quiet(c: &mut std::process::Command) -> &mut std::process::Command {
 }
 
 #[cfg(windows)]
-fn short_path(path: &Path) -> Option<String> {
+pub(crate) fn short_path(path: &Path) -> Option<String> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buf = vec![0u16; 1024];
@@ -131,7 +131,7 @@ fn short_path(path: &Path) -> Option<String> {
     (n > 0 && n < buf.len()).then(|| std::ffi::OsString::from_wide(&buf[..n]).to_string_lossy().into_owned()).filter(|s| s.is_ascii())
 }
 #[cfg(not(windows))]
-fn short_path(_: &Path) -> Option<String> {
+pub(crate) fn short_path(_: &Path) -> Option<String> {
     None
 }
 
@@ -393,6 +393,164 @@ impl Dap {
         d.path_map = path_map;
         Ok(d)
     }
+    /// A debug-only configuration (OpenIDEA's `remoteAttachConfig` / `browserLaunchConfig`):
+    /// attach to a process listening for a debugger, or listen for one that connects.
+    pub fn attach(
+        kind: &str,
+        pp: &super::runtypes::Params,
+        root: &Path,
+        python: &Path,
+        just_my_code: bool,
+        breakpoints: Breakpoints,
+        notify: Notify,
+    ) -> std::io::Result<Dap> {
+        use super::adapters as ad;
+        use super::runtypes::{browser_url, host_of, port_of};
+        let get = |k: &str| pp.get(k).map(|s| s.trim().to_owned()).unwrap_or_default();
+        let join = |p: String| -> PathBuf {
+            let p = p.trim_start_matches("./").to_owned();
+            if p.is_empty() || p == "." { root.to_path_buf() } else { root.join(p) }
+        };
+        // Local root ↔ remote root when the paths differ on the two machines.
+        let map = (!get("remoteRoot").is_empty()).then(|| (join(get("localRoot")), get("remoteRoot")));
+        let host = host_of(pp);
+        let title;
+        let (wire, launch, id, exe): (Wire, Value, &str, PathBuf) = match kind {
+            "python-remote" => {
+                let port = port_of(pp, 5678);
+                title = format!("{host}:{port}");
+                let mut l = json!({"name":"Osiris","type":"python","request":"attach","justMyCode":just_my_code,"redirectOutput":true});
+                if let Some((local, remote)) = &map {
+                    l["pathMappings"] = json!([{"localRoot": local, "remoteRoot": remote}]);
+                }
+                (Wire::connect(&host, port, notify)?, l, "debugpy", python.to_path_buf())
+            }
+            "python-debug-server" => {
+                let port = port_of(pp, 5678);
+                let loopback = matches!(host.as_str(), "localhost" | "::1" | "[::1]") || host.starts_with("127.");
+                let listen = if loopback { if host.starts_with("127.") { host.clone() } else { "127.0.0.1".into() } } else { "0.0.0.0".into() };
+                title = format!("{listen}:{port}");
+                let mut env = vec![("PYTHONIOENCODING", "utf-8".to_owned())];
+                if let Some(lib) = ad::debugpy_path(python)? {
+                    env.push(("PYTHONPATH", lib.to_string_lossy().into_owned()));
+                }
+                let wire = Wire::spawn(python, &["-m".into(), "debugpy.adapter".into()], root, &env, notify)?;
+                let mut l = json!({"name":"Osiris","type":"python","request":"attach","listen":{"host":listen,"port":port},"redirectOutput":true,"justMyCode":just_my_code});
+                if let Some((local, remote)) = &map {
+                    l["pathMappings"] = json!([{"localRoot": local, "remoteRoot": remote}]);
+                }
+                (wire, l, "debugpy", python.to_path_buf())
+            }
+            "go-remote" => {
+                let port = port_of(pp, 2345);
+                title = format!("{host}:{port}");
+                let mut l = json!({"name":"Osiris","type":"go","request":"attach","mode":"remote"});
+                if let Some((local, remote)) = &map {
+                    l["substitutePath"] = json!([{"from": local, "to": remote}]);
+                }
+                (Wire::connect(&host, port, notify)?, l, "go", PathBuf::from("dlv"))
+            }
+            "godot-attach" => {
+                let port = port_of(pp, 6006);
+                title = format!("Godot {host}:{port}");
+                let l = json!({"name":"Osiris","type":"godot","request":"attach","project":root});
+                (Wire::connect(&host, port, notify)?, l, "godot", PathBuf::from("godot"))
+            }
+            "node-remote" | "js-browser" => {
+                let server = ad::js_debug()?;
+                let node = ad::node()?;
+                let wire = Wire::spawn(&node, &[server.display().to_string(), "0".into(), "127.0.0.1".into()], root, &[], notify)?;
+                let l = if kind == "node-remote" {
+                    let port = port_of(pp, 9229);
+                    title = format!("Node.js {host}:{port}");
+                    let mut l = json!({"name":"Osiris","type":"pwa-node","request":"attach","address":host,"port":port,"continueOnAttach":true,
+                        "skipFiles": if just_my_code { json!(["<node_internals>/**", "**/node_modules/**"]) } else { json!([]) }});
+                    if let Some((local, remote)) = &map {
+                        l["localRoot"] = json!(local);
+                        l["remoteRoot"] = json!(remote);
+                        l["autoAttachChildProcesses"] = json!(false);
+                    }
+                    if pp.get("restart").is_some_and(|v| v == "true") {
+                        l["restart"] = json!(true);
+                    }
+                    l
+                } else {
+                    let url = browser_url(&get("url")).ok_or_else(|| std::io::Error::other("Enter an http, https or file URL"))?;
+                    title = url.clone();
+                    let web_root = join(get("webRoot"));
+                    let ty = if get("browser") == "edge" { "pwa-msedge" } else { "pwa-chrome" };
+                    let mut l = json!({"name":"Osiris","type":ty,"request":"launch","url":url,"webRoot":web_root,
+                        "skipFiles": if just_my_code { json!(["**/node_modules/**"]) } else { json!([]) }});
+                    // Tests run the browser headless (`$runtimeArgs` is not a form field).
+                    if let Some(a) = pp.get("$runtimeArgs") {
+                        l["runtimeArgs"] = json!(super::runtypes::parse_args(a));
+                    }
+                    l
+                };
+                let id = if kind == "node-remote" { "pwa-node" } else { "pwa-chrome" };
+                (wire, l, id, node)
+            }
+            "php-remote" => {
+                let server = ad::php_debug()?;
+                let node = ad::node()?;
+                let port = port_of(pp, 9003);
+                title = format!("Xdebug :{port}");
+                let wire = Wire::spawn(&node, &[server.display().to_string()], root, &[], notify)?;
+                let mut l = json!({"name":"Osiris","type":"php","request":"launch","port":port});
+                if let Some((local, remote)) = &map {
+                    l["pathMappings"] = json!({ remote.clone(): local });
+                }
+                (wire, l, "php", node)
+            }
+            "remote-jvm" => {
+                if pp.get("mode").is_some_and(|m| m == "listen") {
+                    return Err(std::io::Error::other("Listen to remote JVM is not available yet; start the JVM with server=y and use Attach"));
+                }
+                let home = ad::java_bridge()?;
+                let java = ad::java("java")?;
+                let port = port_of(pp, 5005);
+                title = format!("JVM {host}:{port}");
+                let module = join(get("module"));
+                let roots: Vec<PathBuf> = ["src/main/java", "src/test/java", "src/main/kotlin", "src"]
+                    .iter()
+                    .map(|r| module.join(r))
+                    .filter(|r| r.is_dir())
+                    .take(3)
+                    .collect();
+                let roots = if roots.is_empty() { vec![module.clone()] } else { roots };
+                let cp = std::env::join_paths([home.clone(), home.join("*")]).map_err(std::io::Error::other)?;
+                let sp = std::env::join_paths(&roots).map_err(std::io::Error::other)?;
+                let wire = Wire::spawn(
+                    &java,
+                    &["-cp".into(), cp.to_string_lossy().into_owned(), "OsirisJava".into()],
+                    root,
+                    &[("OSIRIS_JAVA_SOURCEPATH", sp.to_string_lossy().into_owned())],
+                    notify,
+                )?;
+                let l = json!({"name":"Osiris","type":"java","request":"attach","hostName":host,"port":port,"projectName":"","sourcePaths":roots,"timeout":10000});
+                (wire, l, "java", java)
+            }
+            "unity-editor" => return Err(std::io::Error::other("Debugger is not available")),
+            _ => return Err(std::io::Error::other("Unsupported debug configuration")),
+        };
+        let console = Arc::new(Mutex::new(Console {
+            lines: Vec::new(),
+            running: true,
+            generation: 0,
+            pending: 0,
+            title: title.clone(),
+            revision: 0,
+        }));
+        console.lock().push(
+            Stream::System,
+            match kind {
+                "python-debug-server" => format!("Waiting for process connection on {title}…"),
+                "php-remote" => format!("Listening for Xdebug on port {}", port_of(pp, 9003)),
+                _ => format!("Connecting to {title}"),
+            },
+        );
+        Self::begin(wire, launch, breakpoints, console, &exe, id)
+    }
     fn begin(
         wire: Wire,
         launch: Value,
@@ -433,7 +591,7 @@ impl Dap {
             json!({
                 "clientID": "osiris", "clientName": "Osiris", "adapterID": id, "locale": "en",
                 "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-                "supportsStartDebuggingRequest": id=="pwa-node", "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false,
+                "supportsStartDebuggingRequest": matches!(id, "pwa-node" | "pwa-chrome"), "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false,
                 "supportsProgressReporting": false, "supportsInvalidatedEvent": false
             }),
             Req::Initialize,
@@ -793,7 +951,7 @@ impl Dap {
                     let s = self.seq;
                     self.seq += 1;
                     if command == "startDebugging"
-                        && self.launch["type"] == "pwa-node"
+                        && matches!(self.launch["type"].as_str(), Some("pwa-node" | "pwa-chrome" | "pwa-msedge"))
                         && self.parent.is_none()
                         && msg["arguments"]["configuration"]["__pendingTargetId"].is_string()
                     {
@@ -807,7 +965,8 @@ impl Dap {
                             self.launch = msg["arguments"]["configuration"].clone();
                             self.launch["request"] = msg["arguments"]["request"].clone();
                             self.configured = false;
-                            self.request("initialize",json!({"clientID":"osiris","adapterID":"pwa-node","linesStartAt1":true,"columnsStartAt1":true,"pathFormat":"path","supportsStartDebuggingRequest":true}),Req::Initialize);
+                            let adapter = self.launch["type"].as_str().unwrap_or("pwa-node").to_owned();
+                            self.request("initialize",json!({"clientID":"osiris","adapterID":adapter,"linesStartAt1":true,"columnsStartAt1":true,"pathFormat":"path","supportsStartDebuggingRequest":true}),Req::Initialize);
                             continue;
                         }
                     }
@@ -1177,7 +1336,7 @@ fn e2e_install_and_debug_every_language() {
             "delve" => wanted("go"),
             _ => wanted("python"),
         };
-        if need {
+        if need && std::env::var_os("OSIRIS_E2E_REUSE").is_none() {
             let t0 = std::time::Instant::now();
             super::adapters::install(t, &|l| eprintln!("[install {t}] {l}")).unwrap_or_else(|e| panic!("install {t}: {e}"));
             eprintln!("[install {t}] done in {:?}", t0.elapsed());
@@ -1275,4 +1434,269 @@ fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(&p, to.join(e.file_name())).unwrap();
         }
     }
+}
+
+#[cfg(test)]
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// [`drive`] for attach sessions: the debuggee is a separate process, and a listening
+/// session (Xdebug, debugpy listen) outlives it, so the session is stopped once it exits.
+#[cfg(test)]
+fn drive_attached(mut d: Dap, file: &str, line: usize, child: &mut std::process::Child) {
+    d.add_watch(if file.ends_with(".php") { "$answer" } else { "answer" }.into());
+    let mut stops = 0;
+    let mut exited = None;
+    for _ in 0..3000 {
+        for e in d.poll() {
+            eprintln!("{file}: {e:?}");
+        }
+        if d.state == State::Stopped && d.watches[0].1.is_some() {
+            eprintln!("{file}: stopped ({}) at {}", d.stop_reason, d.frames[d.frame].line);
+            assert_eq!(d.frames[d.frame].line as usize, line + 1 + stops, "{file}");
+            assert_eq!(d.watches[0].1.as_ref().unwrap().value, if stops == 0 { "41" } else { "42" }, "{file}");
+            stops += 1;
+            if stops == 1 { d.step_over() } else { d.resume() }
+        }
+        if exited.is_none() {
+            exited = child.try_wait().unwrap();
+        }
+        if stops == 2 && exited.is_some() {
+            d.stop();
+            break;
+        }
+        if !d.is_active() && stops < 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    assert!(stops == 2, "{file}: stops={stops} {:?}", d.wire.last_stderr());
+    assert!(exited.is_some_and(|s| s.success()), "{file}: debuggee {exited:?}");
+}
+
+#[test]
+#[ignore = "end-to-end: needs OSIRIS_DATA with the adapters and python/go/node/php/java on PATH"]
+fn e2e_attach_every_kind() {
+    use std::process::{Command, Stdio};
+    assert!(std::env::var_os("OSIRIS_DATA").is_some(), "set OSIRIS_DATA");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("fixtures").join("osiris-dap");
+    let root = std::env::temp_dir().join(format!("osiris-attach-{}", std::process::id())).join("dự án thử");
+    copy_dir(&src, &root);
+    let only = std::env::var("OSIRIS_E2E_ONLY").unwrap_or_default();
+    let wanted = |k: &str| only.is_empty() || only.split(',').any(|o| o == k);
+    let python = PathBuf::from(std::env::var("OSIRIS_E2E_PYTHON").unwrap_or_else(|_| "python".into()));
+    let pp = |kv: &[(&str, String)]| -> super::runtypes::Params { kv.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() };
+    let bps = |f: &str, l: usize| BTreeMap::from([(root.join(f), BTreeSet::from([l]))]);
+    let wait_port = |port: u16| {
+        for _ in 0..300 {
+            // Bind instead of connect: debugpy and Xdebug clients take the first connection.
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("nothing listens on {port}");
+    };
+    let mut failed = Vec::new();
+    let mut check = |name: &str, f: &dyn Fn()| {
+        if !wanted(name) {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        eprintln!("=== {name}: {} in {:?}", if r.is_ok() { "PASS" } else { "FAIL" }, t0.elapsed());
+        if r.is_err() {
+            failed.push(name.to_owned());
+        }
+    };
+    let debugpy_env = || super::adapters::debugpy_path(&python).unwrap().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    check("python-remote", &|| {
+        let port = free_port();
+        let mut child = Command::new(&python)
+            .args(["-m", "debugpy", "--listen", &format!("127.0.0.1:{port}"), "--wait-for-client", "probe.py"])
+            .env("PYTHONPATH", debugpy_env())
+            .current_dir(&root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_port(port);
+        let d = Dap::attach("python-remote", &pp(&[("host", "127.0.0.1".into()), ("port", port.to_string())]), &root, &python, true, bps("probe.py", 1), Arc::new(|| {}))
+            .unwrap();
+        drive_attached(d, "probe.py", 1, &mut child);
+    });
+    check("python-debug-server", &|| {
+        let port = free_port();
+        std::fs::write(
+            root.join("connect.py"),
+            format!("import debugpy; debugpy.connect(('127.0.0.1', {port})); debugpy.wait_for_client()\nanswer = 41\nanswer += 1\nprint(answer)\n"),
+        )
+        .unwrap();
+        let d = Dap::attach("python-debug-server", &pp(&[("host", "localhost".into()), ("port", port.to_string())]), &root, &python, true, bps("connect.py", 2), Arc::new(|| {}))
+            .unwrap();
+        let mut d = d;
+        // The adapter listens once it has the attach request.
+        for _ in 0..200 {
+            d.poll();
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut child = Command::new(&python).arg("connect.py").env("PYTHONPATH", debugpy_env()).current_dir(&root).stdout(Stdio::null()).spawn().unwrap();
+        drive_attached(d, "connect.py", 2, &mut child);
+    });
+    check("go-remote", &|| {
+        let port = free_port();
+        let dlv = super::adapters::dlv().unwrap();
+        let mut child = Command::new(dlv)
+            .args(["debug", "--headless", &format!("--listen=127.0.0.1:{port}"), "--api-version=2", "--accept-multiclient", "main.go"])
+            .current_dir(&root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_port(port);
+        let d = Dap::attach("go-remote", &pp(&[("host", "127.0.0.1".into()), ("port", port.to_string())]), &root, &python, true, bps("main.go", 4), Arc::new(|| {}))
+            .unwrap();
+        drive_go(d, &mut child);
+    });
+    check("node-remote", &|| {
+        let port = free_port();
+        let node = super::adapters::node().unwrap();
+        let mut child = Command::new(node).arg(format!("--inspect-brk=127.0.0.1:{port}")).arg("test.js").current_dir(&root).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        wait_port(port);
+        let d = Dap::attach("node-remote", &pp(&[("host", "127.0.0.1".into()), ("port", port.to_string())]), &root, &python, true, bps("test.js", 1), Arc::new(|| {}))
+            .unwrap();
+        drive_attached(d, "test.js", 1, &mut child);
+    });
+    check("php-remote", &|| {
+        let port = free_port();
+        let mut d = Dap::attach("php-remote", &pp(&[("port", port.to_string())]), &root, &python, true, bps("probe.php", 2), Arc::new(|| {})).unwrap();
+        for _ in 0..200 {
+            d.poll();
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let php = super::adapters::php().unwrap();
+        let mut child = Command::new(php)
+            .args(["-dxdebug.mode=debug", "-dxdebug.start_with_request=yes", "-dxdebug.client_host=127.0.0.1", &format!("-dxdebug.client_port={port}"), "probe.php"])
+            .current_dir(&root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        drive_attached(d, "probe.php", 2, &mut child);
+    });
+    check("remote-jvm", &|| {
+        let port = free_port();
+        let javac = super::adapters::java("javac").unwrap();
+        assert!(Command::new(javac).args(["-g", "-d", "jvm-out", "Probe.java"]).current_dir(&root).status().unwrap().success());
+        let java = super::adapters::java("java").unwrap();
+        let mut child = Command::new(java)
+            .arg(format!("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port}"))
+            .args(["-cp", "jvm-out", "Probe"])
+            .current_dir(&root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let d = Dap::attach("remote-jvm", &pp(&[("host", "127.0.0.1".into()), ("port", port.to_string()), ("mode", "attach".into())]), &root, &python, true, bps("Probe.java", 3), Arc::new(|| {}))
+            .unwrap();
+        drive_attached(d, "Probe.java", 3, &mut child);
+    });
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// Go Remote: Delve's headless server ends with the program, so the session ends with it.
+#[cfg(test)]
+fn drive_go(d: Dap, child: &mut std::process::Child) {
+    drive(d, "main.go", 4);
+    for _ in 0..100 {
+        if child.try_wait().unwrap().is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+}
+
+#[test]
+#[ignore = "end-to-end: needs OSIRIS_DATA with js-debug, node on PATH and Edge or Chrome"]
+fn e2e_browser_debug() {
+    let root = std::env::temp_dir().join(format!("osiris-web-{}", std::process::id())).join("dự án thử");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("app.js"), "let answer = 41;\nanswer += 1;\nconsole.log(answer);\n").unwrap();
+    std::fs::write(root.join("index.html"), "<!doctype html><script src=\"app.js\"></script>\n").unwrap();
+    let url = format!("file:///{}", root.join("index.html").to_string_lossy().replace('\\', "/"));
+    let browser = std::env::var("OSIRIS_E2E_BROWSER").unwrap_or_else(|_| "edge".into());
+    let pp: super::runtypes::Params = [("url", url), ("browser", browser), ("$runtimeArgs", "--headless=new".into())]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    let bps = BTreeMap::from([(root.join("app.js"), BTreeSet::from([1]))]);
+    let mut d = Dap::attach("js-browser", &pp, &root, Path::new("python"), true, bps, Arc::new(|| {})).unwrap();
+    d.add_watch("answer".into());
+    let mut stops = 0;
+    for _ in 0..3000 {
+        for e in d.poll() {
+            eprintln!("web: {e:?}");
+        }
+        if d.state == State::Stopped && d.watches[0].1.is_some() {
+            assert_eq!(d.frames[d.frame].line, 2 + stops);
+            assert_eq!(d.watches[0].1.as_ref().unwrap().value, if stops == 0 { "41" } else { "42" });
+            stops += 1;
+            if stops == 1 { d.step_over() } else { d.resume() }
+        }
+        if stops == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    d.stop();
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    assert_eq!(stops, 2, "{:?}", d.wire.last_stderr());
+}
+
+#[test]
+#[ignore = "end-to-end: needs javac/java, and mvn on PATH for the Maven module"]
+fn e2e_java_application_build_run_debug() {
+    let root = std::env::temp_dir().join(format!("osiris-app-{}", std::process::id())).join("dự án thử");
+    let pkg = root.join("src").join("com").join("acme");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("Helper.java"), "package com.acme;\n\npublic class Helper {\n    static int base() { return 41; }\n}\n").unwrap();
+    std::fs::write(
+        pkg.join("Main.java"),
+        "package com.acme;\n\npublic class Main {\n    public static void main(String[] args) {\n        int answer = Helper.base();\n        answer++;\n        System.out.println(answer + \" \" + args.length);\n    }\n}\n",
+    )
+    .unwrap();
+    let run = crate::win::debugtools::java_build(&root, &root, false, "com.acme.Main", &|l| eprintln!("[build] {l}")).unwrap();
+    assert!(run.main_source.as_ref().is_some_and(|p| p.ends_with("Main.java")), "{run:?}");
+    // Run: the configuration's command line with the classpath resolved.
+    let c = super::runconfig::RunConfig {
+        kind: "application".into(),
+        values: [("mainClass", "com.acme.Main"), ("programArgs", "a b"), ("classpath", super::runtypes::CLASSPATH)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Default::default()
+    };
+    let (exe, mut args, cwd, _) = c.launch(&root).unwrap();
+    for a in &mut args {
+        if a == super::runtypes::CLASSPATH {
+            *a = run.classpath.clone();
+        }
+    }
+    let java = if exe == Path::new("java") { super::adapters::java("java").unwrap() } else { exe };
+    let out = std::process::Command::new(java).args(&args).current_dir(cwd).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42 2", "{}", String::from_utf8_lossy(&out.stderr));
+    // Debug: the main class's source with the module's classpath and roots.
+    let src = run.main_source.clone().unwrap();
+    let java = JavaProject { classpath: Some(run.classpath.clone()), source_roots: run.roots.clone(), main_class: Some("com.acme.Main".into()) };
+    let bps = BTreeMap::from([(src.clone(), BTreeSet::from([5]))]);
+    let d = Dap::compiled_with(&src, &[], &[], &root, bps, Arc::new(|| {}), &java).unwrap();
+    drive(d, "Main.java", 5);
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
 }

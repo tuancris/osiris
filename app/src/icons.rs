@@ -41,6 +41,7 @@ pub const TW_COMMIT: Icon = icon!("expui/toolwindows/commit@20x20");
 pub const TW_STRUCTURE: Icon = icon!("expui/toolwindows/structure@20x20");
 pub const TW_RUN: Icon = icon!("expui/toolwindows/run@20x20");
 pub const TW_TERMINAL: Icon = icon!("expui/toolwindows/terminal@20x20");
+pub const TERMINAL: Icon = icon!("expui/toolwindows/terminal");
 pub const TW_PROBLEMS: Icon = icon!("expui/toolwindows/problems@20x20");
 pub const TW_VCS: Icon = icon!("expui/toolwindows/vcs@20x20");
 pub const TW_NOTIFICATIONS: Icon = icon!("expui/toolwindows/notifications@20x20");
@@ -175,3 +176,35 @@ pub fn darken(svg: &[u8]) -> Vec<u8> {
 
 pub const DB_LINK: Icon = icon!("expui/ide/externalLink");
 pub const DB_PASTE: Icon = icon!("expui/general/paste");
+
+/// Icon of a run configuration type (`RunType::icon`), the SVGs OpenIDEA's
+/// "Add New Configuration" list uses.
+pub fn run_type(name: &str) -> Icon {
+    match name {
+        "python" => icon!("expui/fileTypes/python"),
+        "javascript" => icon!("expui/fileTypes/javaScript"),
+        "bun" => icon!("osiris/fileTypes/bun"),
+        "npm" => icon!("osiris/fileTypes/npm"),
+        "go" | "goTest" => icon!("osiris/fileTypes/go"),
+        "csharp" => icon!("expui/fileTypes/Csharp"),
+        "class" => icon!("expui/nodes/class"),
+        "java" | "binary" => icon!("expui/fileTypes/binaryData"),
+        "gradle" => icon!("expui/fileTypes/gradle"),
+        "maven" => icon!("expui/fileTypes/maven"),
+        "docker" => icon!("expui/fileTypes/docker"),
+        "ruby" => icon!("osiris/fileTypes/ruby"),
+        "php" => icon!("expui/language/php"),
+        "shell" => icon!("expui/fileTypes/shell"),
+        "compound" => icon!("expui/actions/runAll"),
+        "test" => icon!("expui/nodes/test"),
+        "tomcat" => icon!("osiris/runConfigurations/tomcat"),
+        "springBoot" => icon!("osiris/runConfigurations/springBoot"),
+        "attach" => icon!("expui/run/attachToProcess"),
+        "cpp" => icon!("expui/fileTypes/cpp"),
+        "swift" => icon!("expui/fileTypes/swiftLang"),
+        "godot" => icon!("osiris/fileTypes/gdscript"),
+        "chrome" => icon!("osiris/browsers/chrome", light_only),
+        "flutter" => icon!("osiris/brands/flutter", light_only),
+        _ => RUN,
+    }
+}

@@ -15,6 +15,7 @@ mod panel;
 mod panels;
 mod runconfigs;
 mod runchooser;
+mod typepicker;
 mod settings;
 mod sys;
 mod tools;
@@ -417,7 +418,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = dips(hwnd, pt.x, pt.y);
                 let r = with_app(|a| {
                     let maxr_x = a.width - 2.0 * CAPTION_W;
-                    if y < TITLE_H && x >= maxr_x && x < maxr_x + CAPTION_W {
+                    if a.dialog.is_none() && a.menu.is_none() && a.popup.is_none() && y < TITLE_H && x >= maxr_x && x < maxr_x + CAPTION_W {
                         HTMAXBUTTON
                     } else if a.is_caption(x, y) {
                         HTCAPTION
@@ -525,7 +526,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (px, py) = lparam_xy(lp);
                 let (x, y) = dips(hwnd, px, py);
                 let _ = ReleaseCapture();
-                let hit = with_app(|a| a.hit_at(x, y)).flatten();
+                let hit = with_app(|a| a.pressed.filter(|h| a.hit_at(x, y) == Some(*h))).flatten();
                 match hit {
                     Some(Hit::Minimize) => {
                         with_app(|a| a.pressed = None);
@@ -640,7 +641,17 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             WM_TIMER => {
                 match wp.0 {
                     TIMER_CARET => {
-                        with_app(|a| a.caret_on = !a.caret_on);
+                        with_app(|a| {
+                            a.caret_on = !a.caret_on;
+                            let term = tools::Tool::Terminal;
+                            if ![a.left_tool, a.right_tool, a.bottom_tool].contains(&Some(term)) {
+                                if let Some(p) = a.panels.get_mut(&term) {
+                                    if let Some(t) = p.as_any().downcast_mut::<terminal::Terminal>() {
+                                        t.hidden_tick();
+                                    }
+                                }
+                            }
+                        });
                     }
                     TIMER_HIGHLIGHT => {
                         let _ = KillTimer(Some(hwnd), TIMER_HIGHLIGHT);
@@ -767,6 +778,30 @@ fn native_tool_frames() {
                 a.width=w as f32;
                 a.height=h as f32;
                 a.gfx.resize(w,h);
+                a.open_config_chooser(runchooser::Mode::Select);
+                a.paint();
+                let rect = a.hit_rect(Hit::DialogArea);
+                assert!(rect.w > 0.);
+                a.on_mouse_down(rect.x+2., rect.y+2.);
+                a.on_mouse_up(rect.x+2., rect.y+2.);
+                assert!(a.dialog.is_some());
+                a.on_mouse_down(4., 200.);
+                a.on_mouse_up(4., 200.);
+                assert!(a.dialog.is_none());
+                a.open_dialog(Box::new(runconfigs::RunConfigsDialog::new(&a)));
+                a.paint();
+                let add = a.hit_rect(Hit::Dialog(3));
+                assert!(add.w > 0.);
+                a.on_mouse_down(add.x+5., add.y+5.);
+                a.on_mouse_up(add.x+5., add.y+5.);
+                a.paint();
+                assert!(a.hit_rect(Hit::Dialog(typepicker::H_SEARCH)).w > 0.);
+                for remaining in [true, false] {
+                    a.on_mouse_down(4., 200.);
+                    a.on_mouse_up(4., 200.);
+                    assert_eq!(a.dialog.is_some(), remaining);
+                    a.paint();
+                }
                 for t in Tool::ALL {
                     a.left_tool=None;
                     a.right_tool=None;
@@ -778,7 +813,7 @@ fn native_tool_frames() {
                     }
                     a.hits.clear();
                     a.paint();
-                    let r=a.hit_rect(Hit::PanelHeader(t));
+                    let r=a.hit_rect(if matches!(t, Tool::Commit | Tool::Terminal) { Hit::Panel(t, 1) } else { Hit::PanelHeader(t) });
                     assert!(r.w>0. && r.h>0. && r.x>=0. && r.r()<=a.width && r.b()<=a.height,"{} {w}",t.title());
                     assert!(a.hits.iter().all(|(r,_)|[r.x,r.y,r.w,r.h].iter().all(|x|x.is_finite())),"{}",t.title());
                 }
@@ -812,5 +847,60 @@ fn native_tool_frames() {
         assert!(!root.exists());
         DestroyWindow(h).unwrap();
         windows::Win32::System::Com::CoUninitialize();
+    }
+    terminal_header_flow();
+}
+
+/// The Terminal header as in OpenIDEA: tabs, New Tab (+), New Predefined Session (˅),
+/// Options (⋮); closing the last tab hides the tool window.
+#[cfg(test)]
+fn terminal_header_flow() {
+    use tools::Tool;
+    const T: Tool = Tool::Terminal;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris terminal test"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        a.project = Some(std::env::temp_dir());
+        let click = |a: &mut App, hit: Hit| {
+            a.hits.clear();
+            a.paint();
+            let r = a.hit_rect(hit);
+            assert!(r.w > 0., "{hit:?} not painted");
+            a.on_mouse_down(r.x + r.w / 2., r.y + r.h / 2.);
+            a.on_mouse_up(r.x + r.w / 2., r.y + r.h / 2.);
+        };
+        let shown = |a: &mut App, hit: Hit| {
+            a.hits.clear();
+            a.paint();
+            a.hit_rect(hit).w > 0.
+        };
+        a.show_tool(T);
+        assert!(shown(&mut a, Hit::Panel(T, 100)), "first tab");
+        assert!(!shown(&mut a, Hit::Panel(T, 101)));
+        // ˅ lists the installed shells and Settings.
+        click(&mut a, Hit::Panel(T, 4));
+        let labels: Vec<String> = a.menu.as_ref().expect("shell menu").items.iter().map(|i| i.label.clone()).collect();
+        assert!(labels.iter().any(|l| l.eq_ignore_ascii_case("powershell") || l.eq_ignore_ascii_case("cmd")), "{labels:?}");
+        assert_eq!(labels.last().map(String::as_str), Some("Settings"));
+        a.menu = None;
+        // ⋮ options.
+        click(&mut a, Hit::PanelAction(T, 5));
+        let labels: Vec<String> = a.menu.as_ref().expect("options menu").items.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels[0], "New Tab");
+        a.menu = None;
+        // + adds "Local (2)", × closes it.
+        click(&mut a, Hit::Panel(T, 1));
+        assert!(shown(&mut a, Hit::Panel(T, 101)), "second tab");
+        assert!(shown(&mut a, Hit::Panel(T, 201)), "close button on the selected tab");
+        click(&mut a, Hit::Panel(T, 201));
+        assert!(!shown(&mut a, Hit::Panel(T, 101)));
+        assert_eq!(a.bottom_tool, Some(T));
+        click(&mut a, Hit::Panel(T, 200));
+        assert_eq!(a.bottom_tool, None, "closing the last tab hides the Terminal");
+        let _ = DestroyWindow(h);
     }
 }

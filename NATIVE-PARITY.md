@@ -175,3 +175,17 @@ To rerun, copy fixtures/osiris-dap to a clean temporary directory. Set OSIRIS_DA
     dotnet build probe.csproj --disable-build-servers
 
 From the repository root run cargo test --locked -p osiris model::dap -- --ignored --test-threads=1. The probes check breakpoint location, Watch 41, Step Over, Watch 42 and Continue to termination. The separate Python probe checks a breakpoint and continuation. These exercise the Rust DAP client independently of the Windows UI. They do not cover every project type, remote debugging, exception handling or multiple simultaneous targets.
+
+## Win32 Run/Debug and Commit verification, 2026-12-13
+
+The configuration chooser lists configurations saved for the project. Use Edit Configurations and the plus button for the 46 registered types. Registration tests check the IDs, independently of runtime availability.
+
+The Win32 render test exercises an inside click, outside dismissal of Current File and two successive outside clicks for Add New Configuration and its parent. It runs in light and dark at two sizes. Windows caption buttons require matching press and release targets.
+
+Git tests use temporary repositories. Coverage includes nested roots, Unicode names, checked files, partial staging, rollback, stash with untracked files and selection of a literal bracketed filename. Push and external message generation were not exercised.
+
+Run the debugger integration tests with an isolated OSIRIS_DATA, matching SDKs on PATH, a temporary build cache and an empty OSIRIS_E2E_ONLY. Set OSIRIS_E2E_REUSE=1 to reuse previously provisioned test adapters. Unset it to exercise installation.
+
+    cargo test -p osiris model::dap::e2e_ -- --ignored --nocapture --test-threads=1
+
+Verified with existing test adapters in a Vietnamese path on Windows. Launch probes covered Python, JavaScript, TypeScript, Go, Java (including packages, Maven, Gradle), PHP, Ruby, C#, Rust, C and C++. Attach probes covered Python in both directions, Go, Node, PHP and JVM on loopback. A separate browser probe used Edge. The checks include breakpoint and step locations and Watch values 41 then 42. These results do not establish remote network, Godot, or every configuration type's runtime behavior.

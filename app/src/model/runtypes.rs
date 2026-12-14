@@ -8,6 +8,10 @@ use ide_run::RunConfig;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+mod more;
+pub use more::{CLASSPATH, TEST_CLASSPATH, debug_only, find_unreal_editor, junit_build_command, output, validate};
+pub use more::{browser_url, host_of, port_of};
+
 pub type Params = BTreeMap<String, String>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +33,8 @@ pub enum Control {
     Select(&'static [(&'static str, &'static str)]),
     /// The Python interpreter chooser: Project default, detected interpreters, Custom command.
     Interpreter,
+    /// Read-only text computed from the other values (`more::output(tag, params)`).
+    Output(&'static str),
 }
 
 pub struct Field {
@@ -355,7 +361,7 @@ const CELERY_MODES: &[(&str, &str)] = &[("worker", "Worker"), ("call", "Enqueue 
 const GO_SCOPES: &[(&str, &str)] = &[("package", "Package"), ("file", "File"), ("directory", "Directory")];
 
 fn builtin() -> Vec<RunType> {
-    vec![
+    let mut v = vec![
         // ---------------------------------------------------------- generic
         RunType {
             id: "shell",
@@ -1309,7 +1315,9 @@ fn builtin() -> Vec<RunType> {
             owns_cwd: false,
             debug_adapter: None,
         },
-    ]
+    ];
+    v.extend(more::types());
+    v
 }
 
 // ------------------------------------------------------------ labels / icons
@@ -1390,6 +1398,7 @@ pub fn kind_icon(kind: &str, is_test: bool) -> &'static str {
         "zig" => "zig",
         "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery" => "python",
         "docker-image" | "dockerfile" | "docker-compose" => "docker",
+        "junit" => "test",
         k => by_id(k).map(|t| t.icon).unwrap_or("terminal"),
     }
 }
@@ -1429,12 +1438,12 @@ mod tests {
     fn every_type_round_trips_its_defaults() {
         for t in all() {
             let d = (t.defaults)();
-            if t.id == "compound" {
-                assert!((t.command_line)(&d).is_none());
+            if t.id == "compound" || debug_only(t.id) || t.id == "xcode" {
+                assert!((t.command_line)(&d).is_none(), "{}", t.id);
                 continue;
             }
             let l = (t.command_line)(&d).unwrap_or_else(|| panic!("{} has no command line", t.id));
-            assert!(!l.command.is_empty() || t.id == "shell" || t.id == "program" || t.id == "jar-application" || t.id == "ruby", "{}", t.id);
+            assert!(!l.command.is_empty() || t.id == "shell" || t.id == "program" || t.id == "jar-application" || t.id == "ruby" || t.id == "unreal", "{}", t.id);
         }
         let ids: std::collections::BTreeSet<_> = all().iter().map(|t| t.id).collect();
         assert_eq!(ids.len(), all().len(), "duplicate type ids");

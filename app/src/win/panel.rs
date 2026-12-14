@@ -24,6 +24,11 @@ pub trait Panel: Any {
     fn actions(&self, _app: &App) -> Vec<(u32, Icon, &'static str)> {
         Vec::new()
     }
+    /// Paints its own title area in the header (e.g. content tabs) instead of the tool's
+    /// title; `header` is the whole header row. Return true when it did.
+    fn header(&mut self, _app: &mut App, _tool: Tool, _header: R) -> bool {
+        false
+    }
     /// Text after the title in the header (e.g. the selected data source).
     fn subtitle(&self, _app: &App) -> String {
         String::new()
@@ -63,6 +68,8 @@ pub trait Panel: Any {
 }
 
 pub trait Dialog: Any {
+    /// Consume the outside click if a nested popup was dismissed.
+    fn dismiss_child(&mut self) -> bool { false }
     fn chromeless(&self)->bool{false}
     fn source_form(&self) -> bool { false }
     fn floating(&self) -> Option<R> { None }

@@ -65,24 +65,12 @@ pub(super) fn debuggable(c: &RunConfig) -> bool {
             || (c.kind=="node" && c.values.get("nodeOptions").is_none_or(|v|v.trim().is_empty()) && c.values.get("interpreter").is_none_or(|v|matches!(v.trim(),"node"|"node.exe"|"")) && c.values.get("file").is_some_and(|p|matches!(p.rsplit('.').next(),Some("js"|"ts"|"cjs"|"mjs"|"mts"|"cts"))))
             || (c.kind=="go" && c.values.get("target").is_some_and(|v|v.ends_with(".go")) && c.values.get("toolArgs").is_none_or(|v|v.trim().is_empty()) && c.values.get("runAfterBuild").is_some_and(|v|v=="true"))
             || c.kind == "python" && c.values.get("runnerArgs").is_none_or(|v| v.trim().is_empty())
+            || (crate::model::runtypes::debug_only(&c.kind) && c.kind != "unity-editor")
+            || matches!(c.kind.as_str(), "application" | "spring-boot")
         }
 }
 fn icon(t: &RunType) -> icons::Icon {
-    icons::for_file(match t.icon {
-        "python" => "x.py",
-        "npm" => "package.json",
-        "javascript" | "bun" => "x.js",
-        "go" | "goTest" => "x.go",
-        "java" => "x.java",
-        "gradle" => "build.gradle",
-        "maven" => "pom.xml",
-        "docker" => "Dockerfile",
-        "ruby" => "x.rb",
-        "php" => "x.php",
-        "shell" => "x.sh",
-        "csharp" => "x.cs",
-        _ => return icons::RUN,
-    })
+    icons::run_type(t.icon)
 }
 struct Input {
     key: &'static str,
@@ -122,6 +110,7 @@ pub struct RunConfigsDialog {
     previews: Vec<Result<String, String>>,
     reveal: bool,
     row_count: usize,
+    picker: Option<super::typepicker::TypePicker>,
 }
 impl Drop for RunConfigsDialog {
     fn drop(&mut self) {
@@ -157,6 +146,12 @@ impl RunConfigsDialog {
                 }
                 if c.kind == "compound" {
                     return runconfig::plan(&self.configs, i, project).map(|_| String::new());
+                }
+                if let Some(e) = crate::model::runtypes::validate(&c.kind, &c.values) {
+                    return Err(e);
+                }
+                if crate::model::runtypes::debug_only(&c.kind) {
+                    return c.check_required().map(|_| String::new());
                 }
                 if self.checked.get(i) == Some(c)
                     && let Some(Ok(line)) = self.previews.get(i)
@@ -197,6 +192,7 @@ impl RunConfigsDialog {
             folder: None,
             reveal: true,
             row_count: 0,
+            picker: None,
             configs,
             sel: 0,
             fields: vec![],
@@ -237,8 +233,9 @@ impl RunConfigsDialog {
         if c.kind == "compound" {
             return;
         }
+        let attach_only = crate::model::runtypes::debug_only(&c.kind);
         let value = |k: &str| c.values.get(k).cloned().unwrap_or_default();
-        push(
+        if !attach_only { push(
             "$target",
             "Run on",
             Control::Select(&[
@@ -250,7 +247,7 @@ impl RunConfigsDialog {
             None,
             value("$target"),
             "",
-        );
+        ); }
         let target = value("$target");
         if !target.is_empty() {
             push(
@@ -311,7 +308,9 @@ impl RunConfigsDialog {
                 push(key, label, Control::Text, Some(Browse::File), value(key), "");
             }
         }
-        push("$env", "Environment variables", Control::Text, None, c.env.clone(), "KEY=value; OTHER=value");
+        if !attach_only {
+            push("$env", "Environment variables", Control::Text, None, c.env.clone(), "KEY=value; OTHER=value");
+        }
     }
     fn store(&mut self) {
         if let Some((kind, name)) = &mut self.folder {
@@ -333,7 +332,7 @@ impl RunConfigsDialog {
                     "$name" => c.name = v,
                     "$cwd" => c.cwd = v,
                     "$env" => c.env = v,
-                    _ if f.control == Control::Interpreter => {}
+                    _ if matches!(f.control, Control::Interpreter | Control::Output(_)) => {}
                     k if v.is_empty() && !c.values.contains_key(k) => {}
                     k => {
                         c.values.insert(k.into(), v);
@@ -405,7 +404,36 @@ impl RunConfigsDialog {
         }
     }
 }
+impl RunConfigsDialog {
+    /// A new configuration of type `t` (from the project's template when one is saved).
+    fn add_type(&mut self, app: &mut App, t: &RunType) {
+        if let Some(mut template) =
+            runconfig::read(app.project.as_deref(), "runTemplates.json").into_iter().find(|c| c.kind == t.id)
+        {
+            template.name = "Unnamed".into();
+            self.append(template);
+            return;
+        }
+        let mut values = (t.defaults)();
+        if t.id == "python" {
+            if let Some(p) =
+                app.doc().and_then(|d| d.doc.path.as_ref()).filter(|p| p.extension().is_some_and(|e| e == "py"))
+            {
+                values.insert("script".into(), p.to_string_lossy().into_owned());
+            }
+        }
+        self.append(RunConfig { name: "Unnamed".into(), kind: t.id.into(), values, ..Default::default() })
+    }
+}
 impl Dialog for RunConfigsDialog {
+    fn dismiss_child(&mut self) -> bool {
+        if self.picker.take().is_some() { return true; }
+        if let Some(parent) = self.parent.take() {
+            *self = *parent;
+            return true;
+        }
+        false
+    }
     fn title(&self) -> String {
         if self.parent.is_some() { "Edit Configuration Templates".into() } else { "Run/Debug Configurations".into() }
     }
@@ -623,6 +651,14 @@ impl Dialog for RunConfigsDialog {
                     };
                     app.ui_combo(r, label, id);
                 }
+                Control::Output(tag) => {
+                    let text = crate::model::runtypes::output(tag, &self.configs[self.sel].values);
+                    app.gfx.fill_round(r, 4., t.island);
+                    app.gfx.stroke_round(r, 4., t.border, 1.);
+                    app.gfx.clip(r.inset(8., 0.));
+                    app.gfx.text(&text, r.inset(8., 0.), Font::Code12, t.fg_secondary, Align::Left);
+                    app.gfx.unclip();
+                }
                 _ => {
                     app.ui_field(&mut f.field, r, self.focus == i, id);
                 }
@@ -694,7 +730,7 @@ impl Dialog for RunConfigsDialog {
             );
         }
         for (id, label, bx, bw, enabled) in [
-            (RUN, "     Run", body.x + 16., 76., selected && valid),
+            (RUN, "     Run", body.x + 16., 76., selected && valid && !self.configs.get(self.sel).is_some_and(|c| crate::model::runtypes::debug_only(&c.kind))),
             (
                 DEBUG,
                 "     Debug",
@@ -726,10 +762,25 @@ impl Dialog for RunConfigsDialog {
             }
         }
         app.hit(R::new(body.r() - 15., body.b() - 15., 18., 18.), Hit::Dialog(CORNER));
+        if let Some(p) = &mut self.picker {
+            p.paint(app);
+        }
     }
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         self.store();
         self.gesture = None;
+        if let Some(p) = &mut self.picker {
+            // Like a popup: a click elsewhere only closes it.
+            if id >= super::typepicker::H_SEARCH {
+                if let Some(t) = p.click(id) {
+                    self.picker = None;
+                    self.add_type(app, t);
+                }
+            } else {
+                self.picker = None;
+            }
+            return;
+        }
         if self.parent.is_some() {
             if id == CANCEL {
                 *self = *self.parent.take().unwrap();
@@ -819,16 +870,10 @@ impl Dialog for RunConfigsDialog {
             OK | APPLY | RUN | DEBUG => self.save(app, id),
             CANCEL => self.done = true,
             ADD => {
-                let mut items = vec![];
-                let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
-                for (i, t) in all().iter().enumerate() {
-                    let item = MenuItem::new(t.label, Action::Dialog(i as u32 + 100)).icon(icon(t));
-                    if let Some(g) = t.group { groups.entry(g).or_default().push(item) } else { items.push(item) }
-                }
-                for (g, v) in groups {
-                    items.push(MenuItem::sub(g, v))
-                }
-                app.open_menu(items, x, y + 10.);
+                // From the toolbar `+` the popup hangs under the button; from the empty
+                // state's link, under the link.
+                let at = if y < self.frame.y + 70. { (self.frame.x + 4., self.frame.y + 62.) } else { (x - 8., y + 12.) };
+                self.picker = Some(super::typepicker::TypePicker::new(app, at.0, at.1));
             }
             REMOVE if self.sel < self.configs.len() => {
                 let removed = self.configs.remove(self.sel);
@@ -916,25 +961,14 @@ impl Dialog for RunConfigsDialog {
             }
             self.load_fields()
         } else if let Some(t) = id.checked_sub(100).and_then(|i| all().get(i as usize)) {
-            if let Some(mut template) =
-                runconfig::read(app.project.as_deref(), "runTemplates.json").into_iter().find(|c| c.kind == t.id)
-            {
-                template.name = "Unnamed".into();
-                self.append(template);
-                return;
-            }
-            let mut values = (t.defaults)();
-            if t.id == "python" {
-                if let Some(p) =
-                    app.doc().and_then(|d| d.doc.path.as_ref()).filter(|p| p.extension().is_some_and(|e| e == "py"))
-                {
-                    values.insert("script".into(), p.to_string_lossy().into_owned());
-                }
-            }
-            self.append(RunConfig { name: "Unnamed".into(), kind: t.id.into(), values, ..Default::default() })
+            self.add_type(app, t)
         }
     }
     fn wheel(&mut self, _: &mut App, x: f32, _: f32, lines: f32) {
+        if let Some(p) = &mut self.picker {
+            p.wheel(lines);
+            return;
+        }
         if x < self.divider {
             self.left = self.left.saturating_add_signed(lines as isize).min(self.row_count.saturating_sub(1))
         } else {
@@ -942,6 +976,17 @@ impl Dialog for RunConfigsDialog {
         }
     }
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if let Some(p) = &mut self.picker {
+            match p.key(vk, m, app.hwnd) {
+                Err(()) => self.picker = None,
+                Ok(Some(t)) => {
+                    self.picker = None;
+                    self.add_type(app, t);
+                }
+                Ok(None) => {}
+            }
+            return true;
+        }
         let n = self.fields.len();
         match VIRTUAL_KEY(vk) {
             VK_M if m.alt && self.sel < self.configs.len() && self.folder.is_none() => {
@@ -982,9 +1027,16 @@ impl Dialog for RunConfigsDialog {
         }
     }
     fn char(&mut self, _: &mut App, ch: char) -> bool {
+        if let Some(p) = &mut self.picker {
+            p.char(ch);
+            return true;
+        }
         self.text_cursor(FIELD + self.focus as u32) && self.fields[self.focus].field.char(ch)
     }
     fn text_cursor(&self, id: u32) -> bool {
+        if self.picker.is_some() {
+            return id == super::typepicker::H_SEARCH;
+        }
         if self.parent.is_some() && id == FIELD {
             return false;
         }
@@ -1035,13 +1087,97 @@ impl App {
             }
             return;
         }
-        let (py, args, cwd, env) = match c.launch(&project) {
+        if debug_only(&c.kind) {
+            if !debug {
+                self.flash("Only Debug applies to this configuration");
+                return;
+            }
+            if let Some(e) = validate(&c.kind, &c.values).or_else(|| c.check_required().err()) {
+                self.flash(e);
+                return;
+            }
+            if let Some(mut d) = self.ide.dap.take() {
+                d.stop();
+            }
+            let python = crate::model::run::python_for(&project);
+            let just_my_code = !c.values.get("$library").is_some_and(|v| v == "true");
+            match Dap::attach(&c.kind, &c.values, &project, &python, just_my_code, self.ide.breakpoints.clone(), self.notify()) {
+                Ok(d) => {
+                    self.note_config_started(c);
+                    self.ide.dap = Some(d);
+                    self.bottom_tool = Some(Tool::Debug);
+                }
+                Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
+            }
+            return;
+        }
+        // JVM applications build first (Maven, Gradle or javac), then launch on the resolved classpath.
+        let mut java = None;
+        if matches!(c.kind.as_str(), "application" | "spring-boot") {
+            match super::debugtools::take_java(i) {
+                Some(j) => java = Some(j),
+                None => {
+                    if let Err(e) = c.check_required() {
+                        self.flash(e);
+                        return;
+                    }
+                    let module = c.values.get("module").map(|m| m.trim()).filter(|m| !m.is_empty()).map_or(project.clone(), |m| project.join(m));
+                    let test = c.values.get("classpath").is_some_and(|v| v == TEST_CLASSPATH);
+                    let main = c.values.get("mainClass").map(|m| m.trim().to_owned()).unwrap_or_default();
+                    self.build_java_config(i, debug, module, project.clone(), test, main);
+                    return;
+                }
+            }
+        }
+        let (py, mut args, cwd, env) = match c.launch(&project) {
             Ok(v) => v,
             Err(e) => {
                 self.flash(e);
                 return;
             }
         };
+        if let Some(j) = &java {
+            for a in &mut args {
+                if a == CLASSPATH || a == TEST_CLASSPATH {
+                    *a = j.classpath.clone();
+                }
+            }
+            // Past the Windows command-line limit the classpath goes to an @argfile (Java 9+).
+            if j.classpath.len() > 24_000 && c.values.get("shorten").is_none_or(|v| v.is_empty() || v == "argfile") {
+                if let Some(at) = args.iter().position(|a| a == "-cp") {
+                    let file = std::env::temp_dir().join(format!("osiris-cp-{}.txt", runconfig::fresh_id()));
+                    let text = format!("-cp\n\"{}\"", j.classpath.replace('\\', "\\\\"));
+                    if std::fs::write(&file, text).is_ok() {
+                        args.splice(at..at + 2, [format!("@{}", file.display())]);
+                    }
+                }
+            }
+            if debug {
+                let Some(src) = j.main_source.clone() else {
+                    self.flash("The main class's source is not in the module; Debug needs it");
+                    return;
+                };
+                if let Some(mut d) = self.ide.dap.take() {
+                    d.stop();
+                }
+                let main = c.values.get("mainClass").map(|m| m.trim().to_owned());
+                let mut prog = Vec::new();
+                if c.kind == "spring-boot" && let Some(p) = c.values.get("activeProfiles").filter(|p| !p.trim().is_empty()) {
+                    prog.push(format!("--spring.profiles.active={}", p.trim()));
+                }
+                prog.extend(parse_args(c.values.get("programArgs").map(String::as_str).unwrap_or("")));
+                let project_info = crate::model::dap::JavaProject { classpath: Some(j.classpath.clone()), source_roots: j.roots.clone(), main_class: main };
+                match Dap::compiled_with(&src, &prog, &env, &cwd, self.ide.breakpoints.clone(), self.notify(), &project_info) {
+                    Ok(d) => {
+                        self.note_config_started(c);
+                        self.ide.dap = Some(d);
+                        self.bottom_tool = Some(Tool::Debug);
+                    }
+                    Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
+                }
+                return;
+            }
+        }
         if debug && !debuggable(&c) {
             self.flash("Debug a local Python script, Node file with default options, Go file, dotnet DLL or absolute native .exe without stream redirection");
             return;

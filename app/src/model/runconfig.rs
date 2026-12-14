@@ -136,7 +136,46 @@ impl RunConfig {
         self.prepare(project, false)
     }
     fn prepare(&self, project: &Path, launch: bool) -> Result<super::run::Launch, String> {
-        let (exe, args, cwd, mut env) = self.local(project)?;
+        let (mut exe, mut args, cwd, mut env) = self.local(project)?;
+        if self.kind == "jar-application"
+            && let Some(at) = args.iter().position(|a| a == "-jar")
+            && let Some(jar) = args.get_mut(at + 1)
+            && !jar.is_ascii()
+        {
+            // java.exe reads argv in the ANSI code page; the short name survives it.
+            let path = cwd.join(&*jar);
+            if let Some(short) = super::dap::short_path(&path) {
+                *jar = short;
+            }
+        }
+        if launch && self.kind == "tomcat" {
+            let mut rc = ide_run::RunConfig {
+                id: if self.id.is_empty() { self.name.clone() } else { self.id.clone() },
+                name: self.name.clone(),
+                kind: "tomcat".into(),
+                cwd: Some(ide_core::IpcPath(cwd.clone())),
+                command: String::new(),
+                args: vec![],
+                env: env.iter().cloned().collect(),
+                detected: false,
+                is_test: false,
+                debug_adapter: None,
+                allow_parallel: false,
+                extras: Default::default(),
+            };
+            rc.extras.params = self.values.clone();
+            let cache = super::adapters::data_root().join("cache");
+            ide_run::tomcat::prepare(project, &cache, &mut rc).map_err(|e| e.message)?;
+            env = rc.env.into_iter().collect();
+            // `script_command` quotes the batch file for cmd; run it directly instead.
+            exe = rc
+                .extras
+                .params
+                .get("tomcatHome")
+                .map(|h| project.join(h.trim()).join("bin").join(if cfg!(windows) { "catalina.bat" } else { "catalina.sh" }))
+                .ok_or("Choose a Tomcat installation directory")?;
+            args = vec!["run".into()];
+        }
         if launch && let Some(files) = self.values.get("$envFiles").filter(|s| !s.trim().is_empty()) {
             let paths: Vec<_> =
                 files.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| project.join(s)).collect();
@@ -229,6 +268,16 @@ impl RunConfig {
             result.env.into_iter().collect(),
         ))
     }
+    /// Required fields of the form that are empty (visible ones only).
+    pub fn check_required(&self) -> Result<(), String> {
+        let Some(ty) = super::runtypes::by_id(&self.kind) else { return Ok(()) };
+        for f in &ty.fields {
+            if f.required && (f.visible)(&self.values) && self.values.get(f.key).is_none_or(|s| s.trim().is_empty()) {
+                return Err(format!("{} is required", f.label));
+            }
+        }
+        Ok(())
+    }
     fn local(&self, project: &Path) -> Result<super::run::Launch, String> {
         use super::runtypes::*;
         if self.kind.is_empty() {
@@ -274,6 +323,21 @@ impl RunConfig {
             }
             let pos = self.values.get("runnerArgs").map_or(0, |v| parse_args(v).len());
             *args.get_mut(pos).ok_or("Missing script argument")? = path.to_string_lossy().into_owned();
+        }
+        let mut exe = exe;
+        match ty.id {
+            "junit" => {
+                let (cmd, a) = super::runtypes::junit_build_command(&cwd, &args)?;
+                exe = PathBuf::from(cmd);
+                args = a;
+            }
+            "xcode" if !cfg!(target_os = "macos") => return Err("Xcode App configurations run on macOS with Xcode".into()),
+            "unreal" if exe.as_os_str() == "UnrealEditor.exe" => {
+                if let Some(found) = super::runtypes::find_unreal_editor() {
+                    exe = found;
+                }
+            }
+            _ => {}
         }
         Ok((exe, args, cwd, env))
     }
@@ -475,11 +539,18 @@ fn all_templates_persist_and_plan() {
         }
         configs.push(c);
     }
-    assert_eq!(configs.len(), 28);
+    assert_eq!(configs.len(), 46);
     save(&dir, &configs).unwrap();
     let loaded = load(Some(&dir));
     assert_eq!(loaded, configs);
     for (i, c) in loaded.iter().enumerate() {
+        // Debug-only kinds launch nothing; JUnit needs a Maven/Gradle module, Tomcat an
+        // installation and Xcode a Mac: each reports why instead of launching.
+        if super::runtypes::debug_only(&c.kind) || matches!(c.kind.as_str(), "junit" | "xcode") {
+            let e = plan(&loaded, i, &dir).err().unwrap_or_else(|| panic!("{} planned", c.kind));
+            assert!(!e.is_empty());
+            continue;
+        }
         let jobs = plan(&loaded, i, &dir).unwrap_or_else(|e| panic!("{}: {e}", c.kind));
         assert_eq!(jobs.len(), if c.kind == "compound" { 2 } else { 1 });
     }

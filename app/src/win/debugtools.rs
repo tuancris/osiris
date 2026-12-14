@@ -23,6 +23,25 @@ enum Outcome {
     InstallFailed(Missing, String),
     Built(Launch),
     BuildFailed(String, String),
+    /// A Java Application / Spring Boot configuration was built: run (or debug) it now.
+    Java(usize, bool, Result<JavaRun, String>),
+}
+
+/// What a built JVM application configuration launches with.
+#[derive(Clone, Debug, Default)]
+pub struct JavaRun {
+    pub classpath: String,
+    pub roots: Vec<PathBuf>,
+    /// The main class's source, for debugging (java-debug maps it back to the editor).
+    pub main_source: Option<PathBuf>,
+}
+
+/// The last build, taken by the `run_config` call that follows it.
+static JAVA_READY: Mutex<Option<(usize, JavaRun)>> = Mutex::new(None);
+
+pub fn take_java(index: usize) -> Option<JavaRun> {
+    let mut g = JAVA_READY.lock();
+    if g.as_ref().is_some_and(|(i, _)| *i == index) { g.take().map(|(_, j)| j) } else { None }
 }
 
 /// A build finished: what the debugger launches.
@@ -109,6 +128,14 @@ impl App {
         self.flash(if started { format!("Installing {}…", m.display) } else { "Another debugger job is running".into() });
     }
 
+    /// Builds the module of a JVM application configuration and resolves its classpath, the
+    /// way JetBrains IDEs build before launching; `run_config(index, debug)` runs again after.
+    pub fn build_java_config(&mut self, index: usize, debug: bool, module: PathBuf, project: PathBuf, test: bool, main: String) {
+        let label = format!("Building {}", module.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let started = spawn(self, label, move |p| Outcome::Java(index, debug, java_build(&module, &project, test, &main, p)));
+        self.flash(if started { "Building…" } else { "Another build is running" });
+    }
+
     /// Builds `file` with debug info, then debugs the result. `false` when `file` needs no build.
     pub fn build_then_debug(&mut self, file: &Path, project: &Path) -> bool {
         let Some(job) = build_job(file, project) else { return false };
@@ -163,6 +190,13 @@ pub fn poll(app: &mut App) {
             }
             Outcome::BuildFailed(label, log) => {
                 app.notice(format!("{label} failed"), log, 2, vec![]);
+            }
+            Outcome::Java(i, debug, Ok(run)) => {
+                *JAVA_READY.lock() = Some((i, run));
+                app.run_config(i, debug);
+            }
+            Outcome::Java(_, _, Err(log)) => {
+                app.notice("Build failed", log, 2, vec![]);
             }
         }
     }
@@ -331,6 +365,141 @@ impl BuildJob {
             }
         }
     }
+}
+
+fn find_up_any(from: &Path, stop: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
+    let mut dir = Some(from);
+    while let Some(d) = dir {
+        for n in names {
+            if d.join(n).is_file() {
+                return Some((d.to_path_buf(), if n.starts_with("pom") { "maven" } else { "gradle" }));
+            }
+        }
+        if d == stop {
+            break;
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+fn java_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if p.is_dir() {
+            if !name.starts_with('.') && !matches!(name.as_ref(), "target" | "build" | "out" | "node_modules") {
+                java_files(&p, out);
+            }
+        } else if name.ends_with(".java") {
+            out.push(p);
+        }
+    }
+}
+
+/// Builds `module` (Maven, Gradle, or plain `javac` into `.osiris/out`) and returns the
+/// runtime (or test) classpath with the module's source roots.
+pub fn java_build(module: &Path, project: &Path, test: bool, main: &str, progress: &(dyn Fn(String) + Sync)) -> Result<JavaRun, String> {
+    let roots_of = |dir: &Path| -> Vec<PathBuf> {
+        let v: Vec<PathBuf> = ["src/main/java", "src/test/java", "src/main/kotlin"].iter().map(|r| dir.join(r)).filter(|r| r.is_dir()).collect();
+        if v.is_empty() {
+            [dir.join("src"), dir.to_path_buf()].into_iter().find(|d| d.is_dir()).into_iter().collect()
+        } else {
+            v
+        }
+    };
+    let mut parts: Vec<PathBuf> = vec![];
+    let roots;
+    match find_up_any(module, project, &["pom.xml", "build.gradle", "build.gradle.kts"]) {
+        Some((dir, "maven")) => {
+            let cp_file = debug_dir().join(format!("maven-cp-{}-{}.txt", std::process::id(), crate::model::runconfig::fresh_id()));
+            let wrapper = dir.join(if cfg!(windows) { "mvnw.cmd" } else { "mvnw" });
+            let mvn = if wrapper.is_file() { wrapper } else { tool("mvn") };
+            run(
+                Command::new(mvn)
+                    .args(["-q", "-B", "-DskipTests", if test { "test-compile" } else { "compile" }, "dependency:build-classpath"])
+                    .arg(format!("-Dmdep.includeScope={}", if test { "test" } else { "runtime" }))
+                    .arg(format!("-Dmdep.outputFile={}", cp_file.display()))
+                    .current_dir(&dir),
+                progress,
+            )?;
+            let deps = std::fs::read_to_string(&cp_file).unwrap_or_default();
+            let _ = std::fs::remove_file(&cp_file);
+            if test {
+                parts.push(dir.join("target").join("test-classes"));
+            }
+            parts.push(dir.join("target").join("classes"));
+            parts.extend(std::env::split_paths(deps.trim()).filter(|p| !p.as_os_str().is_empty()));
+            roots = roots_of(&dir);
+        }
+        Some((dir, _)) => {
+            let init = debug_dir().join("osiris-classpath.gradle");
+            std::fs::write(&init, GRADLE_INIT).map_err(|e| e.to_string())?;
+            let wrapper = dir.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
+            let gradle = if wrapper.is_file() { wrapper } else { tool("gradle") };
+            let out = run(
+                Command::new(gradle)
+                    .args(["-q", "--console=plain", "--init-script"])
+                    .arg(&init)
+                    .args([if test { "testClasses" } else { "classes" }, "osirisClasspath"])
+                    .current_dir(&dir),
+                progress,
+            )?;
+            let cp = out.lines().find_map(|l| l.strip_prefix("OSIRIS_CP=")).unwrap_or("").trim().to_owned();
+            parts.extend(std::env::split_paths(&cp).filter(|p| !p.as_os_str().is_empty()));
+            roots = roots_of(&dir);
+        }
+        None => {
+            roots = roots_of(module);
+            let out = project.join(".osiris").join("out").join("production");
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            let mut libs: Vec<PathBuf> = vec![];
+            for lib in ["lib", "libs"] {
+                if let Ok(rd) = std::fs::read_dir(module.join(lib)) {
+                    libs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"))));
+                }
+            }
+            let mut files = vec![];
+            for r in &roots {
+                java_files(r, &mut files);
+            }
+            files.sort();
+            files.dedup();
+            if files.is_empty() {
+                return Err(format!("No Java sources in {}", module.display()));
+            }
+            // An @argfile keeps long source lists under the Windows command-line limit.
+            let args = debug_dir().join(format!("javac-{}.txt", crate::model::runconfig::fresh_id()));
+            let quote = |p: &Path| format!("\"{}\"", p.display().to_string().replace('\\', "/"));
+            let mut text = vec!["-g".to_string(), "-encoding".into(), "UTF-8".into(), "-d".into(), quote(&out)];
+            if !libs.is_empty() {
+                text.push("-cp".into());
+                text.push(quote(Path::new(&std::env::join_paths(&libs).map_err(|e| e.to_string())?)));
+            }
+            text.extend(files.iter().map(|f| quote(f)));
+            std::fs::write(&args, text.join("\n")).map_err(|e| e.to_string())?;
+            let javac = adapters::java("javac").map_err(|e| e.to_string())?;
+            let r = run(Command::new(javac).arg(format!("@{}", args.display())).current_dir(module), progress);
+            let _ = std::fs::remove_file(&args);
+            r?;
+            parts.push(out);
+            parts.extend(libs);
+        }
+    }
+    // java.exe reads its arguments in the ANSI code page: a Vietnamese folder name in -cp
+    // arrives as `?`. Such entries go by their 8.3 short names.
+    let parts: Vec<PathBuf> = parts
+        .into_iter()
+        .filter(|p| p.exists())
+        .map(|p| if p.to_string_lossy().is_ascii() { p } else { crate::model::dap::short_path(&p).map(PathBuf::from).unwrap_or(p) })
+        .collect();
+    let classpath = std::env::join_paths(&parts).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let rel = format!("{}.java", main.split('$').next().unwrap_or(main).replace('.', "/"));
+    let main_source = roots.iter().map(|r| r.join(&rel)).find(|p| p.is_file());
+    Ok(JavaRun { classpath, roots, main_source })
 }
 
 const GRADLE_INIT: &str = r#"allprojects {

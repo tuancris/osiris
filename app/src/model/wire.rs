@@ -128,10 +128,30 @@ impl Wire {
         Self::open(codelldb, &["--connect".into(), port.to_string()], cwd, &[], notify, Some(l))
     }
 
+    /// A debug adapter that is already listening (Delve headless, `debugpy --listen`, Godot's
+    /// editor): DAP straight over TCP, nothing spawned.
+    pub fn connect(host: &str, port: u16, notify: Notify) -> std::io::Result<Self> {
+        use std::net::ToSocketAddrs;
+        let host = host.trim_matches(['[', ']']);
+        let addrs: Vec<_> = (host, port).to_socket_addrs()?.collect();
+        let mut last = std::io::Error::other(format!("Cannot resolve {host}"));
+        for a in addrs {
+            match std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(5)) {
+                Ok(socket) => return Self::over(socket, notify),
+                Err(e) => last = e,
+            }
+        }
+        Err(std::io::Error::new(last.kind(), format!("Cannot connect to {host}:{port}: {last}")))
+    }
+
     pub fn js_child(&self) -> std::io::Result<Self> {
         let (addr, notify) = self.js.as_ref().unwrap();
         let addr = addr.lock().ok_or_else(|| std::io::Error::other("Node adapter not ready"))?;
         let socket = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))?;
+        Self::over(socket, notify.clone())
+    }
+
+    fn over(socket: std::net::TcpStream, notify: Notify) -> std::io::Result<Self> {
         socket.set_nodelay(true)?;
         let wire = Wire {
             js: None,

@@ -349,13 +349,16 @@ impl App {
 
     pub fn panel_header(&mut self, r: R, tool: Tool, buttons: &[(Hit, icons::Icon)]) {
         let t = self.theme;
-        let title = tool.title();
-        let tw = self.gfx.measure(title, Font::Ui13Bold);
-        let tr = R::new(r.x + 8.0, r.y + 8.5, tw + 8.0 + 16.0, 24.0);
-        self.button_bg(tr, Hit::PanelHeader(tool), 4.0);
-        self.gfx.text(title, R::new(tr.x + 4.0, tr.y, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-        self.gfx.icon(icons::CHEVRON_DOWN, t.dark, tr.x + 4.0 + tw + 2.0, tr.y + 6.0, 12.0);
-        self.hit(tr, Hit::PanelHeader(tool));
+        let custom = App::has_panel(tool) && self.with_panel(tool, |p, app| p.header(app, tool, r)).unwrap_or(false);
+        if !custom {
+            let title = tool.title();
+            let tw = self.gfx.measure(title, Font::Ui13Bold);
+            let tr = R::new(r.x + 8.0, r.y + 8.5, tw + 8.0 + 16.0, 24.0);
+            self.button_bg(tr, Hit::PanelHeader(tool), 4.0);
+            self.gfx.text(title, R::new(tr.x + 4.0, tr.y, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+            self.gfx.icon(icons::CHEVRON_DOWN, t.dark, tr.x + 4.0 + tw + 2.0, tr.y + 6.0, 12.0);
+            self.hit(tr, Hit::PanelHeader(tool));
+        }
         // Header actions fade in on hover, like the original.
         let inside = r.contains(self.mouse.0, self.mouse.1) && self.mouse.1 < r.y + HEADER_H;
         let mut bx = r.r() - 8.0 - 24.0;

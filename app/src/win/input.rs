@@ -159,6 +159,10 @@ impl App {
             self.menu_hover(d, i as usize);
         }
         let header_hover_changed = true; // header buttons fade with the pointer
+        if h != self.hover && h == Some(Hit::Stripe(Tool::Terminal)) {
+            // Start the shell while the pointer travels to the click.
+            self.panel::<super::terminal::Terminal, _>(Tool::Terminal, |t, a| t.prewarm(a));
+        }
         if h != self.hover || header_hover_changed {
             self.hover = h;
             return true;
@@ -180,8 +184,17 @@ impl App {
             self.pressed = None;
             return Command::Repaint;
         }
-        if self.dialog.is_some() && h.is_none() {
-            return Command::Repaint;
+        if self.dialog.is_some() && matches!(h, None | Some(Hit::DialogArea | Hit::DialogClose)) {
+            if self.dialog.as_mut().is_some_and(|d| d.dismiss_child()) {
+                self.pressed = None;
+                self.last_click.3 = 0;
+                return Command::Repaint;
+            }
+            if h.is_none() {
+                self.close_dialog();
+                self.last_click.3 = 0;
+                return Command::Repaint;
+            }
         }
         if self.popup.is_some() && !matches!(h, Some(Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)) {
             self.popup = None;
@@ -1067,7 +1080,7 @@ impl App {
 
     pub fn is_caption(&self, x: f32, y: f32) -> bool {
         // While a menu or dialog is open the title bar must still deliver clicks (to close it).
-        if self.menu.is_some() || self.dialog.is_some() {
+        if self.menu.is_some() || self.dialog.is_some() || self.popup.is_some() {
             return false;
         }
         y < TITLE_H && matches!(self.hit_at(x, y), Some(Hit::Caption) | None)
