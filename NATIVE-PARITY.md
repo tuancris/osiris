@@ -189,3 +189,21 @@ Run the debugger integration tests with an isolated OSIRIS_DATA, matching SDKs o
     cargo test -p osiris model::dap::e2e_ -- --ignored --nocapture --test-threads=1
 
 Verified with existing test adapters in a Vietnamese path on Windows. Launch probes covered Python, JavaScript, TypeScript, Go, Java (including packages, Maven, Gradle), PHP, Ruby, C#, Rust, C and C++. Attach probes covered Python in both directions, Go, Node, PHP and JVM on loopback. A separate browser probe used Edge. The checks include breakpoint and step locations and Watch values 41 then 42. These results do not establish remote network, Godot, or every configuration type's runtime behavior.
+
+## Windows agents and plugins (2026-12-14)
+
+Agents is tool window 36. Open a project, then use New Task on the title bar. Its arrow chooses a provider. Ctrl+Alt+S opens Settings. Coding Agents under Agents manages CLI commands, sign-in and API keys. Adding a custom agent requires an ACP-compatible program. MCP Servers supplies tools to supported sessions. Start a new session after changing the enabled servers.
+
+The CLI owns account sign-in. Saving a Codex API key also runs codex login --with-api-key and can change the account used outside Osiris. Removing the Osiris key does not log out the CLI. Environment and header values for MCP use Windows Credential Manager. Avoid putting tokens in URL or command arguments.
+
+Open Plugins from the title bar gear. Marketplace uses the OpenIDEA index and chooses a version per plugin. Installed lists available commands and themes. Bundled manages built-in tools. Theme application is session-only. The host supports a subset of the OpenIDEA API. Web views, arbitrary IDE integrations and IntelliJ JVM plugins are unsupported. An API-compatible index entry alone does not establish that a plugin works. Marketplace downloads are checked against the index and signed package before permission review.
+
+Each integration test runs in a separate process. Leave OSIRIS_AGENT_E2E unset for the local Python ACP fixture. Setting it to a live provider can consume account quota and the test automatically accepts permission requests, so use a disposable test account only.
+
+    cargo test --release -p osiris
+    cargo test --release -p osiris agents_window_flow -- --ignored --nocapture
+    cargo test --release -p osiris agent_e2e -- --ignored --nocapture
+    cargo test --release -p osiris mcp_stdio_cycle -- --ignored --nocapture
+    cargo test --release -p osiris live_plugin_cycle -- --ignored --nocapture
+
+The default suite passed 152 tests. The four separate tests passed with a hidden Win32 window, two streamed turns from a local fixture, MCP tool discovery with temporary credentials, and a signed OiCamelCase download, edit, disable and uninstall. The index returned 267 distinct offers. Separate initialization probes used Claude Code 2.1.330, Codex 0.177.4, Gemini 0.73.0 and Grok 1.0.112 without model requests. No live billing, provider authentication or remote MCP endpoint was tested.

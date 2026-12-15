@@ -143,6 +143,8 @@ fn search_dirs(
         process_path.into_iter().chain(shell_path).chain(user_path).flat_map(std::env::split_paths).collect();
     if let Some(home) = home {
         dirs.extend(USER_DIRS.iter().map(|d| home.join(d)));
+        #[cfg(windows)]
+        dirs.extend(WINDOWS_USER_DIRS.iter().map(|d| home.join(d)));
         dirs.extend(nvm_bins(&home.join(".nvm/versions/node")));
     }
     dirs.extend(RUSTUP_PROXY_DIRS.iter().map(PathBuf::from));
@@ -176,6 +178,24 @@ const USER_DIRS: &[&str] = &[
     ".local/share/pnpm",
     "Library/pnpm/bin",
     "Library/pnpm",
+];
+
+/// Per-user tool directories on Windows that installers don't always add to `PATH` (or that
+/// a running app started before they were added): npm's global prefix (coding agent CLIs such
+/// as `claude`, `codex`, `gemini`, `grok`), the standalone installers' folders, and the agent
+/// CLIs Map AI keeps up to date.
+#[cfg(windows)]
+const WINDOWS_USER_DIRS: &[&str] = &[
+    "AppData/Roaming/npm",
+    "AppData/Local/Programs/claude",
+    "AppData/Local/Microsoft/WinGet/Links",
+    "scoop/shims",
+    ".grok/bin",
+    ".opencode/bin",
+    "AppData/Roaming/Mach/engines/claude",
+    "AppData/Roaming/Mach/engines/codex/bin",
+    "AppData/Roaming/Mach/engines/cursor-agent",
+    "AppData/Roaming/Mach/engines/agy",
 ];
 
 /// Homebrew's `rustup` keeps its toolchain proxies (`cargo`, `rust-analyzer`, …) in its own

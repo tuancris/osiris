@@ -1361,6 +1361,33 @@ mod tests {
             let cancel = ide_core::CancellationToken::new();
             assert_eq!(db.execute(&s.id, "SELECT 42", 500, &cancel).await.unwrap().rows[0][0].as_deref(), Some("42"));
             assert!(db.schemas(&s.id).await.unwrap().contains(&schema.into()));
+            // Opt in only on disposable fixtures. Compatibility presets share a server.
+            if std::env::var("OSIRIS_TEST_DB_WRITES").as_deref() == Ok("1")
+                && matches!(label, "PostgreSQL" | "MySQL" | "MariaDB")
+            {
+                let table = format!("osiris_edit_{}", std::process::id());
+                let sql = format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, note VARCHAR(100))");
+                db.execute(&s.id, &sql, 500, &cancel).await.unwrap();
+                let page = || db.table_page(&s.id, schema, &table, None, &[], 0, 10, &cancel);
+                let empty = page().await.unwrap();
+                let insert = insert_row(&empty.result, r#"{"id":42,"note":null}"#).unwrap();
+                db.apply_edits(&s.id, schema, &table, &[insert]).await.unwrap();
+                let before = page().await.unwrap();
+                let keys = vec!["id".to_owned()];
+                let stale_delete = delete_row(&before.result, &keys, 0).unwrap();
+                let update = cell_update(&before.result, &keys, 0, 1, Some("O'Brien".into())).unwrap();
+                db.apply_edits(&s.id, schema, &table, std::slice::from_ref(&update)).await.unwrap();
+                for stale in [update, stale_delete] {
+                    assert!(db.apply_edits(&s.id, schema, &table, &[stale]).await.is_err());
+                }
+                let after = page().await.unwrap();
+                assert_eq!(after.result.rows[0][1].as_deref(), Some("O'Brien"));
+                let delete = delete_row(&after.result, &keys, 0).unwrap();
+                db.apply_edits(&s.id, schema, &table, &[delete]).await.unwrap();
+                assert!(page().await.unwrap().result.rows.is_empty());
+                db.execute(&s.id, &format!("DROP TABLE {table}"), 500, &cancel).await.unwrap();
+                eprintln!("{label} insert/update/stale update/stale delete/delete passed");
+            }
             db.disconnect_source(&s.id).await;
         });
         std::fs::remove_dir_all(dir).unwrap();

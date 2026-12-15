@@ -10,12 +10,17 @@ pub(super) use nav::Nav;
 mod notifications;
 mod python;
 mod remote;
+#[cfg(test)]
+pub(crate) use remote::check_dialogs;
 pub(super) use remote::EXTRA;
 
 pub use notifications::NotificationsPanel;
 
 pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
     if tool==Tool::Terminal{return Some(Box::new(super::terminal::Terminal::default()))}
+    if tool == Tool::Agents {
+        return Some(Box::new(super::agents::Agents::default()));
+    }
     super::vcs::create(tool).or_else(||notifications::create(tool))
         .or_else(|| database::create(tool))
         .or_else(|| nav::create(tool))

@@ -149,6 +149,23 @@ impl Python {
         }
     }
 }
+fn test_result(line: &str) -> Option<Vec<String>> {
+    let line = line.split(" [").next()?.trim_end();
+    let (node, status) = line.rsplit_once(' ')?;
+    if !matches!(status, "PASSED" | "FAILED" | "SKIPPED" | "XFAIL" | "XPASS" | "ERROR") {
+        return None;
+    }
+    let (file, name) = node.split_once("::")?;
+    Some(vec![status.into(), name.into(), file.into()])
+}
+#[test]
+fn test_status() {
+    assert_eq!(
+        test_result("tests/test_a.py::Group::test_a[1] PASSED   [ 50%]").unwrap(),
+        ["PASSED", "Group::test_a[1]", "tests/test_a.py"]
+    );
+    assert!(test_result("1 passed").is_none());
+}
 impl Panel for Python {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -163,6 +180,9 @@ impl Panel for Python {
                 _ => "Restart Console",
             },
         )];
+        if self.tool == Tool::UnitTests && !self.rows.is_empty() {
+            v.push((4, icons::EXTERNAL_TOOLS, "Copy test report as TSV"))
+        }
         if self.run.is_running() {
             v.push((2, icons::STOP, "Stop"))
         }
@@ -175,8 +195,19 @@ impl Panel for Python {
         match id {
             1 => self.launch(a),
             2 => self.run.stop(),
+            4 if self.tool == Tool::UnitTests => {
+                let mut report = String::from("Result\tTest\tFile\r\n");
+                for row in &self.rows {
+                    report.push_str(&row.join("\t"));
+                    report.push_str("\r\n");
+                }
+                super::super::sys::clipboard_set(a.hwnd, &report);
+                a.flash("Copied test report");
+            }
             3 => {
                 self.run.console.lock().lines.clear();
+                self.rows.clear();
+                self.grid.reset();
                 self.scroll = 0.;
             }
             _ => {}
@@ -188,7 +219,18 @@ impl Panel for Python {
         }
     }
     fn poll(&mut self, _: &mut App) {
-        if self.tool != Tool::UnitTests {
+        if self.tool == Tool::UnitTests {
+            let c = self.run.console.lock();
+            let n = c.revision.saturating_sub(self.rev) as usize;
+            self.rev = c.revision;
+            for (_, line) in &c.lines[c.lines.len().saturating_sub(n)..] {
+                if self.rows.len() < 5000
+                    && let Some(row) = test_result(line)
+                {
+                    self.rows.push(row)
+                }
+            }
+        } else {
             collect(&self.run, self.tool, &mut self.rows, &mut self.busy, &mut self.rev)
         }
     }
@@ -230,6 +272,19 @@ impl Panel for Python {
                 hit(11),
             );
             return;
+        }
+        if t == Tool::UnitTests && !self.rows.is_empty() && b.w > 490. {
+            let w = (b.w * 0.46).min(640.);
+            a.ui_grid(
+                R::new(b.x, b.y, w, b.h),
+                &mut self.grid,
+                &["Result".into(), "Test".into(), "File".into()],
+                self.rows.len(),
+                &|i, j| self.rows.get(i)?.get(j).cloned(),
+                hit(11),
+            );
+            b.x += w;
+            b.w -= w;
         }
         if console && b.w > 560. {
             let w = (b.w * 0.34).min(520.);
@@ -274,6 +329,27 @@ impl Panel for Python {
     fn click(&mut self, a: &mut App, id: u32, x: f32, y: f32, n: u32) {
         if id == 1 {
             self.launch(a)
+        } else if id == 11 && self.tool == Tool::UnitTests {
+            if let Some((i, j)) = self.grid.cell_at(a, self.rows.len(), x, y) {
+                self.grid.sel_row = Some(i);
+                self.grid.sel_col = Some(j);
+                if n >= 2
+                    && let Some(root) = &a.project
+                {
+                    // pytest prints paths relative to its rootdir (where pytest.ini or
+                    // pyproject.toml lives), which may differ from the project folder.
+                    let rel = &self.rows[i][2];
+                    let rootdir = self.run.console.lock().lines.iter().find_map(|(_, l)| {
+                        l.strip_prefix("rootdir: ").map(|v| std::path::PathBuf::from(v.split(',').next().unwrap_or(v).trim()))
+                    });
+                    let path = rootdir.map(|d| d.join(rel)).filter(|p| p.is_file()).unwrap_or_else(|| root.join(rel));
+                    if path.is_file() {
+                        a.open_file(&path)
+                    } else {
+                        a.flash(format!("Cannot find {rel}"));
+                    }
+                }
+            }
         } else if id == 10 {
             let r = a.hit_rect(Hit::Panel(self.tool, id));
             self.field.click(a, r, x, y, false, n)
@@ -281,6 +357,7 @@ impl Panel for Python {
     }
     fn wheel(&mut self, _: &mut App, x: f32, _: f32, l: f32) {
         if self.tool == Tool::PythonPackages
+            || self.tool == Tool::UnitTests && x < self.grid.body.r()
             || self.tool == Tool::PythonConsole && !self.rows.is_empty() && x >= self.grid.body.x
         {
             self.grid.wheel(l, super::super::input::mods().shift)

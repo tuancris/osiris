@@ -44,7 +44,7 @@ impl App {
             return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::Dialog(_) | Hit::DialogClose | Hit::DialogArea)).map(|(_, h)| *h);
         }
         if self.popup.is_some() {
-            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)).map(|(_, h)| *h);
+            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::SearchTab(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)).map(|(_, h)| *h);
         }
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
@@ -196,7 +196,7 @@ impl App {
                 return Command::Repaint;
             }
         }
-        if self.popup.is_some() && !matches!(h, Some(Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)) {
+        if self.popup.is_some() && !matches!(h, Some(Hit::SearchTab(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)) {
             self.popup = None;
             self.focus = Focus::Editor;
         }
@@ -207,7 +207,8 @@ impl App {
                 let row_depth = self.rows[i].depth;
                 let chevron_x = self.layout().left.map(|r| r.x + 12.0 + row_depth as f32 * 18.0).unwrap_or(0.0);
                 let on_chevron = x >= chevron_x && x < chevron_x + 16.0;
-                if clicks == 2 || (on_chevron && self.rows[i].is_dir) {
+                if on_chevron && self.rows[i].nested{self.set_expanded(i,!self.rows[i].expanded);}
+                else if clicks == 2 || (on_chevron && self.rows[i].is_dir) {
                     self.toggle_row(i);
                 }
             }
@@ -225,6 +226,12 @@ impl App {
             Some(Hit::DebugVar(i)) => {
                 if let Some(k) = self.ide.var_keys.get(i).cloned() {
                     self.debug_cmd(|d| d.toggle(&k));
+                }
+            }
+            Some(Hit::DebugThread)=>{
+                if let Some(d)=&self.ide.dap && !d.threads.is_empty(){
+                    let items=d.threads.iter().map(|(id,name)|super::menu::MenuItem::new(format!("{name}  #{id}"),Action::Thread(*id)).checked(Some(*id)==d.thread)).collect();
+                    self.open_menu(items,x,y);
                 }
             }
             Some(Hit::DebugFrame(i)) => {
@@ -287,9 +294,23 @@ impl App {
             }
             Some(Hit::SplitProject) => self.drag = Drag::SplitProject { x0: x, w0: self.project_w },
             Some(Hit::SplitBottom) => self.drag = Drag::SplitBottom { y0: y, h0: self.bottom_h },
+            Some(Hit::DebugSession(i))=>self.switch_debug(i),
+            Some(Hit::OtherPane(i))=>{
+                if i<self.docs.len(){
+                    self.other_rect=self.hit_rect(Hit::OtherPane(i));
+                    self.active=i;self.focus=Focus::Editor;
+                    self.editor_rect=self.other_rect;
+                    self.text_x=self.editor_rect.x+self.gutter_width()+5.;
+                    let pos=self.pos_at(x,y);
+                    if let Some(p)=pos && let Some(d)=self.doc_mut(){d.doc.caret=p;d.doc.anchor=p;d.doc.goal_col=None;self.drag=Drag::Select;}
+                    self.refresh_title();
+                }
+            }
+            Some(Hit::SearchTab(i))=>{if let Some(p)=&mut self.popup{p.tab=i;}self.filter_popup();}
             Some(Hit::Tab(i)) => {
                 self.active = i;
-                self.focus = Focus::Editor;
+                self.focus = if self.agent_page().is_some() { Focus::Panel(Tool::Agents) } else { Focus::Editor };
+                self.refresh_title();
             }
             Some(Hit::ConsoleInput) => self.focus = Focus::Console,
             Some(Hit::Console) => self.focus = Focus::Console,
@@ -311,10 +332,30 @@ impl App {
         let was = self.pressed.take();
         self.drag = Drag::None;
         let h = self.hit_at(x, y);
+        if let Some(Hit::Tab(i))=was && (x<0.||y<0.||x>=self.width||y>=self.height)
+            && let Some(d)=self.docs.get(i) && let Some(path)=d.doc.path.as_ref(){
+            if d.doc.dirty(){self.flash("Save changes before moving to a new window");}
+            else if let Err(e)=std::env::current_exe().and_then(|exe|{
+                // The new window opens the file inside this window's project, not the last one used.
+                let mut cmd=std::process::Command::new(exe);cmd.arg(path);
+                if let Some(p)=&self.project{cmd.arg(p);}
+                cmd.spawn()
+            }){self.flash(e.to_string())}
+            else{self.close_tab(i)}
+            return Command::Repaint
+        }
+        if let (Some(Hit::Tab(i)),Some(Hit::Tab(j)))=(was,h) && i!=j && i<self.docs.len() && j<self.docs.len(){
+            if self.split.is_some(){self.docs[i].secondary=self.docs[j].secondary;}let doc=self.docs.remove(i);self.docs.insert(j,doc);self.active=j;
+        }
         if was != h {
             return Command::Repaint;
         }
         match h {
+            Some(Hit::DebugConsole(value))=>{self.debug_console=value;self.console_follow=true;}
+            Some(Hit::RunTab(i))=>{if i>0 && i<=self.sessions.len(){
+                std::mem::swap(&mut self.runner,&mut self.sessions[i-1]);self.run_tab=0;
+            }else{self.run_tab=i;}self.console_follow=true;}
+            Some(Hit::DebugButton(i))=>return Command::Action(Action::Cmd(["debug.over","debug.into","debug.out","debug.resume"][i])),
             Some(Hit::MenuItem(d, i)) => {
                 if let Some(a) = self.menu_click(d, i as usize) {
                     return Command::Action(a);
@@ -343,6 +384,25 @@ impl App {
                 self.show_tool(Tool::Notifications);
             }
             Some(Hit::MainMenu) => return Command::MainMenu,
+            Some(Hit::StartPage(id)) => match id {
+                0 => {
+                    let initial = std::env::var("USERPROFILE").map(|p| format!(r"{p}\Documents\untitled")).unwrap_or_default();
+                    self.open_dialog(Box::new(super::dialogs::InputDialog::new("New Project","Location of new project folder", &initial, |a,path| {
+                        let p=std::path::PathBuf::from(path.trim());
+                        if !p.is_absolute() { a.flash("Enter an absolute folder path"); return }
+                        match std::fs::create_dir(&p) {
+                            Ok(()) => { a.open_project(&p); }
+                            Err(e) => a.flash(&format!("Cannot create project · {e}")),
+                        }
+                    })));
+                }
+                1 => return Command::Action(Action::Settings(Some("Appearance".into()))),
+                2 => return Command::Action(Action::Plugins),
+                3 => return Command::OpenFile,
+                _ => if let Some(p)=crate::state::get("recent").and_then(|s|s.split('|').filter(|x|!x.is_empty()).nth(id-4).map(std::path::PathBuf::from)){
+                    return Command::Action(Action::OpenRecent(p))
+                }
+            },
             Some(Hit::WelcomeOpen) => return Command::OpenProject,
             Some(Hit::ProjectWidget) => {
                 let r = self.hit_rect(Hit::ProjectWidget);
@@ -353,9 +413,21 @@ impl App {
             Some(Hit::Debug) => {
                 self.run_selected(true);
             }
+            Some(Hit::BottomStop) if self.bottom_tool==Some(Tool::Run)=>{if self.run_tab==0{self.runner.stop()}},
+            Some(Hit::BottomStop) if self.bottom_tool==Some(Tool::Debug)=>self.debug_cmd(|d|d.stop()),
             Some(Hit::Stop) | Some(Hit::BottomStop) => self.stop_all(),
-            Some(Hit::BottomRerun) => self.run_selected(false),
+            Some(Hit::BottomRerun) => {
+                // Rerun restarts the shown run instead of starting a second copy beside it.
+                let title=self.runner.console.lock().title.clone();
+                if !title.is_empty(){self.stop_run_named(&title,true);}
+                self.run_selected(false)
+            }
             Some(Hit::Search) => self.open_popup(),
+            Some(Hit::NewTask) => super::agents::new_task(self),
+            Some(Hit::NewTaskMenu) => {
+                let r = self.hit_rect(Hit::NewTaskMenu);
+                super::agents::choose_agent_menu(self, r.x - 120.0, r.b() + 4.0);
+            }
             Some(Hit::Settings) => {
                 let r = self.hit_rect(Hit::Settings);
                 let items = self.settings_menu();
@@ -410,6 +482,10 @@ impl App {
             self.with_panel(t, |p, app| p.wheel(app, x, y, l));
             return;
         }
+        if self.agent_page().is_some() && lay.editor.contains(x, y) && self.popup.is_none() {
+            self.with_panel(Tool::Agents, |p, app| p.wheel(app, x, y, lines));
+            return;
+        }
         if self.popup.is_some() {
             if let Some(p) = self.popup.as_mut() {
                 let max = p.results.len().saturating_sub(14);
@@ -425,7 +501,8 @@ impl App {
         } else if self.editor_rect.contains(x, y) || lay.editor.contains(x, y) {
             let shift = mods().shift;
             let char_w = self.gfx.char_w;
-            if let Some(od) = self.doc_mut() {
+            let idx=self.hits.iter().find_map(|(r,h)|match h{Hit::OtherPane(i) if r.contains(x,y)=>Some(*i),_=>None}).unwrap_or(self.active);
+            if let Some(od) = self.docs.get_mut(idx) {
                 if horizontal || shift {
                     od.doc.scroll_x = (od.doc.scroll_x + lines * char_w * 3.0 * if horizontal { -1.0 } else { 1.0 }).max(0.0);
                 } else {
@@ -505,8 +582,8 @@ impl App {
 
     /// WM_KEYDOWN. Returns a command, and whether the key was consumed.
     pub fn on_key(&mut self, vk: u16) -> (Command, bool) {
-        let m = mods();
-        let key = VIRTUAL_KEY(vk);
+        let mut m = mods();
+        let mut key = VIRTUAL_KEY(vk);
         self.caret_on = true;
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
@@ -551,6 +628,47 @@ impl App {
         self.last_shift = None;
 
         if key==VK_ESCAPE && self.focus==Focus::Editor && self.doc_mut().is_some_and(|d|d.doc.collapse_carets()){return (Command::Repaint,true)}
+        let mut vk=vk;
+        // Extra shortcuts never take keys from text input: the terminal, the find bar, a dialog.
+        // AltGr arrives as Ctrl+Alt; on layouts like German or Polish it types characters, so it never triggers extra shortcuts.
+        let altgr=m.ctrl&&m.alt&&unsafe{windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_RMENU.0 as i32)}<0;
+        let typing=altgr||matches!(self.focus,Focus::Panel(Tool::Terminal)|Focus::Find|Focus::Dialog|Focus::Popup|Focus::Console);
+        if self.popup.is_none() && !typing && let Some(action)=super::settings::extra_action(vk,&m){
+            let mapped=match action.as_str(){
+                "Find"=>Some(VK_F),"Find Next"|"Find Previous"=>Some(VK_F3),"Go to Declaration"=>Some(VK_B),
+                "Find Usages"|"Step Into"=>Some(VK_F7),"Step Over"|"Step Out"=>Some(VK_F8),
+                "Quick Documentation"=>Some(VK_Q),"Code Completion"=>Some(VK_SPACE),"Comment with Line Comment"=>Some(VK_OEM_2),
+                "Duplicate Line or Selection"=>Some(VK_D),"Delete Line"=>Some(VK_Y),"Move Line Up"=>Some(VK_UP),"Move Line Down"=>Some(VK_DOWN),
+                "Extend Selection"=>Some(VK_W),"Undo"|"Redo"=>Some(VK_Z),"Close Tab"=>Some(VK_F4),"Switch Tabs"=>Some(VK_TAB),
+                "Toggle Bookmark"=>Some(VK_F11),"Commit"|"Push"=>Some(VK_K),"Update Project"=>Some(VK_T),
+                "Execute SQL Statement"=>Some(VK_RETURN),"Select in Project View"=>Some(VK_F1),_=>None
+            };
+            if let Some(k)=mapped{
+                let shortcut=super::settings::KEYMAP.iter().find(|v|v.0==action).unwrap().1.split(',').next().unwrap();
+                m=Mods{ctrl:shortcut.contains("Ctrl+"),alt:shortcut.contains("Alt+"),shift:shortcut.contains("Shift+")};
+                key=k;vk=k.0;
+            }else{
+            match action.as_str(){
+                "Search Everywhere"|"Recent Files"|"Go to File"=>self.open_popup(),
+                "Run Anything"=>return (Command::Action(Action::RunAnything),true),
+                "Find in Files"=>self.show_tool(Tool::Find),
+                "Save All"=>self.save_all(),
+                "Run"|"Debug"=>self.run_selected(action=="Debug"),
+                "Stop"=>self.stop_all(),
+                "Toggle Line Breakpoint"=>self.toggle_breakpoint(),
+                "Resume Program"=>self.debug_cmd(|d|d.resume()),
+                "Settings"=>return (Command::Action(Action::Settings(None)),true),
+                "Project Structure"=>return (Command::Action(Action::ProjectStructure),true),
+                "Open File"=>return (Command::OpenFile,true),
+                "Open Project"=>return (Command::OpenProject,true),
+                label=>if let Some(t)=Tool::ALL.iter().find(|t|t.title()==label.trim_end_matches(" tool window")){self.toggle_tool(*t)},
+            }
+            return (Command::Repaint,true)
+            }
+        }
+        if self.focus==Focus::Panel(Tool::Terminal) && key==VK_ESCAPE && self.with_panel(Tool::Terminal,|p,a|p.key(a,vk,&m)).unwrap_or(false){
+            return (Command::Repaint,true)
+        }
         // Global shortcuts.
         match (m.ctrl, m.shift, m.alt, key) {
             (true, false, true, VK_S) => return (Command::Action(Action::Settings(None)), true),
@@ -792,6 +910,7 @@ impl App {
                 self.popup = None;
                 self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
             }
+            VK_TAB if p.extra_title.is_none() => {p.tab=(p.tab+if mods().shift{4}else{1})%5;self.filter_popup();}
             VK_RETURN => self.accept_popup(),
             VK_DOWN => {
                 if p.selected + 1 < p.results.len() {
@@ -854,15 +973,15 @@ impl App {
             VK_PRIOR => self.tree_sel = self.tree_sel.saturating_sub(20),
             VK_RIGHT => {
                 let r = &self.rows[self.tree_sel];
-                if r.is_dir && !r.expanded {
+                if (r.is_dir||r.nested) && !r.expanded {
                     self.set_expanded(self.tree_sel, true);
-                } else if r.is_dir && self.tree_sel + 1 < n {
+                } else if (r.is_dir||r.nested) && self.tree_sel + 1 < n {
                     self.tree_sel += 1;
                 }
             }
             VK_LEFT => {
                 let r = &self.rows[self.tree_sel];
-                if r.is_dir && r.expanded {
+                if (r.is_dir||r.nested) && r.expanded {
                     self.set_expanded(self.tree_sel, false);
                 } else {
                     let depth = r.depth;

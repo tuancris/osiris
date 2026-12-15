@@ -50,6 +50,7 @@ pub enum Font {
     Ui11,
     Ui14,
     Ui15,
+    Ui18Bold,
     Code,
     Code12,
 }
@@ -68,6 +69,7 @@ pub struct Gfx {
     dc5: Option<ID2D1DeviceContext5>,
     brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
     formats: HashMap<Font, IDWriteTextFormat>,
+    catalog_icons:RefCell<HashMap<blake3::Hash,ID2D1SvgDocument>>,
     svgs: RefCell<HashMap<usize, Option<(ID2D1SvgDocument, f32)>>>,
     pub dpi: f32,
     pub code_size: f32,
@@ -119,6 +121,7 @@ impl Gfx {
                 dc5: None,
                 brushes: RefCell::default(),
                 formats: HashMap::new(),
+                catalog_icons:Default::default(),
                 svgs: RefCell::default(),
                 dpi,
                 code_size: 13.0,
@@ -148,6 +151,7 @@ impl Gfx {
             self.formats.insert(Font::Ui12, mk(&self.ui_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Ui11, mk(&self.ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Ui14, mk(&self.ui_family, 14.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui18Bold, mk(&self.ui_family,18.,DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
             self.formats.insert(Font::Ui15, mk(&self.ui_family, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
@@ -200,6 +204,7 @@ impl Gfx {
             self.target = Some(t);
             self.brushes.borrow_mut().clear();
             self.svgs.borrow_mut().clear();
+            self.catalog_icons.borrow_mut().clear();
         }
         Ok(())
     }
@@ -281,6 +286,9 @@ impl Gfx {
     }
 
 
+    pub fn segment(&self,x:f32,y:f32,x2:f32,y2:f32,color:u32){
+        unsafe{self.t().DrawLine(Vector2{X:x,Y:y},Vector2{X:x2,Y:y2},&self.brush(color),1.5,None)}
+    }
     pub fn ellipse(&self, cx: f32, cy: f32, r: f32, c: u32) {
         let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
         unsafe { self.t().FillEllipse(&e, &self.brush(c)) };
@@ -363,13 +371,48 @@ impl Gfx {
                 .clone()
         };
         let Some((doc, native)) = doc else { return };
+        self.draw_svg(&doc,native,x,y,size);
+    }
+    pub fn catalog_svg(&self,svg:&str,x:f32,y:f32,size:f32)->bool{
+        let Some(dc)=&self.dc5 else{return false};
+        let native=svg_size(svg.as_bytes());
+        if !native.is_finite() || native<=0.{return false}
+        let key=blake3::hash(svg.as_bytes());
+        let mut cache=self.catalog_icons.borrow_mut();
+        let doc=if let Some(doc)=cache.get(&key){doc}else{
+            if cache.len()>=32{cache.clear();}
+            let Some(stream)=(unsafe{SHCreateMemStream(Some(svg.as_bytes()))}) else{return false};
+            let Ok(doc)=(unsafe{dc.CreateSvgDocument(&stream,D2D_SIZE_F{width:native,height:native})}) else{return false};
+            cache.entry(key).or_insert(doc)
+        };
+        {
+            self.clip(R::new(x,y,size,size));
+            self.draw_svg(doc,native,x,y,size);
+            self.unclip();
+        }
+        true
+    }
+    pub fn paragraph(&self,s:&str,r:R,font:Font,color:u32)->f32{
+        unsafe{
+            let Ok(l)=self.dwrite.CreateTextLayout(&wide(s),self.format(font),r.w.max(1.),100000.) else{return 0.};
+            let _=l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _=l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _=l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,20.,15.);
+            let mut metrics=DWRITE_TEXT_METRICS::default();
+            let _=l.GetMetrics(&mut metrics);
+            self.draw_layout(&l,r.x,r.y,color);
+            metrics.height
+        }
+    }
+    fn draw_svg(&self,doc:&ID2D1SvgDocument,native:f32,x:f32,y:f32,size:f32){
+        let Some(dc)=&self.dc5 else{return};
         unsafe {
             let mut old = Matrix3x2::default();
             dc.GetTransform(&mut old);
             let s = size / native;
             let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: x.round(), M32: y.round() };
             dc.SetTransform(&(m * old));
-            dc.DrawSvgDocument(&doc);
+            dc.DrawSvgDocument(doc);
             dc.SetTransform(&old);
         }
     }

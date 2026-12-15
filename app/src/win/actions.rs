@@ -312,6 +312,9 @@ impl App {
             m("Go to Declaration or Usages", Action::Cmd("goto.declaration")).key("Ctrl+B"),
             m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7"),
             m("Quick Documentation", Action::Cmd("code.quickdoc")).key("Ctrl+Q"),
+            m("Annotate with Git Blame",Action::Cmd("edit.blame")),
+            m("Resolve Conflicts…",Action::Cmd("edit.resolve")),
+            m("Local History",Action::Cmd("edit.history")),
             MenuItem::sep(),
             m("Cut", Action::Menu(id::CUT)).key("Ctrl+X").enabled(has_sel),
             m("Copy", Action::Menu(id::COPY)).key("Ctrl+C").enabled(has_sel),
@@ -347,6 +350,7 @@ impl App {
                 ],
             ),
             MenuItem::sep(),
+            m("File Nesting",Action::Cmd("tree.nest")).checked(crate::state::get("tree.nest").as_deref()==Some("1")),
             m("Cut", Action::PathCmd("tree.cut", p.clone())).key("Ctrl+X"),
             m("Copy", Action::PathCmd("tree.copy", p.clone())).key("Ctrl+C"),
             m("Copy Path", Action::PathCmd("tree.copypath", p.clone())).key("Ctrl+Shift+C"),
@@ -375,7 +379,7 @@ impl App {
     pub fn stripe_context_menu(&self, t: Tool) -> Vec<MenuItem> {
         let mut v = vec![m(if self.is_tool_open(t) { "Hide" } else { "Show" }, Action::Tool(t))];
         if !t.default_on_stripe() {
-            v.push(m("Remove from Sidebar", Action::Cmd(REMOVE_STRIPE[Tool::ALL.iter().position(|x| *x == t).unwrap_or(0)])));
+            v.push(m("Remove from Sidebar", Action::RemoveStripe(t)));
         }
         v
     }
@@ -424,6 +428,9 @@ impl App {
                 self.active = i;
                 let items = vec![
                     m("Close", Action::Menu(id::CLOSE_TAB)).key("Ctrl+F4"),
+                    m("Split Right",Action::Cmd("tabs.right")),
+                    m("Split Down",Action::Cmd("tabs.down")),
+                    m("Unsplit",Action::Cmd("tabs.unsplit")).enabled(self.split.is_some()),
                     m("Close Other Tabs", Action::Cmd("tabs.closeothers")),
                     m("Close All Tabs", Action::Cmd("tabs.closeall")),
                     MenuItem::sep(),
@@ -438,27 +445,25 @@ impl App {
     }
 }
 
-const REMOVE_STRIPE: [&str; 35] = [
-    "rm.0", "rm.1", "rm.2", "rm.3", "rm.4", "rm.5", "rm.6", "rm.7", "rm.8", "rm.9", "rm.10", "rm.11", "rm.12", "rm.13", "rm.14", "rm.15", "rm.16", "rm.17", "rm.18", "rm.19", "rm.20", "rm.21", "rm.22", "rm.23", "rm.24", "rm.25",
-    "rm.26", "rm.27", "rm.28", "rm.29", "rm.30", "rm.31", "rm.32", "rm.33", "rm.34",
-];
+
 
 /// Runs a menu action. `on_menu` handles the classic main-menu ids.
 pub fn run_action(hwnd: HWND, a: Action) {
     match a {
         Action::None => {}
         Action::Menu(i) => super::on_menu(hwnd, i),
+        Action::RemoveStripe(t) => { super::with_app(|app| app.remove_from_stripe(t)); }
         Action::Tool(t) => {
             super::with_app(|app| app.show_tool(t));
         }
         Action::Settings(page) => {
-            super::with_app(|app| app.open_dialog(Box::new(super::settings::SettingsDialog::new(page))));
+            super::with_app(|app| app.open_dialog(Box::new(super::settings::SettingsDialog::new(page,app.project.clone()))));
         }
         Action::ProjectStructure => {
             super::with_app(|app| app.open_dialog(Box::new(super::settings::ProjectStructureDialog::new(app))));
         }
         Action::Plugins => {
-            super::with_app(|app| app.open_dialog(Box::new(super::settings::PluginsDialog::default())));
+            super::with_app(|app| app.open_dialog(Box::new(super::settings::SettingsDialog::new(Some("Plugins".into()),app.project.clone()))));
         }
         Action::RunAnything => {
             super::with_app(|app| app.open_dialog(Box::new(RunAnythingDialog::default())));
@@ -496,6 +501,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 app.git_stream(&refs);
             });
         }
+        Action::Thread(id)=>{super::with_app(|a|a.debug_cmd(|d|d.select_thread(id)));}
         Action::Cmd(c) => run_cmd(hwnd, c),
         Action::PathCmd(c, p) => run_path_cmd(hwnd, c, p),
     }
@@ -506,10 +512,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         super::with_app(|app| app.install_debugger(tool));
         return;
     }
-    if let Some(i) = c.strip_prefix("rm.").and_then(|s| s.parse::<usize>().ok()) {
-        super::with_app(|app| app.remove_from_stripe(Tool::ALL[i]));
-        return;
-    }
+
     match c {
         "file.new" => {
             let dir = super::with_app(|app| app.project.clone()).flatten();
@@ -625,21 +628,41 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
                 app.bottom_h = 280.0;
             });
         }
+        "edit.blame"=>{super::with_app(|a|a.annotate());}
+        "edit.resolve"=>{super::with_app(super::diff::merge::open);}
+        "edit.history"=>{super::with_app(|a|a.show_history());}
+        "tree.nest"=>{super::with_app(|app|{
+            let old=app.rows.get(app.tree_sel).map(|r|r.path.clone());
+            let on=crate::state::get("tree.nest").as_deref()==Some("1");
+            crate::state::set("tree.nest",if on{"0"}else{"1"});
+            if let (Some(tree),Some(path))=(&mut app.tree,&old){tree.reveal(path);}
+            app.refresh_rows();
+            if let Some(i)=app.rows.iter().position(|r|Some(&r.path)==old.as_ref()){app.tree_sel=i;}
+        });}
+        "tabs.right"|"tabs.down" => {super::with_app(|app|app.split_editor(c=="tabs.down"));},
+        "tabs.unsplit" => {super::with_app(|app|app.split=None);},
         "tabs.closeothers" => {
             super::with_app(|app| {
-                let keep = app.active;
+                // A tab whose save fails stays open, so track where the kept tab moves to.
+                let mut keep = app.active;
                 for i in (0..app.docs.len()).rev() {
                     if i != keep {
+                        let before = app.docs.len();
                         app.close_tab(i);
+                        if app.docs.len() < before && i < keep {
+                            keep -= 1;
+                        }
                     }
                 }
-                app.active = 0;
+                app.active = keep.min(app.docs.len().saturating_sub(1));
             });
         }
         "tabs.closeall" => {
             super::with_app(|app| {
-                while !app.docs.is_empty() {
-                    app.close_tab(0);
+                // One pass from the end: a tab that cannot be saved stays open instead of
+                // retrying forever on the UI thread.
+                for i in (0..app.docs.len()).rev() {
+                    app.close_tab(i);
                 }
             });
         }

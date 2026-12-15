@@ -218,7 +218,7 @@ impl RunAnythingDialog {
         app.term_history.push(cmd.clone());
         let cwd = app.terminal_cwd();
         let (prog, args) = super::app::shell_command(&cmd);
-        app.runner.start(cmd.clone(), prog, args, &cwd, app.notify());
+        app.archive_run();app.runner.start(cmd.clone(), prog, args, &cwd, app.notify());
         app.show_tool(super::app::Tool::Run);
         app.console_follow = true;
         self.done = true;

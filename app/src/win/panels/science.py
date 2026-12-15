@@ -24,6 +24,37 @@ if mode == "coverage":
             _, statements, _, missing, _ = cov.analysis2(src)
             total = len(statements)
             emit(os.path.relpath(src), f"{100 - 100*len(missing)/max(1,total):.1f}%", total, len(missing))
+elif mode == "sample":
+    import threading
+    main = threading.get_ident()
+    target = os.path.normcase(os.path.abspath(path))
+    done = threading.Event()
+    stacks = {}
+    def sample():
+        while not done.wait(0.01):
+            frame = sys._current_frames().get(main)
+            stack = []
+            while frame and len(stack) < 128:
+                code = frame.f_code
+                stack.append((code.co_name, code.co_filename, code.co_firstlineno))
+                if os.path.normcase(os.path.abspath(code.co_filename)) == target and code.co_name == "<module>":
+                    key = tuple(reversed(stack))
+                    if len(stacks) < 1500 or key in stacks:
+                        stacks[key] = stacks.get(key, 0) + 1
+                    break
+                frame = frame.f_back
+            del frame
+    worker = threading.Thread(target=sample, daemon=True)
+    worker.start()
+    try:
+        execute()
+    finally:
+        done.set()
+        worker.join()
+        for key, count in stacks.items():
+            print("OSIRIS_STACK " + json.dumps([count, key]))
+        if not stacks:
+            print("No samples captured. Use Profile for short scripts.")
 elif mode == "profile":
     import cProfile, pstats
     profiler = cProfile.Profile()

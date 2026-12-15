@@ -26,7 +26,7 @@ const BUTTON: u32 = 500;
 const COMBO_PICK: u32 = 1000;
 
 /// (group, page) in tree order.
-const PAGES: [(&str, &str); 10] = [
+const PAGES: [(&str, &str); 13] = [
     ("Appearance & Behavior", "Appearance"),
     ("Appearance & Behavior", "System Settings"),
     ("Appearance & Behavior", "Updates"),
@@ -37,7 +37,14 @@ const PAGES: [(&str, &str); 10] = [
     ("Languages & Frameworks", "Python Interpreter"),
     ("Tools", "Terminal"),
     ("Tools", "Database"),
+    ("Agents", "Coding Agents"),
+    ("Agents", "MCP Servers"),
+    ("", "Plugins"),
 ];
+
+/// The agent pages (`PAGES` indices).
+const PAGE_AGENTS: usize = 10;
+const PAGE_MCP: usize = 11;
 
 /// Text settings: (state key, label, placeholder, page).
 const TEXTS: [(&str, &str, &str, usize); 9] = [
@@ -53,10 +60,11 @@ const TEXTS: [(&str, &str, &str, usize); 9] = [
 ];
 
 /// Check boxes: (state key, label, default, page).
-const CHECKS: [(&str, &str, bool, usize); 10] = [
+const CHECKS: [(&str, &str, bool, usize); 11] = [
     ("toolbar.run", "Show the Run widget in the main toolbar", true, 0),
     ("toolbar.search", "Show Search Everywhere in the main toolbar", true, 0),
     ("toolbar.vcs", "Show the VCS widget in the main toolbar", true, 0),
+    ("toolbar.agents", "Show New Agent Task in the main toolbar", true, 0),
     ("startup.reopen", "Reopen last project on startup", true, 1),
     ("exit.confirm", "Confirm before exiting the IDE", false, 1),
     ("save.on_deactivate", "Save files when switching to a different application", true, 1),
@@ -77,7 +85,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Recent Files", "Ctrl+E"),
     ("Find", "Ctrl+F"),
     ("Find in Files", "Ctrl+Shift+F"),
-    ("Find Next / Previous", "F3 / Shift+F3"),
+    ("Find Next","F3"),("Find Previous","Shift+F3"),
     ("Go to Declaration", "Ctrl+B, Ctrl+Click, F12"),
     ("Find Usages", "Alt+F7"),
     ("Quick Documentation", "Ctrl+Q"),
@@ -85,9 +93,9 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Comment with Line Comment", "Ctrl+/"),
     ("Duplicate Line or Selection", "Ctrl+D"),
     ("Delete Line", "Ctrl+Y"),
-    ("Move Line Up / Down", "Alt+Shift+Up / Down"),
+    ("Move Line Up","Alt+Shift+Up"),("Move Line Down","Alt+Shift+Down"),
     ("Extend Selection", "Ctrl+W"),
-    ("Undo / Redo", "Ctrl+Z / Ctrl+Shift+Z"),
+    ("Undo","Ctrl+Z"),("Redo","Ctrl+Shift+Z"),
     ("Save All", "Ctrl+S"),
     ("Close Tab", "Ctrl+F4"),
     ("Switch Tabs", "Ctrl+Tab, Alt+Left / Right"),
@@ -95,7 +103,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Debug", "Shift+F9"),
     ("Stop", "Ctrl+F2"),
     ("Toggle Line Breakpoint", "Ctrl+F8"),
-    ("Step Over / Into / Out", "F8 / F7 / Shift+F8"),
+    ("Step Over","F8"),("Step Into","F7"),("Step Out","Shift+F8"),
     ("Resume Program", "F9"),
     ("Toggle Bookmark", "F11"),
     ("Commit", "Ctrl+K"),
@@ -128,7 +136,38 @@ pub fn interpreter_key(project: Option<&std::path::Path>) -> String {
     }
 }
 
+fn combo(vk:u16,m:&Mods)->Option<String>{
+    let base=match vk{
+        112..=123=>format!("F{}",vk-111),
+        48..=57|65..=90 if m.ctrl||m.alt=>(vk as u8 as char).to_string(),
+        _=>return None
+    };
+    Some(format!("{}{}{}{base}",if m.ctrl{"Ctrl+"}else{""},if m.alt{"Alt+"}else{""},if m.shift{"Shift+"}else{""}))
+}
+pub fn extra_action(vk:u16,m:&Mods)->Option<String>{
+    let key=combo(vk,m)?;
+    state::get(&format!("keymap.{key}")).filter(|a|KEYMAP.iter().any(|v|v.0==a))
+}
+fn combos()->impl Iterator<Item=String>{
+    (0..8).flat_map(|flags|(48..=123).filter_map(move|vk|combo(vk,&Mods{ctrl:flags&1!=0,alt:flags&2!=0,shift:flags&4!=0})))
+}
+#[test]
+fn keymap_roundtrip(){
+    let keys=combos().collect::<Vec<_>>();
+    assert_eq!(keys.len(),keys.iter().collect::<std::collections::HashSet<_>>().len());
+    assert!(keys.iter().any(|k|k=="Ctrl+Alt+Shift+F12"));
+    assert!(!keys.iter().any(|k|k=="A"));
+}
 pub struct SettingsDialog {
+    creating:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
+    detecting:Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    interpreters:Vec<PathBuf>,
+    capture:Option<usize>,
+    bindings:Vec<(String,String)> ,
+    plugins: PluginSettings,
+    expanded: [bool;14],
+    touched:bool,
+    back:Vec<usize>,forward:Vec<usize>,
     page: usize,
     search: TextField,
     texts: Vec<TextField>,
@@ -142,11 +181,20 @@ pub struct SettingsDialog {
     keymap_scroll: f32,
     done: bool,
     project: Option<PathBuf>,
+    /// Coding Agents / MCP Servers, created when first shown.
+    agents: Option<super::agents::settings::Page>,
 }
 
 impl SettingsDialog {
-    pub fn new(page: Option<String>) -> Self {
-        let project = super::with_app_ref(|a| a.project.clone()).flatten();
+    fn agents_page(&self) -> Option<super::agents::settings::Which> {
+        match self.page {
+            PAGE_AGENTS => Some(super::agents::settings::Which::Agents),
+            PAGE_MCP => Some(super::agents::settings::Which::Mcp),
+            _ => None,
+        }
+    }
+
+    pub fn new(page: Option<String>,project:Option<PathBuf>) -> Self {
         let texts = TEXTS
             .iter()
             .map(|(k, _, ph, _)| {
@@ -158,8 +206,12 @@ impl SettingsDialog {
         let theme = THEMES.iter().position(|(k, _)| state::get("theme").as_deref() == Some(*k)).unwrap_or(0);
         let page = page.and_then(|p| PAGES.iter().position(|(_, n)| *n == p)).unwrap_or(0);
         Self {
+            plugins: Default::default(),
+            touched:false,
+            back:vec![],forward:vec![],
+            expanded:std::array::from_fn(|i|i<PAGES.len() && PAGES[i].0==PAGES[page].0),
             page,
-            search: TextField::default().placeholder("Search settings"),
+            search: TextField{search_icon:true,..Default::default()},
             texts,
             checks,
             theme,
@@ -168,15 +220,22 @@ impl SettingsDialog {
             search_focus: true,
             field_r: vec![R::default(); TEXTS.len()],
             search_r: R::default(),
+            creating:None,detecting:None,
+            interpreters:(0..6).filter_map(|i|state::get(&format!("python.recent.{i}")).map(PathBuf::from)).collect(),
+            capture:None,
+            bindings:combos().map(|key|{
+                let a=state::get(&format!("keymap.{key}")).unwrap_or_default();(key,a)
+            }).collect(),
             keymap_scroll: 0.0,
             done: false,
             project,
+            agents: None,
         }
     }
 
     fn visible_pages(&self) -> Vec<usize> {
         let q = self.search.text.to_lowercase();
-        (0..PAGES.len())
+        [0,1,2,3,4,5,12,6,7,10,11,8,9].into_iter()
             .filter(|&i| {
                 q.is_empty()
                     || PAGES[i].1.to_lowercase().contains(&q)
@@ -189,6 +248,25 @@ impl SettingsDialog {
     }
 
     fn apply(&mut self, app: &mut App) {
+        if self.page==7{
+            let selected=self.texts[4].text.trim();
+            if !selected.is_empty(){
+                self.interpreters.retain(|p|p!=std::path::Path::new(selected));
+                self.interpreters.insert(0,PathBuf::from(selected));
+            }
+            for i in 0..6{
+                let key=format!("python.recent.{i}");
+                let val=self.interpreters.get(i).map(|p|p.display().to_string()).unwrap_or_default();
+                if state::get(&key).unwrap_or_default()!=val{state::set(&key,&val);}
+            }
+        }
+        for (k,a) in &self.bindings{
+            let key=format!("keymap.{k}");
+            if state::get(&key).unwrap_or_default()!=*a{state::set(&key,a);}
+        }
+        if !self.plugins.changed.is_empty(){self.plugins.apply(app);}
+        if self.page==12 && !self.touched{return}
+        self.touched=false;
         for (i, (k, ..)) in TEXTS.iter().enumerate() {
             let key = if *k == "python.interpreter" { interpreter_key(self.project.as_deref()) } else { k.to_string() };
             state::set(&key, self.texts[i].text.trim());
@@ -211,17 +289,18 @@ impl SettingsDialog {
 }
 
 impl Dialog for SettingsDialog {
+    fn settings_frame(&self)->bool{true}
     fn title(&self) -> String {
-        "Settings".into()
+        self.project.as_ref().and_then(|p|p.file_name()).map_or_else(||"Settings".into(),|n|format!("Settings – {}",n.to_string_lossy()))
     }
     fn size(&self) -> (f32, f32) {
-        (980.0, 660.0)
+        (980.0, 720.0)
     }
     fn paint(&mut self, app: &mut App, body: R) {
         let t = app.theme;
-        let tree_w = 250.0;
+        let tree_w = (body.w*0.225).min(220.);
         // Left: search + page tree.
-        self.search_r = R::new(body.x + 12.0, body.y, tree_w - 12.0, 30.0);
+        self.search_r = R::new(body.x + 8.0, body.y+4., tree_w - 16.0, 30.0);
         let sr = self.search_r;
         app.ui_field(&mut self.search, sr, self.search_focus, Hit::Dialog(SEARCH));
         let pages = self.visible_pages();
@@ -231,20 +310,48 @@ impl Dialog for SettingsDialog {
             self.page = p;
         }
         let mut y = body.y + 40.0;
-        let mut last_group = "";
+        let mut group=0;
         for &i in &pages {
-            let (g, name) = PAGES[i];
-            if g != last_group && !g.is_empty() {
-                app.gfx.text(g, R::new(body.x + 18.0, y, tree_w - 20.0, 24.0), Font::Ui13, t.fg_muted, Align::Left);
-                y += 24.0;
+            if i==7 && self.search.text.is_empty(){
+                app.ui_tree_row(R::new(body.x,y,tree_w,24.),0,true,self.expanded[13],None,"Build, Execution, Deployment","",false,true,Hit::Dialog(63));
+                y+=24.;
+                if self.expanded[13]{
+                    app.ui_tree_row(R::new(body.x,y,tree_w,24.),1,false,false,None,"Run/Debug Configurations…","",false,true,Hit::Dialog(64));
+                    y+=24.;
+                }
             }
-            last_group = g;
-            let rr = R::new(body.x + 8.0, y, tree_w - 4.0, 24.0);
-            let depth = if g.is_empty() { 0 } else { 1 };
-            app.ui_tree_row(rr, depth, false, false, None, name, "", i == self.page, true, Hit::Dialog(PAGE + i as u32));
-            y += 24.0;
+            let (g,name)=PAGES[i];
+            if !g.is_empty() && self.search.text.is_empty(){
+                if g!=PAGES[group].0 || i==0 {
+                    group=i;
+                    let r=R::new(body.x,y,tree_w,24.);
+                    let hit=Hit::Dialog(50+i as u32);
+                    app.ui_row_bg(r,false,true,hit);
+                    app.gfx.icon(if self.expanded[group]{crate::icons::CHEVRON_DOWN}else{crate::icons::CHEVRON_RIGHT},t.dark,r.x+10.,y+4.,16.);
+                    app.gfx.text(g,R::new(r.x+30.,y,tree_w-30.,24.),Font::Ui13Bold,t.fg_strong,Align::Left);
+                    y+=24.;
+                }
+                if !self.expanded[group]{continue}
+            }
+            let rr=R::new(body.x,y,tree_w,24.);
+            let hit=Hit::Dialog(PAGE+i as u32);
+            if i==self.page || app.hover_is(hit){app.gfx.fill(rr,if i==self.page{t.tree_selected}else{t.tree_hover});}
+            let pad=if g.is_empty(){30.}else{42.};
+            app.gfx.text(name,R::new(rr.x+pad,y,rr.w-pad,24.),Font::Ui13Bold,t.fg_strong,Align::Left);
+            app.hit(rr,hit);
+            y+=24.;
         }
-        app.gfx.fill(R::new(body.x + tree_w + 10.0, body.y - 6.0, 1.0, body.h - 56.0), t.border);
+        app.gfx.fill(R::new(body.x+tree_w,body.y,1.,body.h-51.),t.border);
+        app.gfx.fill(R::new(body.x,body.b()-51.,body.w,1.),t.border);
+        if self.page==12 {
+            self.plugins.market.focused=!self.search_focus;
+            let r=R::new(body.x+tree_w+1.,body.y,body.w-tree_w-2.,body.h-51.);
+            app.gfx.clip(r);
+            app.theme.button_bg=t.island;app.theme.input_bg=t.island;
+            self.plugins.paint(app,r);
+            app.theme=t;
+            app.gfx.unclip();
+        } else {
         // Right: the page.
         let px = body.x + tree_w + 28.0;
         let pw = body.r() - 20.0 - px;
@@ -253,6 +360,10 @@ impl Dialog for SettingsDialog {
         app.gfx.text(&crumb, R::new(px, body.y, pw, 28.0), Font::Ui13Bold, t.fg_strong, Align::Left);
         let mut y = body.y + 40.0;
         let label_w = 210.0;
+        if let Some(which) = self.agents_page() {
+            let page = self.agents.get_or_insert_with(|| super::agents::settings::Page::new(app));
+            page.paint(app, which, R::new(px, y, pw, body.b() - 60.0 - y));
+        }
         match self.page {
             0 => {
                 app.ui_label(R::new(px, y, label_w, 30.0), "Theme:");
@@ -265,6 +376,8 @@ impl Dialog for SettingsDialog {
             }
             3 => {
                 let q = self.search.text.to_lowercase();
+                let hint=if self.capture.is_some(){"Ctrl/Alt + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else{"Double-click a highlighted action to add a keyboard shortcut"};
+                app.ui_label(R::new(px,y,pw,24.),hint);y+=26.;
                 let rows: Vec<&(&str, &str)> = KEYMAP.iter().filter(|(a, k)| q.is_empty() || a.to_lowercase().contains(&q) || k.to_lowercase().contains(&q)).collect();
                 let list = R::new(px, y, pw, body.b() - 60.0 - y);
                 app.gfx.fill_round(list, 6.0, t.island);
@@ -273,8 +386,16 @@ impl Dialog for SettingsDialog {
                 self.keymap_scroll = self.keymap_scroll.clamp(0.0, max);
                 for (i, (a, k)) in rows.iter().enumerate() {
                     let ry = list.y + 4.0 + i as f32 * 24.0 - self.keymap_scroll;
+                    let idx=KEYMAP.iter().position(|v|v.0==*a).unwrap();
+                    let rr=R::new(list.x,ry,list.w,24.);
+                    if ry>=list.y && rr.b()<=list.b(){
+                        let h=Hit::Dialog(3100+idx as u32);
+                        if self.capture==Some(idx)||app.is_hover(h){app.gfx.fill(rr,t.tree_selected);}
+                        app.hit(rr,h);
+                    }
+                    let key=self.bindings.iter().find(|(_,v)|v==a).map(|(key,_)|format!("{k}, {key}")).unwrap_or_else(||k.to_string());
                     app.gfx.text(a, R::new(list.x + 12.0, ry, list.w * 0.55, 24.0), Font::Ui13, t.fg_strong, Align::Left);
-                    app.gfx.text(k, R::new(list.x + list.w * 0.55, ry, list.w * 0.45 - 12.0, 24.0), Font::Ui13, t.fg_muted, Align::Left);
+                    app.gfx.text(&key, R::new(list.x + list.w * 0.55, ry, list.w * 0.45 - 12.0, 24.0), Font::Ui13, t.fg_muted, Align::Left);
                 }
                 app.gfx.unclip();
                 app.ui_vscroll(list, rows.len() as f32 * 24.0 + 8.0, self.keymap_scroll, None);
@@ -286,7 +407,11 @@ impl Dialog for SettingsDialog {
                 y += 44.0;
             }
             7 => {
-                app.ui_button(R::new(px + label_w, y + 44.0, 150.0, 28.0), "Detect Interpreters", false, true, Hit::Dialog(BUTTON + 1));
+                let idle=self.detecting.is_none();
+                app.ui_button(R::new(px,y+44.,label_w-6.,28.),if self.creating.is_some(){"Creating…"}else{"Create .venv"},false,self.creating.is_none()&&self.project.is_some(),Hit::Dialog(504));
+                app.ui_button(R::new(px+label_w,y+44.,146.,28.),if idle{"Detect Interpreters"}else{"Detecting…"},false,idle,Hit::Dialog(BUTTON+1));
+                app.ui_button(R::new(px+label_w+152.,y+44.,126.,28.),"Add Interpreter",false,true,Hit::Dialog(502));
+                app.ui_button(R::new(px+label_w+284.,y+44.,66.,28.),"Auto",false,true,Hit::Dialog(503));
             }
             _ => {}
         }
@@ -303,6 +428,16 @@ impl Dialog for SettingsDialog {
                 let py = crate::model::run::python_for(self.project.as_deref().unwrap_or(std::path::Path::new(".")));
                 app.gfx.text(&format!("In use: {}", py.display()), R::new(px, y, pw, 22.0), Font::Ui12, t.fg_muted, Align::Left);
                 y += 28.0;
+                for (i,path) in self.interpreters.iter().take(6).enumerate(){
+                    if y+28.>body.b()-62.{break}
+                    let rr=R::new(px,y,pw-32.,26.);
+                    let hit=Hit::Dialog(3200+i as u32);
+                    if app.is_hover(hit)||path==std::path::Path::new(&self.texts[4].text){app.gfx.fill_round(rr,4.,t.tree_selected);}
+                    app.gfx.text(&path.display().to_string(),rr,Font::Ui13,t.fg_strong,Align::Left);
+                    app.hit(rr,hit);
+                    app.ui_button(R::new(rr.r()+2.,y,26.,26.),"×",false,true,Hit::Dialog(3220+i as u32));
+                    y+=28.;
+                }
             }
         }
         if self.page == 2 {
@@ -325,16 +460,57 @@ impl Dialog for SettingsDialog {
             let (ok, v) = super::ide::git(self.project.as_deref().unwrap_or(std::path::Path::new(".")), &["--version"]);
             app.gfx.text(if ok { v.first().map(String::as_str).unwrap_or("") } else { "Git was not found" }, R::new(px, y + 4.0, pw, 22.0), Font::Ui12, if ok { t.fg_muted } else { t.danger }, Align::Left);
         }
+        }
+        for (idx,label,enabled) in [(65,"←",!self.back.is_empty()),(66,"→",!self.forward.is_empty())]{
+            let r=R::new(body.r()-57.+(idx-65) as f32*23.,body.y,22.,22.);
+            app.gfx.text(label,r,Font::Ui15,if enabled{t.fg}else{t.fg_faint},Align::Center);
+            if enabled{app.hit(r,Hit::Dialog(idx));}
+        }
+        app.theme.button_bg=t.island;
         let aw = app.button_w("Apply");
         let cw = app.button_w("Cancel");
         let ow = app.button_w("OK");
-        let by = body.b() - 16.0 - 28.0;
-        app.ui_button(R::new(body.r() - 16.0 - aw, by, aw, 28.0), "Apply", false, true, Hit::Dialog(APPLY));
+        let by = body.b() - 11.0 - 28.0;
+        app.ui_button(R::new(body.r() - 16.0 - aw, by, aw, 28.0), "Apply", false, self.page!=12||self.touched||!self.plugins.changed.is_empty(), Hit::Dialog(APPLY));
         app.ui_button(R::new(body.r() - 16.0 - aw - 10.0 - cw, by, cw, 28.0), "Cancel", false, true, Hit::Dialog(CANCEL));
         app.ui_button(R::new(body.r() - 16.0 - aw - 20.0 - cw - ow, by, ow, 28.0), "OK", true, true, Hit::Dialog(OK));
+        app.theme=t;
     }
 
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
+        self.capture=None;
+        if self.page==3 && (3100..3100+KEYMAP.len() as u32).contains(&id){
+            if clicks>=2{self.capture=Some((id-3100) as usize);self.search_focus=false;}
+            return
+        }
+        if self.page!=12 && (FIELD..BUTTON+2).contains(&id){self.touched=true;}
+        if id==64{app.open_dialog(Box::new(super::runconfigs::RunConfigsDialog::new(app)));return}
+        if id==65||id==66{
+            let (from,to)=if id==65{(&mut self.back,&mut self.forward)}else{(&mut self.forward,&mut self.back)};
+            if let Some(prev)=from.pop(){to.push(self.page);self.page=prev;self.search.set("");self.search_focus=true;self.focus=None;}
+            return
+        }
+        if (50..64).contains(&id){let k=(id-50) as usize;self.expanded[k]=!self.expanded[k];return}
+        if self.page==12 && id>=CHECK {
+            self.search_focus=false; self.focus=None;
+            self.plugins.click(app,id,x,y,clicks);return
+        }
+        if (super::agents::settings::BASE..super::agents::settings::MENU).contains(&id) {
+            self.search_focus = false;
+            self.focus = None;
+            if let Some(p) = self.agents.as_mut() {
+                p.click(app, id, x, y, clicks);
+            }
+            return;
+        }
+        if let Some(p) = self.agents.as_mut()
+            && !(id >= PAGE && id < PAGE + 100)
+        {
+            // Clicking elsewhere takes the caret out of the agent page's fields.
+            if p.has_focus() {
+                p.click_away();
+            }
+        }
         match id {
             OK => {
                 self.apply(app);
@@ -350,14 +526,33 @@ impl Dialog for SettingsDialog {
             }
             BUTTON => super::update::check(app, true),
             i if i == BUTTON + 1 => {
-                // Remember the list so the menu pick can map back to a path.
-                let found = detect_interpreters(self.project.as_deref());
-                if found.is_empty() {
-                    app.flash("No Python interpreters found");
-                } else {
-                    let items: Vec<MenuItem> = found.iter().take(60).enumerate().map(|(k, p)| MenuItem::new(p.to_string_lossy(), Action::Dialog(COMBO_PICK + 2 * 64 + k as u32))).collect();
-                    INTERP.with(|c| *c.borrow_mut() = found);
-                    app.open_menu(items, x, y + 12.0);
+                if self.detecting.is_some(){return}
+                let (tx,rx)=std::sync::mpsc::channel();self.detecting=Some(rx);
+                let project=self.project.clone();let notify=app.notify();
+                std::thread::spawn(move||{let _=tx.send(detect_interpreters(project.as_deref()));notify();});
+            }
+            502 if self.page==7=>{
+                if let Some(path)=super::sys::pick(app.hwnd,false){
+                    self.texts[4].set(path.display().to_string());self.touched=true;
+                }
+            }
+            504 if self.page==7 && self.creating.is_none()=>{
+                let Some(root)=self.project.clone() else{return};
+                let py=if self.texts[4].text.trim().is_empty(){crate::model::run::python_for(&root)}else{PathBuf::from(self.texts[4].text.trim().trim_matches('"'))};
+                let (tx,rx)=std::sync::mpsc::channel();self.creating=Some(rx);
+                let notify=app.notify();
+                std::thread::spawn(move||{let _=tx.send(create_env(&root,&py));notify();});
+            }
+            503 if self.page==7=>{self.texts[4].set("");self.touched=true;}
+            3200..=3205 if self.page==7=>{
+                if let Some(p)=self.interpreters.get((id-3200) as usize){self.texts[4].set(p.display().to_string());self.touched=true;}
+            }
+            3220..=3225 if self.page==7=>{
+                let i=(id-3220) as usize;
+                if i<self.interpreters.len(){
+                    let p=self.interpreters.remove(i);
+                    if p==std::path::Path::new(&self.texts[4].text){self.texts[4].set("");}
+                    self.touched=true;
                 }
             }
             COMBO => {
@@ -368,7 +563,11 @@ impl Dialog for SettingsDialog {
                 let items = FONTS.iter().enumerate().map(|(k, n)| MenuItem::new(*n, Action::Dialog(COMBO_PICK + 64 + k as u32)).checked(*n == self.font)).collect();
                 app.open_menu(items, x - 100.0, y + 14.0);
             }
-            i if (PAGE..PAGE + 100).contains(&i) => self.page = (i - PAGE) as usize,
+            i if (PAGE..PAGE + PAGES.len() as u32).contains(&i) => {
+                let next=(i-PAGE) as usize;
+                if self.page!=next{self.back.push(self.page);self.forward.clear();self.page=next;}
+                self.search_focus=true;self.focus=None;
+            }
             i if (FIELD..FIELD + 100).contains(&i) => {
                 let k = (i - FIELD) as usize;
                 self.focus = Some(k);
@@ -384,7 +583,31 @@ impl Dialog for SettingsDialog {
         }
     }
 
+    fn poll(&mut self,app:&mut App){
+        if let Some(rx)=&self.creating && let Ok(result)=rx.try_recv(){
+            self.creating=None;
+            match result{
+                Ok(p)=>{self.texts[4].set(p.display().to_string());self.touched=true;app.flash("Environment created. Apply to use it.");}
+                Err(e)=>app.flash(e)
+            }
+        }
+        if let Some(rx)=&self.detecting && let Ok(found)=rx.try_recv(){
+            self.detecting=None;
+            if self.page!=7{return}
+            if found.is_empty(){app.flash("No Python interpreters found");return}
+            let items=found.iter().take(60).enumerate().map(|(k,p)|MenuItem::new(p.to_string_lossy(),Action::Dialog(COMBO_PICK+128+k as u32))).collect();
+            INTERP.with(|c|*c.borrow_mut()=found);
+            let r=self.field_r[4];app.open_menu(items,r.x,r.b()+44.);
+        }
+    }
     fn action(&mut self, _app: &mut App, id: u32) {
+        if self.page==12 && (2000..2100).contains(&id){self.plugins.market.menu(_app,id);return}
+        if id >= super::agents::settings::MENU {
+            if let Some(p) = self.agents.as_mut() {
+                p.action(id);
+            }
+            return;
+        }
         let id = id - COMBO_PICK;
         match id / 64 {
             0 => self.theme = (id % 64) as usize,
@@ -400,6 +623,36 @@ impl Dialog for SettingsDialog {
     }
 
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if let Some(i)=self.capture{
+            if vk==VK_ESCAPE.0{self.capture=None;return true}
+            let key=combo(vk,m);
+            if key.as_deref().is_some_and(|k|matches!(k,"Ctrl+C"|"Ctrl+V"|"Ctrl+X"|"Ctrl+A"|"Ctrl+Shift+T"|"Alt+F4"
+                // Built-in editor and run bindings handled outside the keymap table.
+                |"Alt+J"|"Alt+Shift+J"|"Ctrl+Alt+Shift+J"|"Ctrl+G"|"Alt+Shift+F9"|"Alt+Shift+F10"
+                |"Ctrl+F3"|"Alt+F3"|"Ctrl+Shift+V"|"Ctrl+Shift+X")){
+                app.flash("Reserved shortcut");return true
+            }
+            if key.is_none() && vk!=VK_DELETE.0{return true}
+            let a=KEYMAP[i].0;
+            if let Some(k)=&key && let Some((other,_))=KEYMAP.iter().find(|(name,v)|*name!=a && v.split(", ").flat_map(|s|s.split(" / ")).any(|x|x==k)){
+                app.flash(format!("Already assigned to {other}"));return true
+            }
+            if let Some((_,other))=self.bindings.iter().find(|(k,v)|Some(k)==key.as_ref() && !v.is_empty() && v!=a){
+                app.flash(format!("Already assigned to {other}"));return true
+            }
+            for (k,v) in &mut self.bindings{
+                if v==a{v.clear()}
+                if Some(&*k)==key.as_ref(){*v=a.into()}
+            }
+            self.touched=true;self.capture=None;return true
+        }
+        if self.page==12 && !self.search_focus{return self.plugins.market.key(app,vk,m)}
+        if self.agents_page().is_some()
+            && let Some(p) = self.agents.as_mut()
+            && p.has_focus()
+        {
+            return p.key(app, vk, m);
+        }
         match VIRTUAL_KEY(vk) {
             VK_RETURN => {
                 self.apply(app);
@@ -431,6 +684,13 @@ impl Dialog for SettingsDialog {
     }
 
     fn char(&mut self, _app: &mut App, ch: char) -> bool {
+        if self.page==12 && !self.search_focus{return self.plugins.market.input(ch)}
+        if self.agents_page().is_some()
+            && let Some(p) = self.agents.as_mut()
+            && p.has_focus()
+        {
+            return p.char(ch);
+        }
         match self.focus {
             Some(i) if !self.search_focus => self.texts[i].char(ch),
             _ => self.search.char(ch),
@@ -438,11 +698,18 @@ impl Dialog for SettingsDialog {
     }
 
     fn wheel(&mut self, _app: &mut App, _x: f32, _y: f32, lines: f32) {
+        if self.page==12 {self.plugins.market.scroll(_x,lines);return}
+        if self.agents_page().is_some()
+            && let Some(p) = self.agents.as_mut()
+        {
+            p.wheel(lines);
+            return;
+        }
         self.keymap_scroll = (self.keymap_scroll + lines * 24.0).max(0.0);
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-        id == SEARCH || (FIELD..FIELD + 100).contains(&id)
+        id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
     }
 
     fn done(&self) -> bool {
@@ -459,6 +726,34 @@ thread_local! {
 }
 
 /// Interpreters IDEA would offer: project virtualenvs, then those on PATH and the py launcher.
+fn create_env(root:&std::path::Path,py:&std::path::Path)->Result<PathBuf,String>{
+    use std::os::windows::process::CommandExt;
+    let dir=root.join(".venv");
+    std::fs::create_dir(&dir).map_err(|e|format!("Cannot create .venv: {e}"))?;
+    let out=std::process::Command::new(py).args(["-I","-m","venv"]).arg(&dir).creation_flags(0x08000000).output();
+    let exe=dir.join("Scripts/python.exe");
+    let err=match out{
+        Err(e)=>format!("Cannot start {}: {e}",py.display()),
+        Ok(o) if !o.status.success()||!exe.is_file()=>format!("venv failed: {}",String::from_utf8_lossy(&o.stderr).trim()),
+        Ok(_)=>return Ok(exe),
+    };
+    // This call created the folder, so a failed attempt must not block the next one.
+    let _=std::fs::remove_dir_all(&dir);
+    Err(err)
+}
+#[test]
+#[ignore]
+fn create_project_environment(){
+    let root=tempfile::tempdir().unwrap();
+    let exe=create_env(root.path(),std::path::Path::new("python")).unwrap();
+    assert!(exe.is_file());
+    assert!(create_env(root.path(),std::path::Path::new("python")).is_err());
+    assert!(exe.is_file());
+    // A launch failure leaves no folder behind, so a retry with a valid interpreter works.
+    let other=tempfile::tempdir().unwrap();
+    assert!(create_env(other.path(),std::path::Path::new("osiris-no-such-python.exe")).is_err());
+    assert!(!other.path().join(".venv").exists());
+}
 pub fn detect_interpreters(project: Option<&std::path::Path>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Some(p) = project {
@@ -490,7 +785,8 @@ pub fn detect_interpreters(project: Option<&std::path::Path>) -> Vec<PathBuf> {
         use std::os::windows::process::CommandExt;
         if let Ok(o) = std::process::Command::new("py").arg("-0p").creation_flags(0x0800_0000).output() {
             for l in String::from_utf8_lossy(&o.stdout).lines() {
-                if let Some(path) = l.split_whitespace().last() {
+                let l=l.trim();
+                if let Some(path) = l.find(":\\").and_then(|i|l.get(i.saturating_sub(1)..)).or_else(||l.split_whitespace().last()) {
                     let p = PathBuf::from(path);
                     if p.is_file() && !out.contains(&p) {
                         out.push(p);
@@ -505,9 +801,9 @@ pub fn detect_interpreters(project: Option<&std::path::Path>) -> Vec<PathBuf> {
 // ------------------------------------------------------- project structure
 
 pub struct ProjectStructureDialog {
-    fields: [TextField; 3],
+    fields: [TextField; 7],
     focus: usize,
-    field_r: [R; 3],
+    field_r: [R; 7],
     done: bool,
     project: Option<PathBuf>,
 }
@@ -515,15 +811,17 @@ pub struct ProjectStructureDialog {
 impl ProjectStructureDialog {
     pub fn new(app: &App) -> Self {
         let p = app.project.clone();
+        let sdk=|name:&str|TextField::new(p.as_ref().and_then(|p|state::get(&format!("sdk.{name}:{}",p.display()))).unwrap_or_default()).placeholder("Auto-detect on PATH");
         let excluded = p.as_ref().map(|p| std::fs::read_to_string(p.join(".osiris").join("excluded")).unwrap_or_default().lines().collect::<Vec<_>>().join("; ")).unwrap_or_default();
         Self {
             fields: [
                 TextField::new(p.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 TextField::new(state::get(&interpreter_key(p.as_deref())).unwrap_or_default()).placeholder("Auto-detect"),
                 TextField::new(excluded).placeholder("node_modules; .venv; build"),
+                sdk("java"),sdk("node"),sdk("go"),sdk("cargo"),
             ],
             focus: 1,
-            field_r: [R::default(); 3],
+            field_r: [R::default(); 7],
             done: false,
             project: p,
         }
@@ -531,13 +829,16 @@ impl ProjectStructureDialog {
 
     fn apply(&mut self, app: &mut App) {
         let Some(p) = self.project.clone() else { return };
+        for (i,name) in ["java","node","go","cargo"].iter().enumerate(){
+            state::set(&format!("sdk.{name}:{}",p.display()), self.fields[i+3].text.trim());
+        }
         state::set(&interpreter_key(Some(&p)), self.fields[1].text.trim());
         let excluded: Vec<String> = self.fields[2].text.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         let _ = std::fs::create_dir_all(p.join(".osiris"));
         let _ = std::fs::write(p.join(".osiris").join("excluded"), excluded.join("\n"));
         app.ide.lsp.clear();
         app.ide.lsp_failed.clear();
-        app.open_project(&p);
+        app.flash("Project settings saved");
     }
 }
 
@@ -546,7 +847,7 @@ impl Dialog for ProjectStructureDialog {
         "Project Structure".into()
     }
     fn size(&self) -> (f32, f32) {
-        (720.0, 380.0)
+        (720.0, 550.0)
     }
     fn paint(&mut self, app: &mut App, body: R) {
         let t = app.theme;
@@ -555,27 +856,32 @@ impl Dialog for ProjectStructureDialog {
             return;
         };
         let lw = 170.0;
-        let labels = ["Name:", "Python interpreter:", "Excluded folders:"];
-        for i in 0..3 {
+        let labels = ["Name:", "Python interpreter:", "Excluded folders:", "Java (java.exe):", "Node.js (node.exe):", "Go (go.exe):", "Rust (cargo.exe):"];
+        for i in 0..7 {
             let y = body.y + 8.0 + i as f32 * 44.0;
             app.ui_label(R::new(body.x + 20.0, y, lw, 30.0), labels[i]);
             self.field_r[i] = R::new(body.x + 20.0 + lw, y, body.w - 60.0 - lw, 30.0);
             let r = self.field_r[i];
-            app.ui_field(&mut self.fields[i], r, self.focus == i, Hit::Dialog(FIELD + i as u32));
+            if i>=3{
+                self.field_r[i].w-=84.;
+                app.ui_button(R::new(r.r()-80.,y,80.,30.),"Browse…",false,true,Hit::Dialog(900+i as u32));
+            }
+            app.ui_field(&mut self.fields[i], self.field_r[i], self.focus == i, Hit::Dialog(FIELD + i as u32));
         }
-        app.gfx.text(&format!("Content root: {}", p.display()), R::new(body.x + 20.0, body.y + 150.0, body.w - 40.0, 22.0), Font::Ui13, t.fg_muted, Align::Left);
+        app.gfx.text(&format!("Content root: {}", p.display()), R::new(body.x + 20.0, body.y + 326.0, body.w - 40.0, 22.0), Font::Ui13, t.fg_muted, Align::Left);
         let py = crate::model::run::python_for(&p);
-        app.gfx.text(&format!("Interpreter in use: {}", py.display()), R::new(body.x + 20.0, body.y + 174.0, body.w - 40.0, 22.0), Font::Ui13, t.fg_muted, Align::Left);
+        app.gfx.text(&format!("Interpreter in use: {}", py.display()), R::new(body.x + 20.0, body.y + 350.0, body.w - 40.0, 22.0), Font::Ui13, t.fg_muted, Align::Left);
         ok_cancel(app, body, "OK", true);
     }
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         match id {
+            903..=906=>if let Some(path)=super::sys::pick(app.hwnd,false){self.fields[(id-900) as usize].set(path.display().to_string());},
             OK => {
                 self.apply(app);
                 self.done = true;
             }
             CANCEL => self.done = true,
-            i if (FIELD..FIELD + 3).contains(&i) => {
+            i if (FIELD..FIELD + 7).contains(&i) => {
                 self.focus = (i - FIELD) as usize;
                 let r = self.field_r[self.focus];
                 self.fields[self.focus].click(app, r, x, y, mods().shift, clicks);
@@ -586,7 +892,7 @@ impl Dialog for ProjectStructureDialog {
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
         match VIRTUAL_KEY(vk) {
             VK_TAB => {
-                self.focus = (self.focus + 1) % 3;
+                self.focus = (self.focus + 1) % 7;
                 true
             }
             VK_RETURN => {
@@ -601,7 +907,7 @@ impl Dialog for ProjectStructureDialog {
         self.focus != 0 && self.fields[self.focus].char(ch)
     }
     fn text_cursor(&self, id: u32) -> bool {
-        (FIELD..FIELD + 3).contains(&id)
+        (FIELD..FIELD + 7).contains(&id)
     }
     fn done(&self) -> bool {
         self.done
@@ -621,7 +927,12 @@ pub const BUNDLED: &[(&str, &str, &[super::tools::Tool])] = {
         ("Database Tools and SQL", "PostgreSQL, MySQL, SQLite, SQL Server, ClickHouse and Oracle: browse, query and edit data.", &[Database, DatabaseOutput]),
         ("Git", "Commit, push, pull, branches and history.", &[Commit, Git]),
         ("GitHub", "Pull requests, issues and Actions through the GitHub CLI.", &[PullRequests, GitHubIssues, GitHubActions]),
-        ("Remote Hosts", "Browse and transfer files over SSH/SFTP.", &[RemoteHost]),
+        ("Remote Hosts", "Browse directories over SSH.", &[RemoteHost]),
+        ("JVM Build Tools", "Maven, Gradle and sbt tasks.", &[Maven,Gradle,Sbt]),
+        ("Flutter", "Flutter SDK tasks.", &[Flutter]),
+        ("Web Tools", "HTTP Client and Endpoints.", &[HttpClient,Endpoints]),
+        ("Dependency Analyzer", "Inspect project dependencies.", &[Dependencies]),
+        ("Notebook", "Preview Jupyter notebook cells.", &[Notebook]),
         ("GraphQL", "Run GraphQL queries against an endpoint.", &[GraphQL]),
         ("Android", "Logcat for connected devices (adb).", &[Logcat]),
         (".NET", "NuGet package management (dotnet CLI).", &[NuGet]),
@@ -633,33 +944,32 @@ pub fn plugin_enabled(name: &str) -> bool {
     state::get(&format!("plugin.{name}")).as_deref() != Some("0")
 }
 
+pub(super) mod marketplace;
 #[derive(Default)]
-pub struct PluginsDialog {
-    done: bool,
+struct PluginSettings {
+    market: marketplace::Page,
     changed: Vec<(String, bool)>,
 }
 
-impl Dialog for PluginsDialog {
-    fn title(&self) -> String {
-        "Plugins".into()
-    }
-    fn size(&self) -> (f32, f32) {
-        (720.0, 560.0)
-    }
+impl PluginSettings {
     fn paint(&mut self, app: &mut App, body: R) {
         let t = app.theme;
-        app.gfx.text("Installed", R::new(body.x + 20.0, body.y, 200.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+        if self.market.paint(app,body) {return;}
         for (i, (name, desc, _)) in BUNDLED.iter().enumerate() {
             let y = body.y + 32.0 + i as f32 * 48.0;
             let on = self.changed.iter().rev().find(|(n, _)| n == name).map(|(_, v)| *v).unwrap_or_else(|| plugin_enabled(name));
             app.ui_checkbox(body.x + 20.0, y, name, on, Hit::Dialog(CHECK + i as u32));
             app.gfx.text(desc, R::new(body.x + 42.0, y + 22.0, body.w - 70.0, 20.0), Font::Ui12, t.fg_muted, Align::Left);
         }
-        ok_cancel(app, body, "OK", true);
     }
     fn click(&mut self, app: &mut App, id: u32, _x: f32, _y: f32, _clicks: u32) {
-        match id {
-            OK => {
+        if self.market.click(app,id,_x,_y,_clicks) { return; }
+        if let Some((name,..))=id.checked_sub(CHECK).and_then(|i|BUNDLED.get(i as usize)){
+            let cur=self.changed.iter().rev().find(|(n,_)|n==name).map(|(_,v)|*v).unwrap_or_else(||plugin_enabled(name));
+            self.changed.push((name.to_string(),!cur));
+        }
+    }
+    fn apply(&mut self,app:&mut App){
                 for (n, v) in &self.changed {
                     state::set(&format!("plugin.{n}"), if *v { "1" } else { "0" });
                 }
@@ -670,21 +980,6 @@ impl Dialog for PluginsDialog {
                         }
                     }
                 }
-                self.done = true;
-            }
-            CANCEL => self.done = true,
-            i if (CHECK..CHECK + 100).contains(&i) => {
-                let (name, ..) = BUNDLED[(i - CHECK) as usize];
-                let cur = self.changed.iter().rev().find(|(n, _)| n == name).map(|(_, v)| *v).unwrap_or_else(|| plugin_enabled(name));
-                self.changed.push((name.to_string(), !cur));
-            }
-            _ => {}
-        }
-    }
-    fn done(&self) -> bool {
-        self.done
-    }
-    fn as_any(&mut self) -> &mut dyn Any {
-        self
+        self.changed.clear();
     }
 }

@@ -24,6 +24,7 @@ pub struct TextField {
     pub large: bool,
     pub multiline: bool,
     pub placeholder: String,
+    pub search_icon:bool,
     pub scroll_x: f32,
     pub scroll_y: f32,
 }
@@ -247,7 +248,7 @@ impl TextField {
         } else {
             (0, self.text.len())
         };
-        let p = self.offset_in(app, ls, le, x - r.x - 8.0 + self.scroll_x, font);
+        let p = self.offset_in(app, ls, le, x - r.x - if self.search_icon{29.}else{8.} + self.scroll_x, font);
         if clicks >= 3 {
             self.anchor = ls;
             self.caret = le;
@@ -277,7 +278,11 @@ impl App {
         self.gfx.fill_round(r, 4.0, t.input_bg);
         self.gfx.stroke_round(r, 4.0, if focused { t.accent } else { t.border_popup }, if focused { 2.0 } else { 1.0 });
         let font = if f.large { Font::Ui14 } else { Font::Ui13 };
-        let inner = R::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
+        let pad=if f.search_icon{
+            self.gfx.icon(icons::SEARCH,t.dark,r.x+7.,r.y+(r.h-14.)/2.,14.);
+            29.
+        }else{8.};
+        let inner = R::new(r.x + pad, r.y, r.w - pad-8., r.h);
         self.gfx.clip(R::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0));
         if f.text.is_empty() && !f.placeholder.is_empty() {
             self.gfx.text(&f.placeholder, if f.multiline { R::new(inner.x, r.y + 4.0, inner.w, 20.0) } else { inner }, font, t.fg_faint, Align::Left);

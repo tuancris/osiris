@@ -24,6 +24,7 @@ pub struct Ide {
     pub comp: Option<Comp>,
     pub hover: Option<Vec<(bool, String)>>,
     pub dap: Option<Dap>,
+    pub background: Vec<(Dap,Option<(PathBuf,usize)>)>,
     pub breakpoints: Breakpoints,
     pub exec_line: Option<(PathBuf, usize)>,
 
@@ -285,6 +286,12 @@ impl App {
         self.ide.nav_events.clear();
         for e in evs {
             match e {
+                lsp::Event::Workspace(query,items)=>{
+                    if let Some(p)=&mut self.popup && p.semantic_query.as_ref()==Some(&query){
+                        p.merge_symbols(items,self.project.as_deref(),true);
+                        self.refilter_popup_keeping_selection();
+                    }
+                }
                 lsp::Event::Symbols { .. } | lsp::Event::HoverDoc { .. } | lsp::Event::CallItems { .. } | lsp::Event::NavError { .. } => self.ide.nav_events.push(e),
                 lsp::Event::Locations { kind: lsp::LocKind::References, items } => {
                     self.ide.nav_events.push(lsp::Event::Locations { kind: lsp::LocKind::References, items });
@@ -318,6 +325,19 @@ impl App {
                 lsp::Event::Exited(m) => self.flash(format!("Language server stopped: {m}")),
             }
         }
+        let mut alerts=Vec::new();
+        self.ide.background.retain_mut(|(d,loc)|{
+            for event in d.poll(){
+                match event {
+                    dap::Event::Stopped{path,line}=>{*loc=path.map(|p|(p,line));alerts.push("Background debugger paused".to_owned());}
+                    dap::Event::Continued=>*loc=None,
+                    dap::Event::Error(e)=>alerts.push(e),
+                    dap::Event::Ended=>return false,
+                }
+            }
+            d.is_active()
+        });
+        for msg in alerts {self.flash(msg);}
         let devs = self.ide.dap.as_mut().map(|d| d.poll()).unwrap_or_default();
         for e in devs {
             match e {
@@ -347,6 +367,17 @@ impl App {
 
     // ---------------------------------------------------------------- debug
 
+    pub fn install_debug(&mut self,d:Dap){
+        let line=self.ide.exec_line.take();
+        if let Some(old)=self.ide.dap.replace(d) && old.is_active(){self.ide.background.push((old,line));}
+    }
+    pub fn switch_debug(&mut self,i:usize){
+        if i>=self.ide.background.len(){return}
+        let (d,line)=self.ide.background.remove(i);
+        self.install_debug(d);
+        if let Some((p,n))=&line{self.goto(p,*n,0);}
+        self.ide.exec_line=line;
+    }
     pub fn debugging(&self) -> bool {
         self.ide.dap.as_ref().is_some_and(|d| d.is_active())
     }
@@ -368,11 +399,9 @@ impl App {
             }
         }
         if let Some(path)=file.as_ref().filter(|p|p.extension().is_some_and(|e|matches!(e.to_string_lossy().to_ascii_lowercase().as_str(),"go"|"dll"|"exe"|"rb"|"php"|"java"|"js"|"mjs"|"cjs"|"ts"|"mts"|"cts"))){
-            if let Some(mut d) = self.ide.dap.take() {
-                d.stop();
-            }
+            
             match Dap::compiled(path,&[],&[],&project,self.ide.breakpoints.clone(),self.notify()){
-                Ok(d)=>{self.ide.dap=Some(d);self.bottom_tool=Some(Tool::Debug);}
+                Ok(d)=>{self.install_debug(d);self.bottom_tool=Some(Tool::Debug);}
                 Err(e)=>self.debug_failed(e, super::debugtools::Retry::Current),
             }
             return
@@ -385,13 +414,11 @@ impl App {
         if !args.is_empty() {
             args.remove(0);
         }
-        if let Some(mut d) = self.ide.dap.take() {
-            d.stop();
-        }
+        
         let cwd = if file.ends_with("odoo-bin") { file.parent().unwrap_or(&project).to_path_buf() } else { project.clone() };
         match Dap::start_python(&python_for(&project), &file, &args, &cwd, self.ide.breakpoints.clone(), self.notify()) {
             Ok(d) => {
-                self.ide.dap = Some(d);
+                self.install_debug(d);
                 self.bottom_tool = Some(Tool::Debug);
             }
             Err(e) => self.debug_failed(e, super::debugtools::Retry::Current),
@@ -408,6 +435,7 @@ impl App {
         if set.is_empty() {
             self.ide.breakpoints.remove(&path);
         }
+        for (d,_) in &mut self.ide.background{d.set_breakpoints(&path,&set);}
         if let Some(d) = self.ide.dap.as_mut() {
             d.set_breakpoints(&path, &set);
         }
@@ -427,8 +455,17 @@ impl App {
     }
 
     pub fn stop_all(&mut self) {
-        self.runner.stop();
+        self.stop_runs();
+        self.stop_debug_sessions();
+    }
+
+    /// Ends the foreground debug session and every background one (IDE exit, project
+    /// switch or close, Stop All): their adapters and debuggees must not outlive them.
+    pub fn stop_debug_sessions(&mut self) {
         if let Some(d) = self.ide.dap.as_mut() {
+            d.stop();
+        }
+        for (mut d, _) in self.ide.background.drain(..) {
             d.stop();
         }
         self.ide.exec_line = None;

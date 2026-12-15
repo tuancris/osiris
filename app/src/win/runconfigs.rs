@@ -1079,7 +1079,7 @@ impl App {
                             return;
                         }
                     };
-                    self.note_config_started(c); self.runner.configured(c.name.clone(), jobs, false, self.notify(), &configs, &project);
+                    self.note_config_started(c); self.archive_run();self.runner.configured(c.name.clone(), jobs, false, self.notify(), &configs, &project);
                     self.bottom_tool = Some(Tool::Run);
                     self.console_follow = true;
                 }
@@ -1096,15 +1096,13 @@ impl App {
                 self.flash(e);
                 return;
             }
-            if let Some(mut d) = self.ide.dap.take() {
-                d.stop();
-            }
+            
             let python = crate::model::run::python_for(&project);
             let just_my_code = !c.values.get("$library").is_some_and(|v| v == "true");
             match Dap::attach(&c.kind, &c.values, &project, &python, just_my_code, self.ide.breakpoints.clone(), self.notify()) {
                 Ok(d) => {
                     self.note_config_started(c);
-                    self.ide.dap = Some(d);
+                    self.install_debug(d);
                     self.bottom_tool = Some(Tool::Debug);
                 }
                 Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
@@ -1157,9 +1155,7 @@ impl App {
                     self.flash("The main class's source is not in the module; Debug needs it");
                     return;
                 };
-                if let Some(mut d) = self.ide.dap.take() {
-                    d.stop();
-                }
+                
                 let main = c.values.get("mainClass").map(|m| m.trim().to_owned());
                 let mut prog = Vec::new();
                 if c.kind == "spring-boot" && let Some(p) = c.values.get("activeProfiles").filter(|p| !p.trim().is_empty()) {
@@ -1170,7 +1166,7 @@ impl App {
                 match Dap::compiled_with(&src, &prog, &env, &cwd, self.ide.breakpoints.clone(), self.notify(), &project_info) {
                     Ok(d) => {
                         self.note_config_started(c);
-                        self.ide.dap = Some(d);
+                        self.install_debug(d);
                         self.bottom_tool = Some(Tool::Debug);
                     }
                     Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
@@ -1183,9 +1179,7 @@ impl App {
             return;
         }
         if debug {
-            if let Some(mut d) = self.ide.dap.take() {
-                d.stop();
-            }
+            
             if matches!(c.kind.as_str(),"go"|"program"|"node") {
                 let (path,rest)=if c.kind=="program" && py.is_absolute() {
                     (py.clone(),args.as_slice())
@@ -1196,7 +1190,7 @@ impl App {
                 };
                 if !path.is_file(){self.flash(format!("Missing debug entry point: {}",path.display()));return}
                 match Dap::compiled(&path,rest,&env,&cwd,self.ide.breakpoints.clone(),self.notify()){
-                    Ok(d)=>{self.note_config_started(c);self.ide.dap=Some(d);self.bottom_tool=Some(Tool::Debug);}
+                    Ok(d)=>{self.note_config_started(c);self.install_debug(d);self.bottom_tool=Some(Tool::Debug);}
                     Err(e)=>self.debug_failed(e, super::debugtools::Retry::Config(i)),
                 }
                 return;
@@ -1229,14 +1223,14 @@ impl App {
                 adapter,
             ) {
                 Ok(d) => {
-                    self.note_config_started(c); self.ide.dap = Some(d);
+                    self.note_config_started(c); self.install_debug(d);
                     self.bottom_tool = Some(Tool::Debug);
                 }
                 Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
             }
             return;
         }
-        self.note_config_started(c); self.runner.configured(
+        self.note_config_started(c); self.archive_run();self.runner.configured(
             c.name.clone(),
             vec![(c.name.clone(), (py, args, cwd, env))],
             false,

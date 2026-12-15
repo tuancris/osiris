@@ -193,7 +193,7 @@ const WARMUP_MAX_DELAY: Duration = Duration::from_secs(4);
 const STDERR_LINES: usize = 20;
 /// An agent idle this long after its turn is stopped when it can reload its session
 /// (`session/load`): the next message starts it again where it left off.
-const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
+const IDLE_RELEASE: Duration = Duration::from_secs(60);
 /// Updates of a session's state rather than its conversation.
 const SESSION_STATE: [&str; 6] = [
     "session_info_update",

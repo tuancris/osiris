@@ -17,11 +17,26 @@ pub const WM_RUN_OUTPUT: u32 = WM_APP + 1;
 pub const WM_FILES_INDEXED: u32 = WM_APP + 2;
 
 pub struct OpenDoc {
+    pub secondary:u64,
+    pub snapshots:std::collections::VecDeque<(String,ropey::Rope)>,
+    pub blame:Option<(u64,Vec<String>)>,
     pub doc: Document,
     pub lang: LanguageId,
     pub lang_name: String,
     pub comment: String,
     pub hl: Highlights,
+    /// A page that isn't a file (`agent:home`, `agent:<task id>`), painted by its tool.
+    pub page: Option<String>,
+}
+
+impl OpenDoc {
+    /// The tab's title: the file name, or the page's own.
+    pub fn tab_title(&self, app: &App) -> String {
+        match &self.page {
+            Some(p) => super::agents::tab_title(app, p),
+            None => self.doc.title(),
+        }
+    }
 }
 
 pub use super::tools::{Anchor, Tool};
@@ -53,6 +68,8 @@ pub enum Hit {
     Stop,
     Search,
     Settings,
+    NewTask,
+    NewTaskMenu,
     Minimize,
     Maximize,
     Close,
@@ -64,6 +81,10 @@ pub enum Hit {
     PanelHide(Tool),
     TreeRow(usize),
     TreeArea,
+    OtherPane(usize),
+    SearchTab(usize),
+    DebugButton(usize),
+    DebugSession(usize),DebugConsole(bool),RunTab(usize),
     Tab(usize),
     TabClose(usize),
     EditorText,
@@ -80,13 +101,14 @@ pub enum Hit {
     StatusEnc,
     StatusIndent,
     PopupRow(usize),
-    DebugFrame(usize),
+    DebugThread,DebugFrame(usize),
     DebugVar(usize),
     Problem(usize),
     PopupInput,
     FindBar,
     FindClose,
     WelcomeOpen,
+    StartPage(usize),
     Popup,
     /// The ⋯ "More tool windows" button of a stripe.
     More,
@@ -129,11 +151,60 @@ pub enum Drag {
 
 /// Search Everywhere / Go to File popup.
 pub struct Popup {
+    pub extra_title:Option<&'static str>,
+    pub discovery:Option<std::sync::mpsc::Receiver<Vec<(String,PathBuf)>>>,
+    pub tab:usize,
+    pub extras:Vec<(String,String,Action,Option<(PathBuf,usize)>,bool)>,
+    pub indexed:bool,
+    pub scanned:bool,
+    pub scan_cancel:ide_core::CancellationToken,
+    semantic_start:Option<usize>,
+    pub semantic_query:Option<String>,
+    pub symbols:Option<std::sync::mpsc::Receiver<Vec<(String,PathBuf,usize,bool)>>>,
     pub query: String,
     pub selected: usize,
     pub scroll: usize,
     pub results: Vec<usize>,
 }
+
+impl Popup {
+    fn empty()->Self { Popup {extra_title:None,discovery:None,tab:0,extras:Vec::new(),indexed:false,scanned:false,scan_cancel:ide_core::CancellationToken::new(),semantic_start:None,semantic_query:None,symbols:None,query: String::new(), selected: 0, scroll: 0, results: Vec::new() } }
+    // Only the tail belongs to the current language-server query.
+    fn clear_semantic(&mut self) {
+        if let Some(start) = self.semantic_start.take() {
+            self.extras.truncate(start);
+        }
+    }
+
+    pub fn merge_symbols(&mut self, items:Vec<(String,PathBuf,usize,bool)>, root:Option<&std::path::Path>, semantic:bool) {
+        let split = self.semantic_start.unwrap_or(self.extras.len());
+        let tail = if !semantic { self.extras.split_off(split) } else { Vec::new() };
+        let mut seen = std::collections::HashSet::new();
+        let mut added = Vec::with_capacity(items.len());
+        for (name,_,_,dest,_) in &self.extras {
+            if let Some((path,line))=dest { seen.insert((path,*line,name.as_str())); }
+        }
+        for (name,path,line,_) in &items {
+            added.push(seen.insert((path,*line,name.as_str())));
+        }
+        if semantic { self.semantic_start.get_or_insert(split); }
+        let keep:Vec<_> = tail.iter().map(|(name,_,_,dest,_)|dest.as_ref()
+            .is_none_or(|(path,line)| !seen.contains(&(path,*line,name.as_str())))).collect();
+        drop(seen);
+        for ((name,path,line,class),unique) in items.into_iter().zip(added) {
+            if unique {
+                let rel=root.and_then(|r|path.strip_prefix(r).ok()).unwrap_or(&path);
+                self.extras.push((name,format!("{}:{}",rel.display(),line+1),Action::None,Some((path,line)),class));
+            }
+        }
+        if !semantic && self.semantic_start.is_some() {
+            self.semantic_start=Some(self.extras.len());
+            self.extras.extend(tail.into_iter().zip(keep).filter_map(|(row,keep)|keep.then_some(row)));
+        }
+    }
+}
+
+impl Drop for Popup{fn drop(&mut self){self.scan_cancel.cancel();}}
 
 pub struct App {
     pub hwnd: HWND,
@@ -153,6 +224,10 @@ pub struct App {
     pub git_colors:HashMap<PathBuf,u32>,
 
     pub docs: Vec<OpenDoc>,
+    pub annotation:Option<std::sync::mpsc::Receiver<(PathBuf,u64,Result<Vec<String>,String>)>>,
+    pub selected_tabs:std::collections::HashMap<u64,PathBuf>,
+    pub split: Option<std::collections::BTreeMap<u64,bool>>,
+    pub other_rect:R,
     pub active: usize,
     pub tab_scroll: f32,
 
@@ -190,6 +265,11 @@ pub struct App {
     pub mouse: (f32, f32),
 
     pub runner: Runner,
+    pub debug_console:bool,
+    pub run_tab:usize,
+    pub closed_history:std::collections::VecDeque<(PathBuf,std::collections::VecDeque<(String,ropey::Rope)>)>,
+    pub sessions:Vec<Runner>,
+    pub past_runs:Vec<(String,Arc<Vec<(crate::model::run::Stream,String)>>)> ,
     pub terminal: Runner,
     pub console_scroll: f32,
     pub console_follow: bool,
@@ -227,6 +307,7 @@ impl App {
             tree_scroll: 0.0,
             branch: None, git_colors: HashMap::new(),
             docs: Vec::new(),
+            annotation:None,selected_tabs:Default::default(),split:None,other_rect:R::default(),
             active: 0,
             tab_scroll: 0.0,
             focus: Focus::Tree,
@@ -255,7 +336,7 @@ impl App {
             pressed: None,
             drag: Drag::None,
             mouse: (0.0, 0.0),
-            runner: Runner::new(),
+            debug_console:false,run_tab:0,closed_history:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
             terminal: Runner::new(),
             console_scroll: 0.0,
             console_follow: true,
@@ -301,13 +382,17 @@ impl App {
         self.notices.iter().filter(|n| !n.read).count()
     }
 
+    pub fn refresh_title(&self) {
+        self.update_title();
+    }
+
     fn update_title(&self) {
         let mut t = String::new();
         if let Some(p) = &self.project {
             t.push_str(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             if let Some(d) = self.doc() {
                 t.push_str(" – ");
-                t.push_str(&d.doc.title());
+                t.push_str(&d.tab_title(self));
             }
             t.push_str(" – ");
         }
@@ -322,10 +407,15 @@ impl App {
 
     pub fn open_project(&mut self, dir: &Path) {
         self.save_all();
+        if self.docs.iter().any(|d|d.doc.path.is_some()&&d.doc.dirty()){return}
         let dir = dunce_canonical(dir);
         let mut root = Node::new(dir.clone(), true);
         root.toggle();
         self.tree = Some(root);
+        if self.project.as_ref()!=Some(&dir) {
+            self.panels.remove(&Tool::Agents);
+            super::agents::hub::shutdown();
+        }
         self.project = Some(dir.clone());
         self.find_scope = None;
         for tool in super::panels::EXTRA { self.panels.remove(&tool); }
@@ -340,6 +430,7 @@ impl App {
         self.panels.retain(|_, p| !p.as_any().is::<super::panels::Nav>());
         self.tree_sel = 0;
         self.tree_scroll = 0.0;
+        self.popup=None;self.closed_history.clear();self.stop_runs();self.stop_debug_sessions();self.sessions.clear();self.runner=Runner::new();self.past_runs.clear();self.debug_console=false;self.run_tab=0;self.annotation=None;self.split=None;
         self.docs.clear();
         self.active = 0;
         self.branch = read_branch(&dir);
@@ -378,7 +469,11 @@ impl App {
 
     pub fn set_expanded(&mut self, i: usize, open: bool) {
         let Some(row) = self.rows.get(i) else { return };
-        if row.is_dir && row.expanded != open {
+        if row.nested {
+            let idx=row.index.clone();
+            if let Some(n)=self.tree.as_mut().and_then(|t|t.at_mut(&idx)){n.expanded=open;}
+            self.refresh_rows();
+        }else if row.is_dir && row.expanded != open {
             self.toggle_row(i);
         }
     }
@@ -441,8 +536,8 @@ impl App {
     fn index_files(&mut self) {
         let Some(root) = self.project.clone() else { return };
         self.files_ready = false;
-        let files = self.files.clone();
-        files.lock().clear();
+        self.files=Arc::default();
+        let files=self.files.clone();
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
             let mut out = Vec::new();
@@ -494,7 +589,10 @@ impl App {
             let first = doc.line_text(0);
             let lang = languages().detect(path, Some(&first));
             let hl = Highlights::compute(&lang, &doc.rope, doc.version);
-            let od = OpenDoc { lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl };
+            let mut snapshots=self.closed_history.iter().position(|(p,_)|Some(p)==doc.path.as_ref())
+                .and_then(|i|self.closed_history.remove(i)).map(|(_,s)|s).unwrap_or_default();
+            if doc.rope.len_bytes()<=512*1024{snapshots.push_front((local_time(),doc.rope.clone()));snapshots.truncate(8);}
+            let od = OpenDoc { secondary:self.tab_group(),snapshots,blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
             // IDEA opens a new tab right after the current one.
             let at = if self.docs.is_empty() { 0 } else { self.active + 1 };
             self.docs.insert(at, od);
@@ -511,9 +609,16 @@ impl App {
             return;
         }
         if self.docs[i].doc.dirty() && self.docs[i].doc.path.is_some() {
-            let _ = self.docs[i].doc.save();
+            if let Err(e)=self.docs[i].doc.save(){self.flash(format!("Could not save: {e}"));return}
+            persist_previous(&self.docs[i]);
         }
-        self.docs.remove(i);
+        let d=self.docs.remove(i);
+        if let Some(path)=d.doc.path && !d.snapshots.is_empty(){
+            self.closed_history.push_front((path,d.snapshots));
+            let mut bytes=0;
+            self.closed_history.retain(|(_,s)|{bytes+=s.iter().map(|(_,r)|r.len_bytes()).sum::<usize>();bytes<=8*1024*1024});
+            self.closed_history.truncate(64);
+        }
         if self.active >= self.docs.len() {
             self.active = self.docs.len().saturating_sub(1);
         } else if i < self.active {
@@ -528,10 +633,12 @@ impl App {
     pub fn save_all(&mut self) {
         let mut failed = Vec::new();
         for d in &mut self.docs {
-            if d.doc.dirty()
-                && let Err(e) = d.doc.save()
-            {
-                failed.push(format!("{}: {e}", d.doc.title()));
+            if !d.doc.dirty(){continue}
+            if let Err(e)=d.doc.save(){failed.push(format!("{}: {e}",d.doc.title()));}
+            else if d.doc.path.is_some() && d.doc.rope.len_bytes()<=512*1024{
+                persist_previous(d);
+                d.snapshots.push_front((local_time(),d.doc.rope.clone()));
+                d.snapshots.truncate(8);
             }
         }
         if !failed.is_empty() {
@@ -580,7 +687,7 @@ impl App {
         };
         let title = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let cwd = if file.file_name().is_some_and(|n| n == "odoo-bin") { file.parent().unwrap_or(&project).to_path_buf() } else { project.clone() };
-        self.runner.start(title, prog, args, &cwd, self.notify());
+        self.archive_run();self.runner.start(title, prog, args, &cwd, self.notify());
         self.bottom_tool = Some(Tool::Run);
         self.console_follow = true;
     }
@@ -601,17 +708,239 @@ impl App {
 
     // ---------------------------------------------------------------- popup
 
+    /// Whether a run named `title` is live, in the foreground or in the background.
+    pub fn run_live(&self,title:&str)->bool{
+        std::iter::once(&self.runner).chain(&self.sessions).any(|r|r.is_running()&&r.console.lock().title==title)
+    }
+    /// Stops only the runs named `title`. With `discard` (Rerun) their tabs are dropped too,
+    /// so the restarted run replaces them instead of running beside a dying copy.
+    pub fn stop_run_named(&mut self,title:&str,discard:bool){
+        let named=|r:&Runner|r.console.lock().title==title;
+        for r in std::iter::once(&self.runner).chain(&self.sessions).filter(|r|named(r)){r.stop();}
+        if discard{
+            self.sessions.retain(|r|!named(r));
+            if named(&self.runner){self.runner=Runner::new();}
+            self.run_tab=0;
+        }
+    }
+    pub fn stop_runs(&self){
+        self.runner.stop();
+        for s in &self.sessions{s.stop();}
+    }
+    pub fn archive_run(&mut self){
+        self.run_tab=0;self.console_follow=true;
+        self.sessions.retain(|s|s.is_running());
+        if self.runner.is_running(){
+            self.sessions.push(std::mem::replace(&mut self.runner,Runner::new()));
+            return
+        }
+        let c=self.runner.console.lock();
+        if c.title.is_empty() || c.lines.is_empty() || c.running{return}
+        let mut bytes=0;
+        let mut tail:Vec<_>=c.lines.iter().rev().take(1500).take_while(|(_,s)|{bytes+=s.len();bytes<=256*1024}).cloned().collect();
+        tail.reverse();
+        if !tail.is_empty(){
+            let title=if tail.len()<c.lines.len(){format!("{} (tail)",c.title)}else{c.title.clone()};
+            self.past_runs.insert(0,(title,Arc::new(tail)));
+            self.past_runs.truncate(3);
+        }
+    }
+    pub fn show_history(&mut self){
+        use super::diff::{DiffRequest,DiffSide,DiffSet,open_diff};
+        let Some(d)=self.doc() else{return};
+        let Some(path)=d.doc.path.clone() else{return};
+        let mut files=Vec::new();
+        let mut history=d.snapshots.clone();
+        if let Some(dir)=history_dir(&path){
+            // Up to 8 saved revisions from disk on top of this session's in-memory ones.
+            let mut from_disk=0;
+            for file in history_files(&dir){
+                if from_disk>=8{break}
+                if file.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()<=512*1024) && let Ok(text)=std::fs::read_to_string(&file) && text.len()<=512*1024{
+                    let rope=ropey::Rope::from_str(&text);
+                    if history.iter().any(|(_,v)|v==&rope){continue}
+                    let stamp=history_label(&file).unwrap_or_else(||"Previous revision".into());
+                    history.push_back((stamp,rope));
+                    from_disk+=1;
+                }
+            }
+        }
+        for (i,(stamp,rope)) in history.iter().enumerate(){
+            let right=if i==0{&d.doc.rope}else{&history[i-1].1};
+            if right==rope || right.len_bytes()>512*1024{continue}
+            files.push(DiffRequest{path:path.clone(),
+                left:DiffSide{title:stamp.clone(),text:rope.to_string()},
+                right:DiffSide{title:if i==0{"Current".into()}else{history[i-1].0.clone()},text:right.to_string()},right_editable:false});
+        }
+        if files.is_empty(){self.flash("No local changes (512 KB per snapshot)");return}
+        open_diff(self,DiffSet{title:"Local History".into(),files,selected:0});
+    }
+    pub fn annotate(&mut self){
+        let Some(d)=self.doc_mut() else{return};
+        if d.blame.take().is_some_and(|(v,_)|v==d.doc.version){return}
+        let Some(path)=d.doc.path.clone() else{return};
+        if d.doc.rope.len_bytes()>2*1024*1024 || d.doc.line_count()>50000{self.flash("Annotation limit: 2 MB or 50,000 lines");return}
+        let version=d.doc.version;
+        let contents=d.doc.rope.clone();
+        let (tx,rx)=std::sync::mpsc::channel();
+        self.annotation=Some(rx);
+        let notify=self.notify();
+        std::thread::spawn(move||{
+            let Some(dir)=path.parent() else{return};
+            let name=path.file_name().unwrap_or_default().to_string_lossy();
+            let data=super::vcs::git::git_with(dir,&["blame","--line-porcelain","--contents","-","--",&name],&[],Some(&contents.to_string()))
+                .map(|text|parse_annotations(&text));
+            let _=tx.send((path,version,data));notify();
+        });
+    }
+    pub fn poll_annotation(&mut self){
+        let Some(rx)=&self.annotation else{return};
+        let Ok((path,version,data))=rx.try_recv() else{return};
+        self.annotation=None;
+        match data{
+            Ok(lines)=>if let Some(d)=self.docs.iter_mut().find(|d|d.doc.path.as_ref()==Some(&path)&&d.doc.version==version){d.blame=Some((version,lines));},
+            Err(e)=>self.flash(e)
+        }
+    }
+    /// The group a new tab joins: the active tab's, or when that group has since been split,
+    /// its first visible descendant. A tab in a split (non-leaf) group would have no tab row
+    /// and be painted over every pane.
+    pub fn tab_group(&self)->u64{
+        let Some(tree)=&self.split else{return 1};
+        let mut g=self.doc().map_or(1,|d|d.secondary);
+        while tree.contains_key(&g)&&g<1<<40{g*=2;}
+        g
+    }
+    pub fn split_editor(&mut self,down:bool){
+        if self.doc().is_none_or(|d|d.doc.path.is_none()){return}
+        if self.split.is_none(){self.selected_tabs.clear();for d in &mut self.docs{d.secondary=1;}}
+        let group=self.docs[self.active].secondary;
+        if group>=1<<30{return}
+        let Some(next)=(0..self.docs.len()).rev().find(|&i|i!=self.active&&self.docs[i].secondary==group&&self.docs[i].doc.path.is_some()) else{self.flash("Open another file in this group first");return};
+        self.split.get_or_insert_default().insert(group,down);
+        for d in &mut self.docs{if d.secondary==group{d.secondary=group*2;}}
+        self.docs[self.active].secondary+=1;
+        self.active=next;
+        self.focus=Focus::Editor;
+        self.refresh_title();
+    }
     pub fn open_popup(&mut self) {
-        self.popup = Some(Popup { query: String::new(), selected: 0, scroll: 0, results: Vec::new() });
+        fn flatten(items:Vec<super::menu::MenuItem>,group:&str,p:&mut Popup){
+            for m in items{
+                if !m.enabled{continue}
+                if !m.children.is_empty(){flatten(m.children,&m.label,p);}
+                else if m.action!=Action::None{p.extras.push((m.label,format!("{group}   {}",m.shortcut),m.action,None,false));}
+            }
+        }
+        let mut popup=Popup::empty();
+        flatten(self.main_menu(),"",&mut popup);
+        self.popup=Some(popup);
         self.focus = Focus::Popup;
         self.filter_popup();
     }
 
+    pub fn poll_catalog(&mut self){
+        let Some(p)=&mut self.popup else{return};
+        if let Some(rx)=&p.symbols && let Ok(batch)=rx.try_recv(){
+            p.symbols=None;
+            p.merge_symbols(batch,self.project.as_deref(),false);
+            self.refilter_popup_keeping_selection();
+            return
+        }
+        if let Some(rx)=&p.discovery && let Ok(items)=rx.try_recv(){
+            p.discovery=None;
+            for (name,path) in items{
+                let detail=path.parent().map(|d|d.display().to_string()).unwrap_or_default();
+                p.extras.push((name,detail,Action::None,Some((path,0)),false));
+            }
+            self.filter_popup();
+        }
+    }
+    /// Re-filters after late results arrive (disk scan, language servers) keeping the same
+    /// item highlighted, not the same row number: Enter must open what the user picked.
+    pub fn refilter_popup_keeping_selection(&mut self){
+        fn key(p:&Popup,v:usize)->(String,Option<(PathBuf,usize)>,usize){
+            match p.extras.get(usize::MAX-v){
+                Some((label,_,_,dest,_)) if usize::MAX-v<p.extras.len()=>(label.clone(),dest.clone(),usize::MAX),
+                _=>(String::new(),None,v),
+            }
+        }
+        let Some(p)=&self.popup else{return};
+        let old=p.results.get(p.selected).map(|&v|key(p,v));
+        let scroll=p.scroll;
+        self.filter_popup();
+        let (Some(old),Some(p))=(old,&mut self.popup) else{return};
+        if let Some(i)=p.results.iter().position(|&v|key(p,v)==old){
+            p.selected=i;
+            p.scroll=if (scroll..scroll+10).contains(&i){scroll}else{i.saturating_sub(2)};
+        }
+    }
     pub fn filter_popup(&mut self) {
+        let notify=self.notify();
         let Some(p) = self.popup.as_mut() else { return };
         let files = self.files.lock();
         let q: Vec<char> = p.query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
         let mut scored: Vec<(i32, usize)> = Vec::new();
+        if matches!(p.tab,1|3)&&p.extra_title.is_none()&&p.semantic_query.as_ref()!=Some(&p.query){
+            p.clear_semantic();
+            p.semantic_query=Some(p.query.clone());
+            for server in self.ide.lsp.values_mut(){server.workspace_symbols(&p.query);}
+        }
+        if matches!(p.tab,1|3) && !p.indexed{
+            p.indexed=true;
+            let mut budget=30000;
+            for d in self.docs.iter().rev(){
+                let Some(path)=&d.doc.path else{continue};
+                for (i,line) in d.doc.rope.lines().take(budget).enumerate(){
+                    budget-=1;
+                    if line.len_bytes()>2048{continue}
+                    let s=line.to_string();
+                    if let Some((name,class))=declaration(&s){
+                        p.extras.push((name.into(),format!("{}:{}",d.doc.title(),i+1),Action::None,Some((path.clone(),i)),class));
+                    }
+                }
+            }
+        }
+        if matches!(p.tab,1|3) && self.files_ready && p.symbols.is_none() && p.indexed && p.extra_title.is_none() && !files.is_empty() && !p.scanned{
+            p.scanned=true;
+            let paths=self.files.clone();
+            let open=self.docs.iter().filter_map(|d|d.doc.path.clone()).collect::<std::collections::HashSet<_>>();
+            let (tx,rx)=std::sync::mpsc::channel();
+            p.symbols=Some(rx);let cancel=p.scan_cancel.clone();
+            std::thread::spawn(move||{
+                let mut batch=Vec::new();
+                let paths=paths.lock().clone();
+                for path in paths{
+                    if cancel.is_cancelled(){return}
+                    if open.contains(&path)|| !matches!(path.extension().and_then(|v|v.to_str()),Some("py"|"rs"|"ts"|"tsx"|"js"|"jsx"|"java"|"cs"|"go"|"rb"|"php"|"kt"|"cpp"|"hpp"|"h"|"c"|"swift"|"dart"|"scala")){continue}
+                    if !path.symlink_metadata().is_ok_and(|m|m.is_file()&&m.len()<=2097152){continue}
+                    let Ok(src)=std::fs::read_to_string(&path) else{continue};
+                    for (i,line) in src.lines().enumerate(){
+                        if line.len()<2048 && let Some((name,class))=declaration(line){
+                            batch.push((name.to_owned(),path.clone(),i,class));
+                            if batch.len()==50000{break}
+                        }
+                    }
+                    if batch.len()==50000{break}
+                }
+                if tx.send(batch).is_ok(){notify();}
+            });
+        }
+        for (i,(label,_,_,dest,class)) in p.extras.iter().enumerate(){
+            if match p.tab{0=>!q.is_empty() && dest.is_none(),1=>*class,3=>dest.is_some(),4=>dest.is_none(),_=>false}{
+                if q.is_empty(){scored.push((0,usize::MAX-i));if scored.len()==500{break}}
+                else if let Some(s)=fuzzy(&label.to_lowercase(),&q){scored.push((s,usize::MAX-i))}
+            }
+        }
+        if !matches!(p.tab,0|2){
+            if scored.len()>500 {
+                scored.select_nth_unstable_by(500,|a,b|b.cmp(a));
+                scored.truncate(500);
+            }
+            scored.sort_unstable_by(|a,b|b.cmp(a));
+            p.results=scored.into_iter().take(500).map(|x|x.1).collect();
+            p.selected=0;p.scroll=0;return;
+        }
         if q.is_empty() {
             // Recently opened files first, like IDEA's Recent Files.
             p.results = self.docs.iter().filter_map(|d| d.doc.path.as_ref()).filter_map(|path| files.binary_search(path).ok()).collect();
@@ -625,7 +954,7 @@ impl App {
                 scored.push((s, i));
             }
         }
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| files[a.1].as_os_str().len().cmp(&files[b.1].as_os_str().len())));
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| files.get(a.1).map(|p|p.as_os_str().len()).cmp(&files.get(b.1).map(|p|p.as_os_str().len()))));
         scored.truncate(500);
         p.results = scored.into_iter().map(|(_, i)| i).collect();
         p.selected = 0;
@@ -633,6 +962,11 @@ impl App {
     }
 
     pub fn accept_popup(&mut self) {
+        if let Some(p)=&self.popup && let Some(&i)=p.results.get(p.selected) && let Some((_,_,action,dest,_))=p.extras.get(usize::MAX-i).cloned(){
+            self.popup=None;self.focus=Focus::Editor;
+            if let Some((path,line))=dest{self.goto(&path,line,0)}else{self.pending_action=Some(action)}
+            return;
+        }
         let path = self.popup.as_ref().and_then(|p| p.results.get(p.selected).copied()).and_then(|i| self.files.lock().get(i).cloned());
         self.popup = None;
         self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
@@ -642,6 +976,33 @@ impl App {
     }
 }
 
+fn parse_annotations(text:&str)->Vec<String>{
+    let mut hash="";let mut author="";let mut rows=Vec::new();
+    for line in text.lines(){
+        if let Some(a)=line.strip_prefix("author "){author=a;}
+        else if line.starts_with('\t'){rows.push(format!("{hash}  {author}"));}
+        else if let Some(id)=line.split_once(' ').map(|v|v.0) && id.len()>=40 && id.bytes().all(|b|b.is_ascii_hexdigit()){
+            hash=if id.bytes().all(|b|b==b'0'){"Local"}else{&id[..7]};
+        }
+    }
+    rows
+}
+#[test]fn git_annotations(){
+    assert_eq!(parse_annotations("1234567890123456789012345678901234567890 1 1\nauthor Nguyễn\n\tfoo"),["1234567  Nguyễn"]);
+}
+fn declaration(line:&str)->Option<(&str,bool)>{
+    let mut words=line.split_whitespace();
+    let kind=words.find(|k|!matches!(*k,"pub"|"pub(crate)"|"private"|"public"|"export"|"async"|"static"|"abstract"|"final"))?;
+    let class=matches!(kind,"class"|"struct"|"enum"|"interface"|"trait"|"record");
+    if !class && !matches!(kind,"fn"|"def"|"function"|"const"|"type"|"mod"|"func"|"fun"){return None}
+    let name=words.next()?.split(|c:char|!c.is_alphanumeric() && c!='_').next()?;
+    (!name.is_empty()).then_some((name,class))
+}
+#[test] fn search_declarations(){
+    assert_eq!(declaration("  pub async fn chạy()"),Some(("chạy",false)));
+    assert_eq!(declaration("class Demo(Base):"),Some(("Demo",true)));
+    assert_eq!(declaration("// class example"),None);
+}
 pub use crate::model::fuzzy_score as fuzzy;
 
 /// The configured shell (Settings > Tools > Terminal) running one command line.
@@ -688,4 +1049,76 @@ pub fn dunce_canonical(p: &Path) -> PathBuf {
         }
         Err(_) => p.to_path_buf(),
     }
+}
+
+fn history_label(file: &std::path::Path) -> Option<String> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    #[link(name="kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const FILETIME, utc: *mut SYSTEMTIME) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(zone: *const std::ffi::c_void, utc: *const SYSTEMTIME, local: *mut SYSTEMTIME) -> i32;
+    }
+    // Filenames are Unix nanoseconds. FILETIME counts 100 ns intervals from 1601.
+    let ns = file.file_stem()?.to_str()?.parse::<u64>().ok()?;
+    let ticks = ns / 100 + 116_444_736_000_000_000;
+    let time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // A null zone selects the Windows user's current time zone.
+    unsafe {
+        if FileTimeToSystemTime(&time, &mut utc) == 0 ||
+           SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
+            return None;
+        }
+    }
+    Some(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", local.wYear, local.wMonth,
+        local.wDay, local.wHour, local.wMinute, local.wSecond))
+}
+
+fn history_dir(path:&std::path::Path)->Option<PathBuf>{
+    let name=path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if name.starts_with(".env")||name.ends_with(".pem")||name.ends_with(".key")||name.starts_with("id_"){return None}
+    let key=blake3::hash(path.as_os_str().as_encoded_bytes());
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Osiris/LocalHistory").join(key.to_hex().as_str()))
+}
+fn history_files(dir:&std::path::Path)->Vec<PathBuf>{
+    let mut files:Vec<_>=std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.extension().is_some_and(|ext|ext=="rev")).collect();
+    files.sort_unstable_by(|a,b|b.cmp(a));files
+}
+fn persist_previous(d:&OpenDoc){
+    let Some(dir)=d.doc.path.as_deref().and_then(history_dir) else{return};
+    let Some((_,rope))=d.snapshots.front() else{return};
+    if rope==&d.doc.rope{return}
+    // Disk I/O off the UI thread; ropes are cheap to clone.
+    let rope=rope.clone();
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    std::thread::spawn(move||write_revision(&dir,&rope,now));
+}
+fn write_revision(dir:&std::path::Path,rope:&ropey::Rope,now:std::time::Duration){
+    if std::fs::create_dir_all(dir).is_err(){return}
+    let path=dir.join(format!("{}.rev",now.as_nanos()));
+    let tmp=path.with_extension(format!("{}.tmp",std::process::id()));
+    if std::fs::write(&tmp,rope.to_string()).and_then(|_|std::fs::rename(&tmp,&path)).is_err(){
+        let _=std::fs::remove_file(tmp);
+    } else {
+        for file in history_files(dir).into_iter().skip(8){let _=std::fs::remove_file(file);}
+    }
+}
+
+#[test]
+fn search_merges_delayed_results_in_either_order() {
+    for first in [true,false] {
+        let mut popup=Popup::empty();
+        let row=|name:&str|(name.to_owned(),PathBuf::from("src/foo.py"),7,true);
+        for semantic in [first,!first] {
+            let mut rows=vec![row("Shared")];
+            if semantic { rows.push(row("Other")); }
+            popup.merge_symbols(rows,None,semantic);
+        }
+        assert_eq!(popup.extras.len(),2);
+        popup.clear_semantic();
+        assert_eq!(popup.extras.len(),1);
+        assert_eq!(popup.extras[0].0,"Shared");
+    }
+    assert_eq!(fuzzy("a_b",&['a','b']),Some(1297));
 }

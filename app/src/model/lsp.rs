@@ -79,6 +79,17 @@ pub fn which(project: &Path, command: &str) -> Option<PathBuf> {
         vec![String::new()]
     };
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let selected = match command {
+        "rust-analyzer" => super::run::sdk_path(project, "cargo"),
+        "gopls" => super::run::sdk_path(project, "go"),
+        "typescript-language-server" | "vtsls" => super::run::sdk_path(project, "node"),
+        "basedpyright-langserver" | "pyright-langserver" | "pylsp" | "jedi-language-server" =>
+            Some(super::run::python_for(project)),
+        _ => None,
+    };
+    if let Some(dir) = selected.as_deref().and_then(Path::parent).filter(|p| p.is_absolute()) {
+        dirs.push(dir.to_owned());
+    }
     for venv in [".venv", "venv", "env", ".env"] {
         dirs.push(project.join(venv).join(if cfg!(windows) { "Scripts" } else { "bin" }));
     }
@@ -101,13 +112,13 @@ pub fn find_server(lang: &str, project: &Path) -> Result<ServerSpec, String> {
     let list = candidates(lang);
     for c in list {
         if let Some(program) = which(project, c.command) {
-            let python = super::run::python_for(project);
-            let python = which_python(&python);
+
+
             let (init_options, settings) = match c.name {
                 "basedpyright" | "pyright" => (
                     json!({}),
                     json!({
-                        "python": { "pythonPath": python },
+                        "python": { "pythonPath": which_python(&super::run::python_for(project)) },
                         "basedpyright": { "analysis": { "typeCheckingMode": "standard", "autoSearchPaths": true, "diagnosticMode": "openFilesOnly" } },
                         "python.analysis": { "autoSearchPaths": true, "diagnosticMode": "openFilesOnly" }
                     }),
@@ -265,6 +276,7 @@ pub struct CallItem {
 
 #[derive(Debug)]
 pub enum Event {
+    Workspace(String,Vec<(String,PathBuf,usize,bool)>),
     Diagnostics { path: PathBuf, items: Vec<Diag> },
     Completion { path: PathBuf, items: Vec<Completion>, incomplete: bool },
     Hover { path: PathBuf, pos: usize, lines: Vec<(bool, String)> },
@@ -283,6 +295,7 @@ pub enum Event {
 }
 
 enum Req {
+    Workspace(String),
     Initialize,
     Completion { path: PathBuf },
     Hover { path: PathBuf, pos: usize },
@@ -457,6 +470,21 @@ impl Lsp {
         self.request_raw("textDocument/references", p, Req::Locations(LocKind::References), false);
     }
 
+    pub fn workspace_symbols(&mut self,query:&str){
+        // Superseded searches can otherwise hold up completions on a large workspace.
+        let stale: Vec<_> = self.pending.iter().filter_map(|(&id, req)|
+            matches!(req, Req::Workspace(_)).then_some(id)).collect();
+        for id in stale {
+            self.pending.remove(&id);
+            if self.initialized {
+                self.notify("$/cancelRequest", json!({"id":id}));
+            } else {
+                self.queue.retain(|msg| msg["id"].as_i64() != Some(id));
+            }
+        }
+        if query.trim().is_empty() || self.supports("workspaceSymbolProvider")==Some(false) { return }
+        self.request_raw("workspace/symbol",serde_json::json!({"query":query}),Req::Workspace(query.to_owned()),false);
+    }
     pub fn document_symbols(&mut self, path: &Path) {
         let p = json!({ "textDocument": { "uri": path_to_uri(path) } });
         self.request_raw("textDocument/documentSymbol", p, Req::Symbols { path: path.to_path_buf() }, false);
@@ -536,6 +564,7 @@ impl Lsp {
                         }
                         let message = err.get("message").and_then(Value::as_str).unwrap_or("request failed").to_owned();
                         match req {
+                            Req::Workspace(_)=>{},
                             Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
                             Req::Calls { token, prepare } => out.push(Event::NavError { what: if prepare { "textDocument/prepareCallHierarchy" } else { "callHierarchy/incomingCalls" }, token, message }),
@@ -653,6 +682,14 @@ impl Lsp {
                 };
                 let items = arr.iter().filter_map(parse_location).collect();
                 out.push(Event::Locations { kind, items });
+            }
+            Req::Workspace(query)=>{
+                let items=r.as_array().into_iter().flatten().take(5000).filter_map(|v|{
+                    let path=uri_to_path(v["location"]["uri"].as_str()?)?;
+                    if !path.starts_with(&self.root){return None}
+                    Some((v["name"].as_str()?.to_owned(),path,v["location"]["range"]["start"]["line"].as_u64()? as usize,matches!(v["kind"].as_u64()?,5|10|11|23)))
+                }).collect();
+                out.push(Event::Workspace(query,items));
             }
             Req::Symbols { path } => out.push(Event::Symbols { path, items: parse_symbols(&r) }),
             Req::HoverDoc { path, pos } => {

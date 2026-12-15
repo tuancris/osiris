@@ -73,7 +73,8 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
         &["dsh", "--profile", "acp"],
         "Run `dsh` in a terminal and sign in.",
     ),
-    ("gemini", "Gemini CLI", Driver::Acp, &["gemini", "--experimental-acp"], "Run `gemini` in a terminal and sign in."),
+    ("gemini", "Gemini CLI", Driver::Acp, &["gemini", "--acp"], "Run `gemini` in a terminal and sign in."),
+    ("grok", "Grok", Driver::Acp, &["grok", "agent", "stdio"], "Run `grok` in a terminal and sign in."),
     (
         "copilot",
         "GitHub Copilot",
@@ -206,6 +207,16 @@ impl ProviderSpec {
             *value = expand_home(value);
         }
         if let Some(program) = self.managed_cli.take() {
+            #[cfg(windows)]
+            if let Some(dir) = Path::new(&program).parent().and_then(Path::parent).map(|p| p.join("node-runtime"))
+                && dir.join("node.exe").is_file()
+                && !self.env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            {
+                let path = ide_core::tool_path::search_path();
+                if let Ok(value) = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path))) {
+                    self.env.push(("PATH".into(), value.to_string_lossy().into_owned()));
+                }
+            }
             self.command = program;
         } else if pick_newest && self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);

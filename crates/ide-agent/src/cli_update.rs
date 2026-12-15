@@ -63,6 +63,7 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
         "claude" => "@anthropic-ai/claude-code",
         "codex" => "@openai/codex",
         "gemini" => "@google/gemini-cli",
+        "grok" => "@xai-official/grok",
         "opencode" => "opencode-ai",
         "copilot" => "@github/copilot",
         "qwen" => "@qwen-code/qwen-code",
@@ -98,8 +99,10 @@ impl AgentManager {
             return Ok(Installed);
         }
         let search = ide_core::tool_path::search_path();
+        let private = self.shared.paths.cli_dir.join("node-runtime/npm.cmd");
         let Some(npm) = ide_core::process::find_executable("npm", &search)
             .filter(|_| ide_core::process::find_executable("node", &search).is_some())
+            .or_else(|| (cfg!(windows) && private.is_file()).then_some(private))
         else {
             return Ok(NodeRequired);
         };
@@ -470,9 +473,11 @@ fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<S
         return Err(IdeError::cancelled());
     }
     let mut cmd = Command::new(npm);
+    let path = ide_core::tool_path::search_path();
+    let dirs = std::iter::once(npm.parent().unwrap().to_owned()).chain(std::env::split_paths(&path));
     cmd.args(args)
         .current_dir(npm.parent().unwrap())
-        .env("PATH", ide_core::tool_path::search_path())
+        .env("PATH", std::env::join_paths(dirs).unwrap_or_else(|_| path.clone()))
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env("NPM_CONFIG_LOGLEVEL", "error");
     ide_tools::run_streamed(cmd, cancel, &|_| {}).map_err(|e| {

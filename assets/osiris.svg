@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="grad-cyan-blue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="grad-purple-pink" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#EC4899" />
+    </linearGradient>
+    <linearGradient id="grad-orange-yellow" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F97316" />
+      <stop offset="100%" stop-color="#FACC15" />
+    </linearGradient>
+    <linearGradient id="grad-green-teal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+    <linearGradient id="grad-red-coral" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F43F5E" />
+      <stop offset="100%" stop-color="#FB923C" />
+    </linearGradient>
+    <linearGradient id="grad-deep-violet" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="center-box-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E2025" />
+      <stop offset="100%" stop-color="#0B0C0E" />
+    </linearGradient>
+    <linearGradient id="center-box-border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4B5563" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#1F2937" stop-opacity="0.5" />
+    </linearGradient>
+    <filter id="box-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.6" />
+    </filter>
+    <filter id="cursor-glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+  <g opacity="0.94">
+    <polygon points="182,42 330,115 130,210" fill="url(#grad-cyan-blue)" />
+    <polygon points="348,48 415,205 220,120" fill="url(#grad-deep-violet)" />
+    <polygon points="468,108 395,295 250,150" fill="url(#grad-purple-pink)" opacity="0.9" />
+    <polygon points="482,225 385,345 340,175" fill="url(#grad-orange-yellow)" opacity="0.85" />
+    <polygon points="445,425 245,390 365,220" fill="url(#grad-green-teal)" opacity="0.92" />
+    <polygon points="365,468 190,375 330,310" fill="url(#grad-cyan-blue)" opacity="0.85" />
+    <polygon points="155,462 115,310 295,385" fill="url(#grad-red-coral)" opacity="0.9" />
+    <polygon points="62,388 145,210 265,375" fill="url(#grad-orange-yellow)" opacity="0.92" />
+    <polygon points="35,285 155,185 160,340" fill="url(#grad-red-coral)" opacity="0.85" />
+    <polygon points="45,165 215,115 135,295" fill="url(#grad-cyan-blue)" opacity="0.88" />
+    <polygon points="75,92 265,130 125,260" fill="url(#grad-green-teal)" opacity="0.85" />
+  </g>
+  <rect x="128" y="128" width="256" height="256" rx="48" ry="48" fill="url(#center-box-bg)" stroke="url(#center-box-border)" stroke-width="3" filter="url(#box-shadow)" />
+  <path d="M 197 204 C 218.5 204 233 219.5 233 243 C 233 266.5 218.5 282 197 282 C 175.5 282 161 266.5 161 243 C 161 219.5 175.5 204 197 204 Z" fill="none" stroke="#FFFFFF" stroke-width="13.5" />
+  <path d="M 303 224 C 301.5 210 290.5 204 275 204 C 259.5 204 249 211.5 249 223 C 249 234 257.5 239 275.5 243 C 294.5 247 305 253 305 266 C 305 278.5 293 286 275.5 286 C 257.5 286 246.5 278.5 245.5 264.5" fill="none" stroke="#FFFFFF" stroke-width="13.5" stroke-linecap="round" />
+  <rect x="315" y="282" width="42" height="11" rx="2" fill="#FFFFFF" filter="url(#cursor-glow)" />
+</svg>

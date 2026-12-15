@@ -12,11 +12,13 @@ use std::path::PathBuf;
 /// later from the window procedure (some actions open system dialogs).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Thread(i64),
     None,
     /// A command of the main menu (ids in `win/mod.rs`).
     Menu(usize),
     /// Show (or focus) a tool window.
     Tool(Tool),
+    RemoveStripe(Tool),
     /// Open Settings, optionally on a page (by title).
     Settings(Option<String>),
     ProjectStructure,

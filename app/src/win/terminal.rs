@@ -25,12 +25,39 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 #[derive(Default)]
 struct Screen {
     lines: VecDeque<Vec<char>>,
+    colors:VecDeque<Vec<u32>>,
+    fg:u32,
     x: usize,
     y: usize,
     cols: usize,
     rows: usize,
     closed: bool,
     reply: String,
+    /// Lines dropped from the front so far: search keeps a match's absolute id
+    /// (`row + dropped`) so trimming scrollback does not move the highlight.
+    dropped: usize,
+}
+fn rgb(r:usize,g:usize,b:usize)->u32{
+    u32::from_be_bytes([r.min(255) as u8,g.min(255) as u8,b.min(255) as u8,255])
+}
+/// A colour from the dark-theme ANSI palette as drawn on the light theme: the 16 base colours
+/// map to a light palette, any other near-white colour is darkened so it stays readable.
+fn on_light(c:u32)->u32{
+    const LIGHT:[u32;16]=[0x000000ff,0xc91b00ff,0x248a3dff,0x8a6d00ff,0x0451a5ff,0xa626a4ff,0x0e7c86ff,0x555555ff,
+    0x6e6e6eff,0xcd3131ff,0x2e9e47ff,0x9a7b00ff,0x2b6cd6ff,0xbc05bcff,0x0598bcff,0x333333ff];
+    if let Some(i)=(0..16).find(|&i|ansi(i)==c){return LIGHT[i]}
+    let [r,g,b,a]=c.to_be_bytes();
+    if (r as u32*3+g as u32*6+b as u32)>2150{u32::from_be_bytes([r/3,g/3,b/3,a])}else{c}
+}
+fn ansi(n:usize)->u32{
+    const BASE:[u32;16]=[0x202124ff,0xe74856ff,0x43b85bff,0xe5c07bff,0x5294e2ff,0xbc72daff,0x35bfc4ff,0xccccccff,
+    0x858585ff,0xff6961ff,0x79d670ff,0xffdf80ff,0x78acffff,0xe896ffff,0x61d6d6ff,0xffffffff];
+    match n{
+        0..16=>BASE[n],
+        16..232=>{let k=n-16;let ch=|x|[0,95,135,175,215,255][x];rgb(ch(k/36),ch(k/6%6),ch(k%6))},
+        232..256=>{let x=8+(n-232)*10;rgb(x,x,x)},
+        _=>0
+    }
 }
 impl Screen {
     fn base(&self) -> usize {
@@ -38,10 +65,11 @@ impl Screen {
     }
     fn ensure(&mut self) {
         while self.lines.len() <= self.y {
-            self.lines.push_back(vec![])
+            self.colors.push_back(vec![]);self.lines.push_back(vec![])
         }
         while self.lines.len() > 3000 {
-            self.lines.pop_front();
+            self.lines.pop_front();self.colors.pop_front();
+            self.dropped = self.dropped.wrapping_add(1);
             self.y = self.y.saturating_sub(1)
         }
     }
@@ -58,6 +86,11 @@ impl vte::Perform for Screen {
             line.resize(self.x + 1, ' ')
         }
         line[self.x] = c;
+        let row=&mut self.colors[self.y];
+        if self.fg!=0 || self.x<row.len(){
+            if row.len()<=self.x{row.resize(self.x+1,0);}
+            row[self.x]=self.fg;
+        }
         self.x += 1
     }
     fn execute(&mut self, b: u8) {
@@ -101,18 +134,40 @@ impl vte::Perform for Screen {
             'C' => self.x = (self.x + n).min(self.cols - 1),
             'D' => self.x = self.x.saturating_sub(n),
             'G' => self.x = n.min(self.cols) - 1,
+            'm'=>{
+                let mut codes=std::iter::once(k).chain(it);
+                while let Some(v)=codes.next(){
+                    match v{
+                        0|39=>self.fg=0,
+                        30..=37=>self.fg=ansi(v-30),
+                        90..=97=>self.fg=ansi(v-90+8),
+                        38|48|58=>{
+                            let c=match codes.next(){
+                                Some(5)=>codes.next().map(ansi),
+                                Some(2)=>match (codes.next(),codes.next(),codes.next()){
+                                    (Some(r),Some(g),Some(b))=>Some(rgb(r,g,b)),_=>None
+                                },
+                                _=>None
+                            };
+                            if v==38 && let Some(c)=c{self.fg=c;}
+                        }
+                        _=>{}
+                    }
+                }
+            }
             'K' => match k {
-                0 => self.lines[self.y].truncate(self.x),
-                2 => self.lines[self.y].clear(),
+                0 => {self.colors[self.y].truncate(self.x);self.lines[self.y].truncate(self.x)},
+                2 => {self.colors[self.y].clear();self.lines[self.y].clear()},
                 _ => {}
             },
             'J' if k == 2 || k == 3 => {
-                self.lines.clear();
+                self.dropped = self.dropped.wrapping_add(self.lines.len());
+                self.lines.clear();self.colors.clear();
                 self.x = 0;
                 self.y = 0
             }
             'J' if k == 0 => {
-                self.lines.truncate(self.y + 1);
+                self.colors.truncate(self.y+1);self.colors[self.y].truncate(self.x);self.lines.truncate(self.y + 1);
                 self.lines[self.y].truncate(self.x)
             }
             'X' => {
@@ -278,6 +333,8 @@ const A_TAB_OTHERS: u32 = 500;
 
 #[derive(Default)]
 pub struct Terminal {
+    search:Option<super::ui::TextField>,
+    match_row:Option<usize>,
     tabs: Vec<Tab>,
     active: usize,
     /// A shell started ahead of time so New Tab shows a prompt at once.
@@ -327,6 +384,7 @@ impl Terminal {
         }
     }
     fn new_tab(&mut self, a: &mut App, shell: Option<String>, name: Option<String>) {
+        self.search=None;self.match_row=None;
         let dir = a.ide.term_cwd.take().or_else(|| a.project.clone()).unwrap_or_else(|| a.terminal_cwd());
         let key = Key { dir, shell: shell.or_else(Self::configured_shell) };
         let state = self.take_spare(&key).unwrap_or_else(|| start(key, self.size(), a.notify()));
@@ -386,6 +444,26 @@ impl Terminal {
             }
         } else {
             self.close(a, |j| j != i)
+        }
+    }
+    fn find(&mut self,back:bool,advance:bool){
+        let old=self.match_row.take();
+        let Some(field)=&self.search else{return};
+        let Some(Tab{state:State::Ready(tab),..})=self.tabs.get_mut(self.active) else{return};
+        let screen=tab.screen.lock();
+        let n=screen.lines.len();
+        let needle:Vec<_>=field.text.chars().collect();
+        if needle.is_empty()||n==0{return}
+        let old=old.and_then(|id|Some(id.wrapping_sub(screen.dropped)).filter(|&r|r<n));
+        let start=if advance{old.unwrap_or(n-1).min(n-1)}else{n-1};
+        for offset in 0..n{
+            let step=offset+usize::from(advance);
+            let i=if back{(start+n-step)%n}else{(start+step)%n};
+            if screen.lines[i].windows(needle.len()).any(|s|s==needle){
+                self.match_row=Some(i.wrapping_add(screen.dropped));
+                tab.scroll=screen.base().saturating_sub(i.saturating_sub(screen.rows/2));
+                break
+            }
         }
     }
     fn send(&mut self, s: &str) -> bool {
@@ -556,7 +634,7 @@ impl Panel for Terminal {
     fn paint(&mut self, a: &mut App, t: Tool, b: R) {
         a.gfx.clip(b);
         // OpenIDEA's `.output`: 6px top and 8px left padding.
-        let r = R::new(b.x + 8., b.y + 6., (b.w - 16.).max(1.), (b.h - 8.).max(1.));
+        let mut r = R::new(b.x + 8., b.y + 6., (b.w - 16.).max(1.), (b.h - 8.).max(1.));
         let lh = a.gfx.line_h.max(12.);
         let cw = a.gfx.char_w.max(4.);
         let rows = (r.h / lh).max(1.) as usize;
@@ -579,13 +657,21 @@ impl Panel for Terminal {
                     tab.scroll = tab.scroll.min(s.base());
                     let start = s.base() - tab.scroll;
                     for (i, line) in s.lines.iter().skip(start).take(rows).enumerate() {
-                        a.gfx.text(
-                            &line.iter().collect::<String>(),
-                            R::new(r.x, r.y + i as f32 * lh, r.w, lh),
-                            Font::Code,
-                            a.theme.fg_strong,
-                            Align::Left,
-                        )
+                        if self.match_row==Some((start+i).wrapping_add(s.dropped)){
+                            a.gfx.fill(R::new(r.x,r.y+i as f32*lh,r.w,lh),a.theme.tree_selected);
+                        }
+                        let colors=&s.colors[start+i];
+                        let color=|j:usize|colors.get(j).copied().unwrap_or(0);
+                        let mut from=0;
+                        while from<line.len(){
+                            let c=color(from);
+                            let mut end=from+1;
+                            while end<line.len() && color(end)==c{end+=1}
+                            let offset=from as f32*cw;
+                            if offset>=r.w{break}
+                            a.gfx.text(&line[from..end].iter().collect::<String>(),R::new(r.x+offset,r.y+i as f32*lh,r.w-offset,lh),Font::Code,if c==0{a.theme.fg_strong}else if a.theme.dark{c}else{on_light(c)},Align::Left);
+                            from=end;
+                        }
                     }
                     if s.closed {
                         a.gfx.text(
@@ -609,11 +695,25 @@ impl Panel for Terminal {
         } else {
             a.ui_empty(r, "No active sessions", &[])
         }
+        // Find bar floats over the output so ConPTY keeps its size.
+        if let Some(field)=&mut self.search{
+            let width=(r.w-230.).clamp(90.,340.);
+            let bar=R::new(r.r()-(width+225.).min(r.w),b.y+2.,(width+225.).min(r.w),30.);
+            a.gfx.fill(bar,a.theme.popup);
+            let info=if field.text.is_empty(){""}else if self.match_row.is_some(){"Enter ↓  Shift+Enter ↑"}else{"No matches"};
+            a.ui_field(field,R::new(bar.x+4.,bar.y+2.,width,26.),a.focus==Focus::Panel(t),Hit::Panel(t,800001));
+            a.ui_label(R::new(bar.x+width+14.,bar.y+2.,175.,26.),info);
+            a.ui_button(R::new(bar.r()-30.,bar.y+2.,28.,26.),"×",false,true,Hit::Panel(t,800002));
+        }
         a.gfx.unclip()
     }
     fn click(&mut self, a: &mut App, id: u32, _: f32, _: f32, _: u32) {
         let t = Tool::Terminal;
         match id {
+            800002=>{self.search=None;self.match_row=None;}
+            800001=>{}
+            // Clicking the session gives typing back to the shell.
+            H_BODY if self.search.is_some()=>{self.search=None;self.match_row=None;}
             A_NEW => self.new_tab(a, None, None),
             H_SESSIONS => {
                 self.shells = ide_terminal::available_shells();
@@ -634,6 +734,7 @@ impl Panel for Terminal {
             }
             H_TAB..H_CLOSE => {
                 let i = (id - H_TAB) as usize;
+                self.search=None;self.match_row=None;
                 self.git = i == self.tabs.len();
                 if i < self.tabs.len() {
                     self.active = i
@@ -666,6 +767,18 @@ impl Panel for Terminal {
         if self.git {
             return false;
         }
+        if m.ctrl && v==VK_F.0{
+            self.search=Some(super::ui::TextField::new("").placeholder("Find in terminal"));
+            self.match_row=None;return true
+        }
+        if let Some(field)=&mut self.search{
+            match VIRTUAL_KEY(v){
+                VK_ESCAPE=>{self.search=None;self.match_row=None;}
+                VK_RETURN|VK_F3=>self.find(m.shift,true),
+                _=>{if field.key(v,m,a.hwnd){self.find(true,false);}else{return false}}
+            }
+            return true
+        }
         let data = match VIRTUAL_KEY(v) {
             VK_T if m.ctrl && m.shift => {
                 self.new_tab(a, None, None);
@@ -693,6 +806,7 @@ impl Panel for Terminal {
         self.send(data)
     }
     fn char(&mut self, _: &mut App, c: char) -> bool {
+        if let Some(field)=&mut self.search{field.char(c);self.find(true,false);return true}
         self.send(&c.to_string())
     }
     fn as_any(&mut self) -> &mut dyn Any {
@@ -742,6 +856,15 @@ mod tests {
         assert!(prompt < Duration::from_secs(3), "prompt took {prompt:?}");
     }
 
+    #[test]
+    fn ansi_repaint(){
+        let mut s=Screen{cols:80,rows:20,..Default::default()};
+        let mut p=vte::Parser::new();
+        p.advance(&mut s,b"\x1b[32m*\x1b[0mx\x1b[38;5;196mR\x1b[38;2;1;2;3mT");
+        assert_eq!(s.colors[0],vec![ansi(2),0,0xff0000ff,0x010203ff]);
+        p.advance(&mut s,b"\r\x1b[0mX\x1b[K");
+        assert_eq!(s.colors[0],vec![0]);
+    }
     #[test]
     fn conpty_handshake() {
         let mut screen = Screen { cols: 100, rows: 20, ..Default::default() };

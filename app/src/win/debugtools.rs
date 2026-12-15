@@ -176,13 +176,11 @@ pub fn poll(app: &mut App) {
                 );
             }
             Outcome::Built(l) => {
-                if let Some(mut d) = app.ide.dap.take() {
-                    d.stop();
-                }
+                
                 let bps = app.ide.breakpoints.clone();
                 match Dap::compiled_with(&l.program, &[], &[], &l.cwd, bps, app.notify(), &l.java) {
                     Ok(d) => {
-                        app.ide.dap = Some(d);
+                        app.install_debug(d);
                         app.bottom_tool = Some(Tool::Debug);
                     }
                     Err(e) => app.debug_failed(e, Retry::Current),
@@ -267,6 +265,7 @@ fn quiet(c: &mut Command) -> &mut Command {
 
 /// Runs `c`, streaming stderr lines to `progress`; returns stdout, or the last error lines.
 fn run(c: &mut Command, progress: &(dyn Fn(String) + Sync)) -> Result<String, String> {
+    if let Some(dir)=c.get_current_dir().map(PathBuf::from){crate::model::run::sdk_env(c,&dir);}
     use std::io::BufRead;
     let mut child = quiet(c).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| {
         format!("{}: {e}", c.get_program().to_string_lossy())
@@ -315,7 +314,7 @@ impl BuildJob {
         match self {
             BuildJob::Cargo { dir, file } => {
                 let out = run(
-                    Command::new(tool("cargo"))
+                    Command::new(crate::model::run::sdk_path(dir,"cargo").unwrap_or_else(||tool("cargo")))
                         .args(["build", "--message-format=json-render-diagnostics"])
                         .current_dir(dir),
                     progress,
@@ -325,7 +324,8 @@ impl BuildJob {
             }
             BuildJob::Rustc { file, cwd } => {
                 let exe = debug_dir().join(format!("{}{}", stem(file), std::env::consts::EXE_SUFFIX));
-                run(Command::new(tool("rustc")).args(["-g", "-C", "opt-level=0", "-o"]).arg(&exe).arg(file), progress)?;
+                let rustc = crate::model::run::sdk_sibling(cwd, "cargo", "rustc").unwrap_or_else(|| tool("rustc"));
+                run(Command::new(rustc).current_dir(cwd).args(["-g", "-C", "opt-level=0", "-o"]).arg(&exe).arg(file), progress)?;
                 Ok(plain(exe, cwd))
             }
             BuildJob::Cc { compiler, file, cwd } => {
@@ -481,7 +481,7 @@ pub fn java_build(module: &Path, project: &Path, test: bool, main: &str, progres
             }
             text.extend(files.iter().map(|f| quote(f)));
             std::fs::write(&args, text.join("\n")).map_err(|e| e.to_string())?;
-            let javac = adapters::java("javac").map_err(|e| e.to_string())?;
+            let javac = crate::model::run::sdk_path(project,"java").map(|p|p.with_file_name("javac.exe")).map_or_else(||adapters::java("javac"),Ok).map_err(|e| e.to_string())?;
             let r = run(Command::new(javac).arg(format!("@{}", args.display())).current_dir(module), progress);
             let _ = std::fs::remove_file(&args);
             r?;

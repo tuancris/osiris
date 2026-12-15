@@ -439,8 +439,15 @@ impl ConfigChooser {
         }
     }
 
+    fn active_config(&self) -> Option<RunConfig> {
+        match self.rows.get(self.active)? {
+            Row::Config { index, .. } => self.configs.get(*index).cloned(),
+            _ => None,
+        }
+    }
+
     fn running(&self, app: &App, c: &RunConfig) -> bool {
-        app.runner.is_running() && app.runner.console.lock().title == c.name
+        app.run_live(&c.name)
     }
 
     fn activate(&mut self, app: &mut App, row: usize, how: How) {
@@ -876,10 +883,19 @@ impl Dialog for ConfigChooser {
         match id {
             H_RUN | H_DEBUG | H_RERUN => {
                 let how = if id == H_DEBUG { How::Debug } else { How::Run };
+                if id == H_RERUN {
+                    if let Some(c) = self.active_config() {
+                        app.stop_run_named(&c.name, true);
+                    }
+                }
                 self.activate(app, self.active, how);
             }
             H_STOP => {
-                app.stop_all();
+                // The row's Stop ends that configuration only, not every run and debugger.
+                match self.active_config() {
+                    Some(c) => app.stop_run_named(&c.name, false),
+                    None => app.stop_all(),
+                }
             }
             H_MORE => self.open_more(app, self.active, (x, y)),
             i if i >= H_ROW => {

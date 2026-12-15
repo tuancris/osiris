@@ -4,7 +4,7 @@
 mod agent;
 mod commit;
 mod dialogs;
-mod git;
+pub(super) mod git;
 mod log;
 mod tree;
 

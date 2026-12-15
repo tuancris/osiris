@@ -21,7 +21,17 @@ use std::{
 };
 const DRIVER: &str = include_str!("science.py");
 
-pub const EXTRA: [Tool; 13] = [
+mod flame;
+mod workbench;
+pub const EXTRA: [Tool; 21] = [
+    Maven,
+    Gradle,
+    Sbt,
+    Flutter,
+    Dependencies,
+    Notebook,
+    Endpoints,
+    HttpClient,
     Build,
     Services,
     Coverage,
@@ -40,6 +50,11 @@ pub const EXTRA: [Tool; 13] = [
 fn spec(t: Tool) -> (&'static str, &'static str, &'static str) {
     match t {
         Build => ("Build", "Build command", ""),
+        Maven | Gradle | Sbt | Flutter => ("Run", "Task name", ""),
+        Dependencies => ("Analyze", "Detect project type", ""),
+        HttpClient => ("Send", "URL", "Optional JSON for POST · empty for GET"),
+        Notebook => ("Preview", "Notebook path (defaults to active file)", ""),
+        Endpoints => ("Scan", "Filter method, route or file", ""),
         Services => ("Refresh", "Container name filter", ""),
         Coverage => ("Run Coverage", "Python script (defaults to active file)", ""),
         Profiler => ("Profile", "Python script (defaults to active file)", ""),
@@ -60,6 +75,9 @@ pub fn create(t: Tool) -> Option<Box<dyn Panel>> {
     }
     let (_, a, b) = spec(t);
     let mut second = TextField::default().placeholder(b);
+    if t == HttpClient {
+        second = second.multiline();
+    }
     if t == GraphQL {
         second = second.multiline();
         second.set("{ __typename }")
@@ -68,6 +86,13 @@ pub fn create(t: Tool) -> Option<Box<dyn Panel>> {
         t,
         fields: [TextField::default().placeholder(a), second],
         focus: 0,
+        scan: None,
+        detail: None,
+        show_detail: false,
+        graph: Default::default(),
+        build_trusted: false,
+        sample: false,
+        zoom: 1.,
         run: Runner::new(),
         rows: vec![],
         grid: Grid::default(),
@@ -100,6 +125,7 @@ type Job = (PathBuf, Vec<String>);
 fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Job, String> {
     let cmd = |exe: &str, args: &[&str]| (PathBuf::from(exe), args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     Ok(match t {
+        Maven | Gradle | Flutter | Sbt | Dependencies | HttpClient => workbench::plan(t, root, q, b)?,
         Build => {
             let mut parts = split_args(q).into_iter();
             let exe = parts.next().filter(|s| !s.is_empty()).ok_or("Enter a build command")?;
@@ -179,10 +205,15 @@ fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Jo
                 return Err("Enter a valid SSH host".into());
             }
             let dir = if b.is_empty() { "." } else { b };
-            cmd(
-                "ssh.exe",
-                &["-oBatchMode=yes", "-oConnectTimeout=10", q, &format!("ls -la -- '{}'", dir.replace('\'', "'\\''"))],
-            )
+            // `~` and `~/x` expand through "$HOME"; the rest stays single-quoted, so no shell
+            // syntax in the path is ever interpreted.
+            let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+            let target = match dir.strip_prefix('~') {
+                Some("") => "\"$HOME\"".to_owned(),
+                Some(rest) if rest.starts_with('/') => format!("\"$HOME\"{}", quote(rest)),
+                _ => quote(dir),
+            };
+            cmd("ssh.exe", &["-oBatchMode=yes", "-oConnectTimeout=10", q, &format!("ls -1ApL -- {target}")])
         }
         NuGet => {
             if q.is_empty() {
@@ -211,6 +242,9 @@ fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Jo
 fn columns(t: Tool) -> &'static [&'static str] {
     match t {
         Coverage => &["File", "Covered", "Statements", "Missing"],
+        RemoteHost => &["Name", "Type"],
+        Notebook => &["Cell", "Type", "Source", "Outputs"],
+        Endpoints => &["Method", "URL", "File", "Line"],
         Profiler => &["Function", "Calls", "Self (ms)", "Total (ms)", "Location"],
         JupyterVariables => &["Name", "Type", "Value"],
         PullRequests => &["#", "Title", "Author", "Branch", "URL"],
@@ -221,6 +255,9 @@ fn columns(t: Tool) -> &'static [&'static str] {
     }
 }
 fn decode(t: Tool, line: &str) -> Option<Vec<Vec<String>>> {
+    if t == RemoteHost && !line.is_empty() {
+        return Some(vec![vec![line.into(), if line.ends_with('/') { "Directory" } else { "File" }.into()]]);
+    }
     if matches!(t, Coverage | Profiler | JupyterVariables) {
         let row: Vec<String> = serde_json::from_str(line.strip_prefix("OSIRIS_ROW ")?).ok()?;
         return (row.len() == columns(t).len()).then_some(vec![row]);
@@ -264,7 +301,35 @@ fn image(s: &str) -> Option<Image> {
         (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16)).collect::<Result<_, _>>().ok()?,
     ))
 }
+#[cfg(test)]
+pub(crate) fn check_dialogs(a: &mut App) {
+    for (tool, action) in [(Services, 24), (PullRequests, 23), (GitHubIssues, 21)] {
+        let mut p = create(tool).unwrap();
+        let v = p.as_any().downcast_mut::<View>().unwrap();
+        v.rows = vec![vec!["42".into()]];
+        v.grid.sel_row = Some(0);
+        v.click(a, action, 0., 0., 1);
+        assert!(a.dialog.is_some());
+        if tool != Services {
+            a.with_dialog(|dialog, a| {
+                dialog.char(a, 'x');
+                dialog.key(a, 13, &Mods { ctrl: false, shift: false, alt: false });
+            });
+            assert!(a.dialog.is_some());
+        }
+        a.close_dialog();
+        assert!(!v.run.is_running());
+    }
+}
 struct View {
+    /// The user agreed to let Dependency Analyzer run this project's build scripts.
+    build_trusted: bool,
+    graph: flame::Graph,
+    sample: bool,
+    zoom: f32,
+    scan: Option<workbench::Scan>,
+    detail: Option<Job>,
+    show_detail: bool,
     t: Tool,
     fields: [TextField; 2],
     focus: usize,
@@ -287,6 +352,10 @@ impl Drop for View {
 }
 impl View {
     fn reset(&mut self) {
+        self.scan = None;
+        self.show_detail = false;
+        self.graph = Default::default();
+        self.zoom = 1.;
         self.rows.clear();
         self.response.clear();
         self.build = Default::default();
@@ -302,7 +371,25 @@ impl View {
             return;
         }
         let Some(root) = &a.project else { return };
-        self.reset();
+        let detail = self.detail.take();
+        if detail.is_some() {
+            self.show_detail = true;
+            self.scroll = 0.;
+            self.run.console.lock().lines.clear();
+        } else {
+            self.reset();
+        }
+        if matches!(self.t, Endpoints | Notebook) {
+            self.scan = Some(workbench::Scan::start(
+                self.t,
+                root.clone(),
+                a.doc().and_then(|d| d.doc.path.clone()),
+                self.fields[0].text.trim().into(),
+                a.notify(),
+            ));
+            self.started = true;
+            return;
+        }
         if matches!(self.t, Coverage | Profiler | Plots)
             && self.fields[0].text.trim().is_empty()
             && a.doc().is_some_and(|d| d.doc.dirty())
@@ -311,13 +398,20 @@ impl View {
             return;
         }
         let file = a.doc().and_then(|d| d.doc.path.as_deref());
-        let (exe, args) = match job(self.t, root, file, self.fields[0].text.trim(), self.fields[1].text.trim()) {
+        let (exe, args) = match detail
+            .map(Ok)
+            .unwrap_or_else(|| job(self.t, root, file, self.fields[0].text.trim(), self.fields[1].text.trim()))
+        {
             Ok(j) => j,
             Err(e) => {
                 self.error = e;
                 return;
             }
         };
+        let mut args = args;
+        if self.t == Profiler && self.sample {
+            args[3] = "sample".into();
+        }
         self.started = true;
         self.run.start_opts(
             self.t.title().into(),
@@ -346,7 +440,7 @@ impl Panel for View {
         }
     }
     fn actions(&self, _: &App) -> Vec<(u32, icons::Icon, &'static str)> {
-        if self.run.is_running() {
+        if self.run.is_running() || self.scan.is_some() {
             vec![(2, icons::STOP, "Stop")]
         } else {
             vec![(1, icons::RERUN, spec(self.t).0), (3, icons::DELETE, "Clear")]
@@ -354,8 +448,27 @@ impl Panel for View {
     }
     fn action(&mut self, a: &mut App, id: u32) {
         match id {
+            1 if self.t == Dependencies && !self.build_trusted
+                && a.project.as_ref().is_some_and(|r| ["pom.xml", "build.gradle", "build.gradle.kts", "build.sbt", "mvnw.cmd", "gradlew.bat"].iter().any(|f| r.join(f).is_file())) =>
+            {
+                // Maven, Gradle and sbt execute the project's build scripts and wrappers.
+                a.open_dialog(Box::new(super::super::dialogs::ConfirmDialog::new(
+                    "Dependency Analyzer",
+                    "Analyzing runs this project's build scripts (Maven, Gradle or sbt). Continue only for a project you trust.",
+                    "Analyze",
+                    |a| {
+                        a.panel::<View, _>(Dependencies, |panel, a| {
+                            panel.build_trusted = true;
+                            panel.launch(a);
+                        });
+                    },
+                )));
+            }
             1 => self.launch(a),
-            2 => self.run.stop(),
+            2 => {
+                self.scan = None;
+                self.run.stop()
+            }
             3 => {
                 self.reset();
                 self.started = false
@@ -364,12 +477,30 @@ impl Panel for View {
         }
     }
     fn poll(&mut self, _: &mut App) {
+        if let Some(scan) = &self.scan {
+            match scan.rx.try_recv() {
+                Ok(Ok(rows)) => {
+                    self.rows = rows;
+                    if self.rows.is_empty() {
+                        self.error = "No results".into()
+                    }
+                }
+                Ok(Err(e)) => self.error = e,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.error = "Scan interrupted".into(),
+            }
+            self.scan = None;
+            return;
+        }
         let mut c = self.run.console.lock();
         if self.rev == c.revision {
             return;
         }
         let start = c.lines.len().saturating_sub(c.revision.saturating_sub(self.rev) as usize);
         self.rev = c.revision;
+        if self.show_detail {
+            return;
+        }
         if self.t == GraphQL {
             for (kind, line) in &mut c.lines[start..] {
                 if *kind == Stream::Out && line.len() < 512000 {
@@ -399,6 +530,10 @@ impl Panel for View {
             if *kind != Stream::Out {
                 continue;
             }
+            if self.t == Profiler && self.graph.feed(line) {
+                line.clear();
+                continue;
+            }
             if self.t == Plots && self.images.len() < 8 {
                 if let Some(img) = image(line) {
                     self.images.push(img);
@@ -417,18 +552,22 @@ impl Panel for View {
         }
         let hit = |i| Hit::Panel(t, i);
         let (label, _, second) = spec(t);
-        let running = self.run.is_running();
+        let running = self.run.is_running() || self.scan.is_some();
         let label = if running { "Stop" } else { label };
         let bw = a.button_w(label).max(62.);
         let focused = matches!(a.focus,Focus::Panel(x) if x==t);
-        let stacked = b.w < 420. || t == GraphQL;
+        let stacked = b.w < 420. || matches!(t, GraphQL | HttpClient);
         let w = if !second.is_empty() && !stacked { (b.w - bw - 24.) * 0.5 } else { b.w - bw - 18. };
-        a.ui_field(
-            &mut self.fields[0],
-            R::new(b.x + 6., b.y + 5., w.max(20.), 28.),
-            focused && self.focus == 0,
-            hit(10),
-        );
+        if t == Dependencies {
+            a.ui_label(R::new(b.x + 8., b.y + 5., w, 28.), "Project dependencies");
+        } else {
+            a.ui_field(
+                &mut self.fields[0],
+                R::new(b.x + 6., b.y + 5., w.max(20.), 28.),
+                focused && self.focus == 0,
+                hit(10),
+            );
+        }
         a.ui_button(
             R::new(b.r() - bw - 6., b.y + 5., bw, 28.),
             label,
@@ -439,7 +578,7 @@ impl Panel for View {
         let mut top = 38.;
         if !second.is_empty() {
             let r = if stacked {
-                let h = if t == GraphQL { 64. } else { 28. };
+                let h = if matches!(t, GraphQL | HttpClient) { 64. } else { 28. };
                 top += h + 6.;
                 R::new(b.x + 6., b.y + 38., b.w - 12., h)
             } else {
@@ -453,6 +592,38 @@ impl Panel for View {
             a.ui_empty(b, &self.error, &[]);
             return;
         }
+        if self.scan.is_some() {
+            a.ui_empty(b, "Reading project…", &[]);
+            return;
+        }
+        if let Some((_, tasks)) = workbench::TASKS.iter().find(|x| x.0 == t) {
+            if !self.started || b.w >= 460. {
+                let width = if self.started { 156. } else { b.w };
+                for (i, task) in tasks.iter().enumerate() {
+                    let row = R::new(b.x + 6., b.y + i as f32 * 27., width - 12., 26.);
+                    if row.b() > b.b() {
+                        break;
+                    }
+                    if a.is_hover(hit(50 + i as u32)) {
+                        a.gfx.fill_round(row, 4., a.theme.toolbar_hover);
+                    }
+                    a.gfx.icon(icons::RUN, a.theme.dark, row.x + 4., row.y + 5., 16.);
+                    a.gfx.text(
+                        task,
+                        R::new(row.x + 26., row.y, row.w - 26., 26.),
+                        Font::Ui13,
+                        a.theme.fg_strong,
+                        Align::Left,
+                    );
+                    a.hit(row, hit(50 + i as u32));
+                }
+                if !self.started {
+                    return;
+                }
+                b.x += width;
+                b.w -= width;
+            }
+        }
         if t == Services {
             let state = {
                 let c = a.runner.console.lock();
@@ -462,9 +633,28 @@ impl Panel for View {
             b.y += 32.;
             b.h = (b.h - 32.).max(0.);
         }
+        if t == Profiler {
+            a.ui_button(R::new(b.x + 5., b.y, 108., 25.), "Statistics", !self.sample, !running, hit(30));
+            a.ui_button(R::new(b.x + 118., b.y, 114., 25.), "Flame Graph", self.sample, !running, hit(31));
+            b.y += 30.;
+            b.h = (b.h - 30.).max(0.);
+            if self.sample {
+                if !self.started {
+                    a.ui_empty(b, "Profile to sample the main Python thread every 10 ms", &[]);
+                    return;
+                }
+                if self.graph.paint(a, b, self.scroll) {
+                    return;
+                }
+            }
+        }
         if !self.started {
             let help = match t {
                 Services => "Refresh to list Docker containers",
+                HttpClient => "Send a GET request or add JSON to POST",
+                Notebook => "Preview saved cells without running code",
+                Endpoints => "Scan Python, Java, Kotlin, JavaScript and TypeScript routes",
+                Dependencies => "Maven, Gradle, sbt, Flutter, Cargo, npm or Python",
                 RemoteHost => "SSH · key authentication",
                 JupyterVariables => "Connect to a running Python kernel",
                 Plots => "Run a saved matplotlib script",
@@ -485,10 +675,23 @@ impl Panel for View {
             return;
         }
         if let Some((w, h, data)) = self.images.get(self.index) {
-            let scale = ((b.w - 10.) / *w as f32).min((b.h - 42.) / *h as f32).max(0.);
+            a.gfx.clip(R::new(b.x, b.y, b.w, (b.h - 36.).max(0.)));
+            let scale = ((b.w - 10.) / *w as f32).min((b.h - 42.) / *h as f32).max(0.) * self.zoom;
             let (x, y) = (*w as f32 * scale, *h as f32 * scale);
             if scale > 0. {
                 a.gfx.plot(R::new(b.x + (b.w - x) / 2., b.y + (b.h - 36. - y) / 2., x, y), *w, *h, data)
+            }
+            a.gfx.unclip();
+            if b.w >= 270. {
+                for (i, label) in ["−", "Fit", "+"].iter().enumerate() {
+                    a.ui_button(
+                        R::new(b.r() - 177. + i as f32 * 44., b.b() - 32., 41., 26.),
+                        label,
+                        false,
+                        true,
+                        hit(6 + i as u32),
+                    );
+                }
             }
             a.ui_button(R::new(b.x + 6., b.b() - 32., 36., 26.), "<", false, self.index > 0, hit(4));
             a.ui_label(
@@ -504,9 +707,58 @@ impl Panel for View {
             );
             return;
         }
-        if !self.rows.is_empty() {
+        if self.show_detail {
+            a.ui_button(R::new(b.x + 5., b.y, 95., 25.), "‹ Back", false, !running, hit(29));
+            b.y += 30.;
+            b.h = (b.h - 30.).max(0.);
+        } else if !self.rows.is_empty() || (t == RemoteHost && !self.fields[1].text.is_empty()) {
+            // Remote Host keeps Parent for an empty or unreadable folder: the way back up.
+            let labels: &[&str] = match t {
+                Services => &["Logs", "CPU / RAM", "Processes", "Start", "Stop", "Restart"],
+                GitHubActions => &["Jobs", "Log"],
+                PullRequests => &["Comments", "Diff", "Checks", "Add comment"],
+                GitHubIssues => &["Comments", "Add comment"],
+                Profiler => &["Total time", "Self time", "Calls"],
+                Coverage => &["Coverage %", "Missing", "File"],
+                RemoteHost => &["Parent"],
+                Notebook => &["View cell"],
+                _ => &[],
+            };
+            if !labels.is_empty() {
+                let mut x = b.x + 5.;
+                for (i, label) in labels.iter().enumerate() {
+                    let w = a.button_w(label);
+                    if x + w > b.r() {
+                        break;
+                    }
+                    a.ui_button(
+                        R::new(x, b.y, w, 25.),
+                        label,
+                        false,
+                        !running && (matches!(t, Profiler | Coverage | RemoteHost) || self.grid.sel_row.is_some()),
+                        hit(20 + i as u32),
+                    );
+                    x += w + 4.;
+                }
+                b.y += 30.;
+                b.h = (b.h - 30.).max(0.);
+            }
             let cols = columns(t).iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            a.ui_grid(b, &mut self.grid, &cols, self.rows.len(), &|i, j| self.rows.get(i)?.get(j).cloned(), hit(12));
+            a.ui_grid(
+                b,
+                &mut self.grid,
+                &cols,
+                self.rows.len(),
+                &|i, j| {
+                    let value = self.rows.get(i)?.get(j)?;
+                    Some(if t == Notebook && j == 2 {
+                        value.lines().next().unwrap_or("").chars().take(100).collect()
+                    } else {
+                        value.clone()
+                    })
+                },
+                hit(12),
+            );
             return;
         }
         let c = self.run.console.lock();
@@ -550,6 +802,117 @@ impl Panel for View {
     }
     fn click(&mut self, a: &mut App, id: u32, x: f32, y: f32, n: u32) {
         match id {
+            50..=69 => {
+                if let Some(task) =
+                    workbench::TASKS.iter().find(|x| x.0 == self.t).and_then(|x| x.1.get(id as usize - 50))
+                {
+                    self.fields[0].set(*task);
+                    if n >= 2 {
+                        self.launch(a)
+                    }
+                }
+            }
+            1000.. if self.t == Profiler => self.graph.open(a, id),
+            30 | 31 if self.t == Profiler && !self.run.is_running() => {
+                if self.sample != (id == 31) {
+                    self.reset();
+                    self.started = false;
+                    self.sample = id == 31;
+                }
+            }
+            6 => self.zoom = (self.zoom / 1.25).max(0.25),
+            7 => self.zoom = 1.,
+            8 => self.zoom = (self.zoom * 1.25).min(8.),
+            29 if !self.run.is_running() => {
+                self.show_detail = false;
+                self.scroll = 0.;
+            }
+            23..=25 if self.t == Services && !self.run.is_running() => {
+                if let Some(row) = self.grid.sel_row.and_then(|i| self.rows.get(i))
+                    && let Some(j) = workbench::detail(Services, &row[0], id - 20)
+                {
+                    let action = ["Start", "Stop", "Restart"][id as usize - 23];
+                    a.open_dialog(Box::new(super::super::dialogs::ConfirmDialog::new(
+                        "Docker",
+                        &format!("{action} container {}?", row[0]),
+                        action,
+                        move |a| {
+                            a.panel::<View, _>(Services, move |panel, a| {
+                                if !panel.run.is_running() {
+                                    panel.detail = Some(j);
+                                    panel.launch(a);
+                                }
+                            });
+                        },
+                    )));
+                }
+            }
+            21 | 23 if matches!((self.t, id), (GitHubIssues, 21) | (PullRequests, 23)) && !self.run.is_running() => {
+                if let Some(row) = self.grid.sel_row.and_then(|i| self.rows.get(i))
+                    && workbench::detail(self.t, &row[0], 0).is_some()
+                {
+                    let t = self.t;
+                    let key = row[0].clone();
+                    let kind = if t == PullRequests { "pr" } else { "issue" };
+                    a.open_dialog(Box::new(super::super::dialogs::InputDialog::new(
+                        "GitHub",
+                        &format!("Comment on {kind} #{key}"),
+                        "",
+                        move |a, text| {
+                            if text.trim().is_empty() {
+                                return;
+                            }
+                            a.open_dialog(Box::new(super::super::dialogs::ConfirmDialog::new(
+                                "Publish comment",
+                                &format!("Post to {kind} #{key}? {text}"),
+                                "Publish",
+                                move |a| {
+                                    a.panel::<View, _>(t, move |panel, a| {
+                                        if !panel.run.is_running() {
+                                            panel.detail = Some((
+                                                "gh".into(),
+                                                vec![kind.into(), "comment".into(), key, "--body".into(), text],
+                                            ));
+                                            panel.launch(a);
+                                        }
+                                    });
+                                },
+                            )));
+                        },
+                    )));
+                }
+            }
+            20..=22 if !self.run.is_running() => {
+                if self.t == RemoteHost {
+                    let dir = self.fields[1].text.trim_end_matches('/');
+                    let parent = if dir.is_empty() && self.fields[1].text.is_empty() {
+                        "..".into()
+                    } else {
+                        format!("{dir}/..")
+                    };
+                    self.fields[1].set(parent);
+                    self.launch(a)
+                } else if matches!(self.t, Profiler | Coverage) {
+                    let col = if self.t == Profiler { [3, 2, 1] } else { [1, 3, 0] }[(id - 20) as usize];
+                    let num = |s: &str| s.trim_end_matches('%').parse::<f64>().unwrap_or_default();
+                    self.rows
+                        .sort_by(|a, b| if col == 0 { a[0].cmp(&b[0]) } else { num(&b[col]).total_cmp(&num(&a[col])) });
+                    self.grid.reset();
+                } else if let Some(row) = self.grid.sel_row.and_then(|i| self.rows.get(i)) {
+                    if self.t == Notebook {
+                        let mut c = self.run.console.lock();
+                        c.lines.clear();
+                        for line in row[2].lines().take(5000) {
+                            c.push(Stream::Out, line.to_owned());
+                        }
+                        self.show_detail = true;
+                        self.scroll = f32::MAX;
+                    } else if let Some(j) = workbench::detail(self.t, &row[0], id - 20) {
+                        self.detail = Some(j);
+                        self.launch(a);
+                    }
+                }
+            }
             100.. if self.t == Build => {
                 self.build.select(id);
                 if n >= 2 {
@@ -567,7 +930,29 @@ impl Panel for View {
                     self.grid.sel_row = Some(i);
                     self.grid.sel_col = Some(j);
                     if n >= 2 {
-                        if self.t == Coverage {
+                        if self.t == RemoteHost && self.rows[i][0].ends_with('/') && !self.run.is_running() {
+                            let dir = self.fields[1].text.trim();
+                            let path = format!(
+                                "{}/{}",
+                                if dir.is_empty() { "." } else { dir.trim_end_matches('/') },
+                                self.rows[i][0]
+                            );
+                            self.fields[1].set(path);
+                            self.launch(a)
+                        } else if matches!(self.t, Profiler | Endpoints) {
+                            let row = &self.rows[i];
+                            let loc = if self.t == Profiler {
+                                row[4].rsplit_once(':')
+                            } else {
+                                Some((row[2].as_str(), row[3].as_str()))
+                            };
+                            if let (Some(root), Some((src, line))) = (&a.project, loc) {
+                                let path = root.join(src);
+                                if path.is_file() {
+                                    a.goto(&path, line.parse::<usize>().unwrap_or(1).saturating_sub(1), 0)
+                                }
+                            }
+                        } else if self.t == Coverage {
                             if let Some(root) = &a.project {
                                 let p = root.join(&self.rows[i][0]);
                                 if p.is_file() {
@@ -592,7 +977,9 @@ impl Panel for View {
             self.build.off = (self.build.off - l * 23.).max(0.);
             return;
         }
-        if self.rows.is_empty() {
+        if self.t == Profiler && self.sample {
+            self.scroll = (self.scroll + l * 23.).clamp(0., self.graph.max_scroll());
+        } else if self.show_detail || self.rows.is_empty() {
             self.scroll = (self.scroll - l * 20.).max(0.)
         } else {
             self.grid.wheel(l, super::super::input::mods().shift)
@@ -610,14 +997,14 @@ impl Panel for View {
             self.focus ^= 1;
             return true;
         }
-        if vk == 13 && (m.ctrl || self.t != GraphQL || self.focus == 0) {
+        if vk == 13 && (m.ctrl || !matches!(self.t, GraphQL | HttpClient) || self.focus == 0) {
             self.launch(a);
             return true;
         }
-        self.fields[self.focus].key(vk, m, a.hwnd)
+        self.t != Dependencies && self.fields[self.focus].key(vk, m, a.hwnd)
     }
     fn char(&mut self, _: &mut App, c: char) -> bool {
-        self.fields[self.focus].char(c)
+        self.t != Dependencies && self.fields[self.focus].char(c)
     }
 }
 
@@ -626,7 +1013,8 @@ mod tests {
     use super::*;
     #[test]
     fn registry() {
-        assert_eq!(Tool::ALL.len(), 35);
+        assert_eq!(Tool::ALL.len(), 44);
+        assert!(Tool::ALL.contains(&Tool::Agents));
         for t in Tool::ALL {
             if matches!(t, Project | Debug | Run | Problems) {
                 continue;
@@ -638,15 +1026,18 @@ mod tests {
     fn plans() {
         let p = Path::new(".");
         for t in EXTRA {
+            if matches!(t, Notebook | Endpoints) {
+                continue;
+            }
             let q = match t {
                 Build => "cargo build",
                 RemoteHost => "host",
-                GraphQL => "https://example.invalid",
+                GraphQL | HttpClient => "https://example.invalid",
                 Coverage | Profiler | Plots => "src/win/panels/science.py",
                 JupyterVariables => "kernel.json",
                 _ => "",
             };
-            assert!(job(t, p, None, q, "{test}").is_ok(), "{t:?}")
+            assert!(job(t, p, None, q, "{}").is_ok(), "{t:?}")
         }
         assert!(job(RemoteHost, p, None, "-oProxyCommand=x", "").is_err());
         assert!(job(GraphQL, p, None, "file:///x", "{}").is_err());
@@ -670,26 +1061,62 @@ mod tests {
     #[test]
     #[ignore = "requires isolated SSH and Docker API fixtures and CLI binaries"]
     fn remote_cli_fixtures() {
-        let root=PathBuf::from(std::env::var_os("OSIRIS_CLI_FIXTURES").unwrap());
-        let (exe,args)=job(RemoteHost,&root,None,"fixture","a'b").unwrap();
-        let out=std::process::Command::new(exe).arg("-F").arg(root.join("config")).args(args).output().unwrap();
-        assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+        let root = PathBuf::from(std::env::var_os("OSIRIS_CLI_FIXTURES").unwrap());
+        let (exe, args) = job(RemoteHost, &root, None, "fixture", "a'b").unwrap();
+        let out = std::process::Command::new(exe).arg("-F").arg(root.join("config")).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).contains("probe.txt"));
-        for name in ["","osiris","absent"] {
-            let (exe,args)=job(Services,&root,None,name,"").unwrap();
-            let out=std::process::Command::new(exe).args(args).output().unwrap();
-            assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
-            let rows=String::from_utf8(out.stdout).unwrap();
-            if name=="absent"{assert!(rows.is_empty())}
-            else {assert_eq!(decode(Services,rows.trim()).unwrap()[0][0],"osiris");}
+        for name in ["", "osiris", "absent"] {
+            let (exe, args) = job(Services, &root, None, name, "").unwrap();
+            let out = std::process::Command::new(exe).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let rows = String::from_utf8(out.stdout).unwrap();
+            if name == "absent" {
+                assert!(rows.is_empty())
+            } else {
+                assert_eq!(decode(Services, rows.trim()).unwrap()[0][0], "osiris");
+            }
         }
-        for t in [PullRequests,GitHubIssues,GitHubActions] {
-            let (exe,args)=job(t,&root,None,"main","").unwrap();
-            let out=std::process::Command::new(exe).args(&args).arg("--help").output().unwrap();
+        for t in [PullRequests, GitHubIssues, GitHubActions] {
+            let (exe, args) = job(t, &root, None, "main", "").unwrap();
+            let out = std::process::Command::new(exe).args(&args).arg("--help").output().unwrap();
             assert!(out.status.success());
-            let help=String::from_utf8_lossy(&out.stdout);
-            for key in args[5].split(','){assert!(help.contains(key),"{key}");}
+            let help = String::from_utf8_lossy(&out.stdout);
+            for key in args[5].split(',') {
+                assert!(help.contains(key), "{key}");
+            }
             assert!(help.contains(args[6].split('=').next().unwrap()));
+        }
+    }
+    #[test]
+    fn http_client_loopback() {
+        use std::io::{Read, Write};
+        for body in ["", r#"{"test":42}"#] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/demo", listener.local_addr().unwrap());
+            let (exe, args) = job(HttpClient, Path::new("."), None, &url, body).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+                let mut bytes = vec![];
+                let mut buf = [0; 1024];
+                while bytes.len() < 8192 {
+                    let n = s.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                    if bytes.ends_with(format!("\r\n\r\n{body}").as_bytes()) {
+                        break;
+                    }
+                }
+                assert!(bytes.starts_with(if body.is_empty() { b"GET /demo " } else { b"POST /demo " }));
+                s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n42").unwrap();
+            });
+            let out = std::process::Command::new(exe).args(args).env("NO_PROXY", "*").output().unwrap();
+            assert!(out.status.success());
+            server.join().unwrap();
+            assert!(out.stdout.ends_with(b"42"));
         }
     }
     #[test]

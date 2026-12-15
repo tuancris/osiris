@@ -1,0 +1,1795 @@
+//! Coding agents, as in OpenIDEA: **New Task** in the main toolbar opens a *New Agent Task* editor
+//! tab ("What should the agent do?"), starting a task turns that tab into the task's
+//! conversation, and the **Agents** tool window lists the tasks. The work is done by the agents'
+//! own CLIs (Claude Code, Codex, Gemini CLI, Grok, Copilot, Cursor, OpenCode, Qwen, Kimi…),
+//! which `ide-agent` drives over their native protocol or ACP — nothing heavy runs in Osiris
+//! itself, and nothing at all until an agent page is opened.
+
+pub mod hub;
+pub mod mcp;
+pub mod md;
+pub mod settings;
+
+use super::app::{App, Focus, Hit, OpenDoc};
+use super::gfx::{Align, Font, R};
+use super::input::Mods;
+use super::menu::{Action, MenuItem};
+use super::panel::Panel;
+use super::tools::Tool;
+use super::ui::TextField;
+use crate::icons::{self, Icon};
+use hub::{Hub, TaskView};
+use ide_agent::{AgentConfigChoice, AgentEntry, AgentStatus, AgentToolStatus, Isolation, NewAgentTask};
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+pub const HOME: &str = "agent:home";
+
+macro_rules! agent_icon {
+    ($p:literal) => {
+        Icon {
+            light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/agents/", $p, ".svg")),
+            dark: None,
+        }
+    };
+    ($p:literal, dark) => {
+        Icon {
+            light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/agents/", $p, ".svg")),
+            dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/agents/", $p, "_dark.svg"))),
+        }
+    };
+}
+
+pub const TW_AGENTS: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/toolwindows/agents@20x20.svg")),
+    dark: None,
+};
+const AGENTS_16: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/toolwindows/agents.svg")),
+    dark: None,
+};
+const ERROR: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/status/error.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/status/error_dark.svg"))),
+};
+const SUCCESS: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/status/success.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/status/success_dark.svg"))),
+};
+const WARNING: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/status/warning.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/status/warning_dark.svg"))),
+};
+const PAPERCLIP: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/paperclip.svg")),
+    dark: None,
+};
+
+/// The icon of an agent (by its id, or the built-in it is an instance of).
+pub fn provider_icon(id: &str) -> Icon {
+    match id.trim_end_matches("-acp") {
+        "claude" => agent_icon!("claude"),
+        "codex" => agent_icon!("codex", dark),
+        "gemini" => agent_icon!("gemini"),
+        "grok" | "grok-build" => agent_icon!("grok-build"),
+        "copilot" => agent_icon!("copilot", dark),
+        "cursor" => agent_icon!("cursor", dark),
+        "opencode" => agent_icon!("opencode", dark),
+        "qwen" => agent_icon!("qwen"),
+        "qoder" | "qodercn" => agent_icon!("qoder", dark),
+        "kimi" => agent_icon!("kimi", dark),
+        "goose" => agent_icon!("goose", dark),
+        "auggie" => agent_icon!("auggie", dark),
+        "kiro" => agent_icon!("kiro"),
+        "vibe" => agent_icon!("vibe"),
+        "omp" => agent_icon!("omp"),
+        "hermes" => agent_icon!("hermes"),
+        "antigravity" => agent_icon!("antigravity-acp"),
+        "codebuddy" => agent_icon!("codebuddy-code"),
+        _ => AGENTS_16,
+    }
+}
+
+/// What a click on one of the page's dynamic hits means.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    BoardTask(String),BoardToggle(String,bool),
+    Changes,
+    ChangeFile(std::path::PathBuf),
+    HomeInput,
+    Send,
+    Stop,
+    Plus,
+    AgentPicker,
+    Config(String),
+    Isolation,
+    OpenSettings,
+    SignIn(String),
+
+    SessionInput,
+    Stream,
+    Expand(usize),
+    Permission(u32, Option<String>),
+    Row(String),
+    ListNew,
+    Retry,
+}
+
+/// Menu items the panel opened: `Action::Panel(Tool::Agents, MENU + i)`.
+#[derive(Clone, Debug)]
+enum Pick {
+    Schedule(u64,bool),Board,CancelSchedule(usize),Swarm,Compare(String,Vec<AgentConfigChoice>),
+    MemoryMode(ide_core::settings::AutoMemoryMode),
+    SkillMode(String,ide_core::settings::AgentSkillMode),
+    Catalog(bool),
+    Provider(String),
+    AddAgent,
+    Config(String, String),
+    Isolation(Isolation),
+    McpServers,
+    CodingAgents,
+    Attach,
+    OpenTask(String),
+    StopTask(String),
+    DeleteTask(String),
+    CopyMessage(String),
+}
+
+const DYN: u32 = 10_000;
+/// Hits of the Agents tool window (painted in the same frame as a page).
+const LIST: u32 = 30_000;
+const MENU: u32 = 50_000;
+
+#[derive(Default)]
+struct Session {
+    changes:Option<std::sync::mpsc::Receiver<Result<Vec<ide_agent::AgentChange>,String>>>,
+    files:Option<Result<Vec<ide_agent::AgentChange>,String>>,
+    file_scroll:f32,
+    input: TextField,
+    scroll: f32,
+    follow: bool,
+    content_h: f32,
+    /// Laid-out entries: index → (text hash, width, dark, layout).
+    layouts: HashMap<usize, (u64, f32, bool, md::Rendered)>,
+    // Arc::make_mut detaches weak references on streamed updates.
+    heights: Vec<(std::sync::Weak<AgentEntry>, bool, f32)>,
+    geometry: Option<(f32, bool)>,
+    expanded: HashSet<usize>,
+    /// Entry rectangles of the last paint (for right-click copy and links).
+    rects: Vec<(usize, R, f32)>,
+}
+
+pub struct Agents {
+    hub: Option<Arc<Hub>>,
+    error: Option<String>,
+    memory:ide_agent::AgentMemoryOverrides,
+    skills:std::collections::BTreeMap<String,ide_core::settings::AgentSkillMode>,
+    home: TextField,
+    provider: String,
+    config: Vec<AgentConfigChoice>,
+    isolation: Isolation,
+    attachments: Vec<std::path::PathBuf>,
+    starting: Option<u64>,
+    next_key: u64,
+
+    sessions: HashMap<String, Session>,
+    list_scroll: f32,
+    targets: Vec<Target>,
+    list_targets: Vec<Target>,
+    in_list: bool,
+    picks: Vec<Pick>,
+    /// The text field that has the caret: Home or a task id.
+    field: Option<String>,
+    field_r: R,
+    /// Where the agent page was last painted.
+    page_r: R,
+    seen: u64,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            hub: None,
+            error: None,
+            memory:Default::default(),skills:Default::default(),home: TextField::default().multiline().placeholder("Describe a task. @ for files, / for commands"),
+            provider: crate::state::get("agents.provider").unwrap_or_else(|| "claude".into()),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            attachments: Vec::new(),
+            starting: None,
+            next_key: 1,
+
+            sessions: HashMap::new(),
+            list_scroll: 0.0,
+            targets: Vec::new(),
+            list_targets: Vec::new(),
+            in_list: false,
+            picks: Vec::new(),
+            field: Some(HOME.into()),
+            field_r: R::default(),
+            page_r: R::default(),
+            seen: 0,
+        }
+    }
+}
+
+fn hit(id: u32) -> Hit {
+    Hit::Panel(Tool::Agents, id)
+}
+
+fn status_text(s: AgentStatus) -> &'static str {
+    match s {
+        AgentStatus::Starting => "Starting…",
+        AgentStatus::Running => "Working…",
+        AgentStatus::NeedsInput => "Waiting for your answer",
+        AgentStatus::Ready => "Ready",
+        AgentStatus::Failed => "Failed",
+        AgentStatus::Limited => "Usage limit reached",
+        AgentStatus::Archived => "Archived",
+    }
+}
+
+fn busy(s: AgentStatus) -> bool {
+    matches!(s, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+}
+
+fn hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn ago(ms: f64) -> String {
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(ms);
+    let s = ((now - ms) / 1000.0).max(0.0) as u64;
+    match s {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", s / 60),
+        3600..86400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86400),
+    }
+}
+
+impl Agents {
+    fn target(&mut self, t: Target) -> Hit {
+        if self.in_list {
+            self.list_targets.push(t);
+            return hit(LIST + self.list_targets.len() as u32 - 1);
+        }
+        self.targets.push(t);
+        hit(DYN + self.targets.len() as u32 - 1)
+    }
+
+    fn target_of(&self, id: u32) -> Option<Target> {
+        if id >= LIST {
+            self.list_targets.get((id - LIST) as usize).cloned()
+        } else if id >= DYN {
+            self.targets.get((id - DYN) as usize).cloned()
+        } else {
+            None
+        }
+    }
+
+    fn pick(&mut self, label: impl Into<String>, p: Pick) -> MenuItem {
+        self.picks.push(p);
+        MenuItem::new(label, Action::Panel(Tool::Agents, MENU + self.picks.len() as u32 - 1))
+    }
+
+    /// The hub, started on first use.
+    fn hub(&mut self, app: &mut App) -> Option<Arc<Hub>> {
+        if let Some(h) = &self.hub
+            && Some(&h.root) == app.project.as_ref()
+        {
+            return Some(h.clone());
+        }
+        let root = app.project.clone()?;
+        match hub::hub(&root, &app.notify()) {
+            Ok(h) => {
+                self.hub = Some(h.clone());
+                Some(h)
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                None
+            }
+        }
+    }
+
+    fn session(&mut self, id: &str) -> &mut Session {
+        self.sessions.entry(id.to_string()).or_insert_with(|| Session {
+            input: TextField::default().multiline().placeholder("Ask for follow-up changes"),
+            follow: true,
+            ..Default::default()
+        })
+    }
+
+    // ------------------------------------------------------------- home
+
+    fn paint_home(&mut self, app: &mut App, body: R) {
+        let t = app.theme;
+        let Some(hub) = self.hub(app) else {
+            app.ui_empty(body, self.error.as_deref().unwrap_or("Open a project to start an agent task"), &[]);
+            return;
+        };
+        let (provider, probe) = {
+            let s = hub.store.lock();
+            let p = s
+                .provider(&self.provider)
+                .or_else(|| s.providers.iter().find(|p| p.installed))
+                .or_else(|| s.providers.first());
+            if let Some(p) = p
+                && p.id != self.provider
+            {
+                self.provider.clone_from(&p.id);
+            }
+            (p.cloned(), s.probes.get(&self.provider).cloned())
+        };
+        let w = (body.w - 80.0).clamp(320.0, 720.0);
+        let x = body.x + (body.w - w) / 2.0;
+        let box_h = 112.0;
+        let y = body.y + ((body.h - box_h) / 2.0 - 40.0).max(24.0);
+        app.gfx.text(
+            "What should the agent do?",
+            R::new(body.x, y - 52.0, body.w, 30.0),
+            Font::Ui15,
+            t.fg_strong,
+            Align::Center,
+        );
+        // The composer box.
+        let focused = self.field.as_deref() == Some(HOME) && app.focus == Focus::Panel(Tool::Agents);
+        let bx = R::new(x, y, w, box_h);
+        app.gfx.fill_round(bx, 10.0, t.island);
+        app.gfx.stroke_round(
+            bx,
+            10.0,
+            if focused { t.accent } else { t.border_popup },
+            if focused { 2.0 } else { 1.0 },
+        );
+        let input_r = R::new(bx.x + 2.0, bx.y + 4.0, bx.w - 4.0, bx.h - 44.0);
+        self.field_r = input_r;
+        paint_field(app, &mut self.home, input_r, focused);
+        let h = self.target(Target::HomeInput);
+        app.push_hit(input_r, h);
+        // Toolbar: + (attach, MCP…), agent picker, its settings, Start.
+        let ty = bx.b() - 36.0;
+        let mut tx = bx.x + 8.0;
+        let plus = self.target(Target::Plus);
+        app.ui_icon_button(tx, ty + 4.0, icons::ADD, plus, true);
+        tx += 30.0;
+        let ap = self.target(Target::AgentPicker);
+        let name = provider.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Agent".into());
+        tx += self.chip(app, tx, ty + 4.0, Some(provider_icon(&self.provider)), &name, ap) + 4.0;
+        if provider.as_ref().is_some_and(|p| p.installed && p.config.is_empty()) && probe.is_none() {
+            let h = self.target(Target::Retry);
+            tx += self.chip(app, tx, ty + 4.0, None, "Load models", h) + 4.0;
+        }
+        for opt in provider
+            .iter()
+            .flat_map(|p| p.config.iter())
+            .filter(|o| matches!(o.category.as_deref(), Some("model" | "thought_level" | "mode")))
+        {
+            let cur = self
+                .config
+                .iter()
+                .find(|c| c.id == opt.id)
+                .map(|c| c.value.clone())
+                .or_else(|| opt.current.clone())
+                .unwrap_or_default();
+            let label = opt.values.iter().find(|v| v.value == cur).map(|v| v.name.clone()).unwrap_or(cur);
+            if label.is_empty() || tx > bx.r() - 160.0 {
+                continue;
+            }
+            let h = self.target(Target::Config(opt.id.clone()));
+            tx += self.chip(app, tx, ty + 4.0, None, &label, h) + 4.0;
+        }
+        let can = provider.as_ref().is_some_and(|p| p.installed)
+            && !self.home.text.trim().is_empty()
+            && self.starting.is_none();
+        let send = self.target(Target::Send);
+        self.send_button(app, R::new(bx.r() - 36.0, ty + 3.0, 28.0, 28.0), can, false, send);
+        if !self.attachments.is_empty() {
+            let names: Vec<String> = self
+                .attachments
+                .iter()
+                .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+                .collect();
+            app.gfx.icon(PAPERCLIP, t.dark, bx.x + 12.0, bx.b() + 8.0, 14.0);
+            app.gfx.text(
+                &names.join(", "),
+                R::new(bx.x + 30.0, bx.b() + 4.0, bx.w - 40.0, 22.0),
+                Font::Ui12,
+                t.fg_muted,
+                Align::Left,
+            );
+        }
+        // Under the box: where the agent works.
+        let wy = bx.b() + if self.attachments.is_empty() { 6.0 } else { 28.0 };
+        let proj = app
+            .project
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        app.gfx.icon(icons::FOLDER, t.dark, bx.x + 10.0, wy + 5.0, 14.0);
+        let pw = app.gfx.measure(&proj, Font::Ui12);
+        app.gfx.text(&proj, R::new(bx.x + 28.0, wy, pw + 4.0, 24.0), Font::Ui12, t.fg_muted, Align::Left);
+        if app.branch.is_some() {
+            let iso = self.target(Target::Isolation);
+            let label = if self.isolation == Isolation::Worktree { "Worktree" } else { "Local" };
+            self.chip(app, bx.x + 40.0 + pw, wy, Some(icons::BRANCH), label, iso);
+        }
+        // Notes.
+        let mut ny = wy + 30.0;
+        let note = |app: &mut App, ny: &mut f32, text: &str, warn: bool| {
+            app.gfx.text(
+                text,
+                R::new(bx.x + 4.0, *ny, bx.w, 20.0),
+                Font::Ui12,
+                if warn { t.danger } else { t.fg_muted },
+                Align::Left,
+            );
+            *ny += 20.0;
+        };
+        if let Some(e) = &self.error.clone() {
+            note(app, &mut ny, e, true);
+        }
+        if let Some(p) = &provider {
+            if !p.installed {
+                note(
+                    app,
+                    &mut ny,
+                    &format!("{} was not found on PATH", p.command.split_whitespace().next().unwrap_or(&p.command)),
+                    true,
+                );
+                let mut lx = bx.x + 4.0;
+                if p.cli_install_command.is_some() {
+                    let h = self.target(Target::SignIn(p.id.clone()));
+                    lx += self.link(app, lx, ny, "Install & Sign In", h) + 16.0;
+                }
+                let h = self.target(Target::OpenSettings);
+                self.link(app, lx, ny, "Configure in Settings…", h);
+                ny += 22.0;
+            } else if let Some(err) = probe.as_ref().and_then(|p| p.error.clone()) {
+                note(app, &mut ny, &format!("{} didn't start: {}", p.name, first_line(&err)), true);
+                let mut lx = bx.x + 4.0;
+                let h = self.target(Target::SignIn(p.id.clone()));
+                lx += self.link(app, lx, ny, "Sign In…", h) + 16.0;
+                let h = self.target(Target::OpenSettings);
+                lx += self.link(app, lx, ny, "Use an API Key…", h) + 16.0;
+                let h = self.target(Target::Retry);
+                self.link(app, lx, ny, "Retry", h);
+                ny += 22.0;
+            }
+        } else {
+            note(app, &mut ny, "Looking for installed agents…", false);
+        }
+        let _ = ny;
+        // Recent tasks under the box, like the session list of the Agents window.
+        let tasks: Vec<TaskView> = hub.store.lock().tasks.iter().take(5).map(TaskView::summary).collect();
+        if !tasks.is_empty() && body.b() - (wy + 110.0) > 60.0 {
+            let mut ry = (wy + 100.0).max(ny + 20.0);
+            app.gfx.text("Recent tasks", R::new(bx.x + 4.0, ry, 200.0, 20.0), Font::Ui12, t.fg_muted, Align::Left);
+            ry += 24.0;
+            for tv in tasks {
+                if ry + 26.0 > body.b() {
+                    break;
+                }
+                let h = self.target(Target::Row(tv.task.id.clone()));
+                self.task_row(app, R::new(bx.x, ry, bx.w, 26.0), &tv, h, false);
+                ry += 26.0;
+            }
+        }
+    }
+
+    fn chip(&mut self, app: &mut App, x: f32, y: f32, ic: Option<Icon>, label: &str, h: Hit) -> f32 {
+        let t = app.theme;
+        let tw = app.gfx.measure(label, Font::Ui12).min(200.0);
+        let w = 6.0 + ic.map(|_| 18.0).unwrap_or(0.0) + tw + 4.0 + 14.0 + 4.0;
+        let r = R::new(x, y, w, 24.0);
+        if app.hover_is(h) {
+            app.gfx.fill_round(r, 5.0, t.toolbar_hover);
+        }
+        let mut cx = x + 6.0;
+        if let Some(i) = ic {
+            app.gfx.icon(i, t.dark, cx, y + 4.0, 16.0);
+            cx += 18.0;
+        }
+        app.gfx.text(label, R::new(cx, y, tw + 2.0, 24.0), Font::Ui12, t.fg, Align::Left);
+        app.gfx.icon(icons::CHEVRON_DOWN, t.dark, cx + tw + 2.0, y + 5.0, 14.0);
+        app.push_hit(r, h);
+        w
+    }
+
+    fn link(&mut self, app: &mut App, x: f32, y: f32, label: &str, h: Hit) -> f32 {
+        let t = app.theme;
+        let w = app.gfx.measure(label, Font::Ui12);
+        let r = R::new(x, y, w, 20.0);
+        app.gfx.text(label, r, Font::Ui12, t.link, Align::Left);
+        if app.hover_is(h) {
+            app.gfx.fill(R::new(x, y + 16.0, w, 1.0), t.link);
+        }
+        app.push_hit(r, h);
+        w
+    }
+
+    fn send_button(&mut self, app: &mut App, r: R, enabled: bool, stop: bool, h: Hit) {
+        let t = app.theme;
+        let bg = if stop {
+            t.danger
+        } else if enabled {
+            t.accent
+        } else {
+            t.toolbar_hover
+        };
+        app.gfx.fill_round(r, 7.0, bg);
+        if stop {
+            app.gfx.fill_round(R::new(r.x + 9.0, r.y + 9.0, 10.0, 10.0), 2.0, 0xffffffff);
+        } else {
+            let c = if enabled { 0xffffffff } else { t.fg_faint };
+            app.gfx.text("↑", r, Font::Ui15, c, Align::Center);
+        }
+        if enabled || stop {
+            app.push_hit(r, h);
+        }
+    }
+
+    fn task_row(&mut self, app: &mut App, r: R, tv: &TaskView, h: Hit, selected: bool) {
+        let t = app.theme;
+        if selected {
+            app.gfx.fill_round(r, 4.0, t.tree_selected);
+        } else if app.hover_is(h) {
+            app.gfx.fill_round(r, 4.0, t.tree_hover);
+        }
+        let s = tv.task.status;
+        let dot = match s {
+            AgentStatus::Failed | AgentStatus::Limited => t.danger,
+            AgentStatus::NeedsInput => t.warning,
+            AgentStatus::Running | AgentStatus::Starting => t.accent,
+            _ => t.success,
+        };
+        app.gfx.icon(provider_icon(&tv.task.provider), t.dark, r.x + 8.0, r.y + (r.h - 16.0) / 2.0, 16.0);
+        app.gfx.ellipse(r.x + 22.0, r.y + r.h / 2.0 + 5.0, 3.0, dot);
+        let when = ago(tv.task.updated_ms);
+        let ww = app.gfx.measure(&when, Font::Ui12);
+        app.gfx.text(
+            &tv.task.title,
+            R::new(r.x + 32.0, r.y, r.w - 44.0 - ww, r.h),
+            Font::Ui13,
+            t.fg_strong,
+            Align::Left,
+        );
+        app.gfx.text(&when, R::new(r.r() - 8.0 - ww, r.y, ww, r.h), Font::Ui12, t.fg_muted, Align::Left);
+        app.push_hit(r, h);
+    }
+
+    // ---------------------------------------------------------- session
+
+    fn paint_session(&mut self, app: &mut App, id: &str, body: R) {
+        let t = app.theme;
+        let Some(hub) = self.hub(app) else { return };
+        // Retain drafts and scroll positions, drop inactive DirectWrite layouts.
+        for (other, s) in &mut self.sessions {
+            if other != id && s.geometry.take().is_some() {
+                s.layouts = Default::default();
+                s.heights = Vec::new();
+            }
+        }
+        hub.ensure_loaded(id);
+        let Some(tv) = hub.store.lock().task(id).cloned() else {
+            app.ui_empty(body, "This task was deleted", &[]);
+            return;
+        };
+        let provider_name = hub
+            .store
+            .lock()
+            .provider(&tv.task.provider)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| tv.task.provider.clone());
+        let dark = t.dark;
+        let w = (body.w - 48.0).clamp(280.0, 760.0);
+        let x = body.x + (body.w - w) / 2.0;
+        // Header: title, agent, status.
+        let head = R::new(body.x, body.y, body.w, 36.0);
+        app.gfx.fill(R::new(body.x, head.b() - 1.0, body.w, 1.0), t.border);
+        app.gfx.icon(provider_icon(&tv.task.provider), dark, x, head.y + 10.0, 16.0);
+        app.gfx.text(&tv.task.title, R::new(x + 24.0, head.y, w * 0.4, 36.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+        let mut meta = provider_name.clone();
+        if let Some(m) = &tv.task.model {
+            meta.push_str(" · ");
+            meta.push_str(m);
+        }
+        if let Some(u) = &tv.task.usage
+            && u.size > 0
+        {
+            meta.push_str(&format!(" · {}% context", (u.used as u64 * 100 / u.size as u64)));
+        }
+        let toggle=self.target(Target::Changes);
+        let cr=R::new(x+w-78.,head.y+4.,78.,27.);
+        app.button_bg(cr,toggle,4.);
+        app.gfx.text("Changes",cr,Font::Ui13,t.accent,Align::Center);
+        app.hit(cr,toggle);
+        app.gfx.text(&meta, R::new(x+w*0.42,head.y,w*0.58-80.,36.),Font::Ui12,t.fg_muted,Align::Right);
+        if let Some(u)=&tv.task.usage && u.size>0{
+            let ratio=(u.used as f32/u.size as f32).clamp(0.,1.);
+            let meter=R::new(x+w-162.,head.b()-5.,80.,3.);
+            app.gfx.fill(meter,t.border_popup);
+            app.gfx.fill(R::new(meter.x,meter.y,80.*ratio,3.),if ratio>0.9{0xe09045ff}else{t.accent});
+        }
+        // Composer docked at the bottom.
+        let comp_h = 96.0;
+        let comp = R::new(x, body.b() - comp_h - 12.0, w, comp_h);
+        let stream = R::new(body.x, head.b(), body.w, comp.y - 8.0 - head.b());
+        self.session(id);
+        let s=self.sessions.get_mut(id).unwrap();
+        if let Some(rx)=&s.changes{
+            match rx.try_recv(){
+                Ok(data)=>{s.files=Some(data);s.changes=None;}
+                Err(std::sync::mpsc::TryRecvError::Disconnected)=>{s.changes=None;}
+                _=>{}
+            }
+        }
+        if s.changes.is_some(){app.ui_empty(stream,"Loading changes…",&[]);}
+        else if let Some(files)=&s.files{
+            match files{
+                Err(e)=>app.ui_empty(stream,e,&[]),
+                Ok(files) if files.is_empty()=>app.ui_empty(stream,"No changes",&[]),
+                Ok(files)=>{
+                    let page=((stream.h-30.)/25.).max(0.) as usize;
+                    s.file_scroll=s.file_scroll.clamp(0.,files.len().saturating_sub(page) as f32);
+                    app.gfx.text(&format!("Working tree · {} files · click Changes to return",files.len()),R::new(x,stream.y,w,28.),Font::Ui12,t.fg_muted,Align::Left);
+                    for (i,f) in files.iter().skip(s.file_scroll as usize).take(page).enumerate(){
+                        let row=R::new(x,stream.y+30.+25.*i as f32,w,25.);
+                        let h=hit(DYN+self.targets.len() as u32);
+                        self.targets.push(Target::ChangeFile(f.path.0.clone()));
+                        app.button_bg(row,h,4.);
+                        app.gfx.text(&f.rel_path,R::new(x,row.y,w-106.,25.),Font::Ui13,t.fg_strong,Align::Left);
+                        app.gfx.text(&format!("+{}  −{}",f.added,f.removed),row,Font::Ui12,t.fg_muted,Align::Right);
+                        app.hit(row,h);
+                    }
+                }
+            }
+        }else{self.paint_stream(app,&tv,stream,x,w);}
+        let focused = self.field.as_deref() == Some(id) && app.focus == Focus::Panel(Tool::Agents);
+        app.gfx.fill_round(comp, 10.0, t.island);
+        app.gfx.stroke_round(
+            comp,
+            10.0,
+            if focused { t.accent } else { t.border_popup },
+            if focused { 2.0 } else { 1.0 },
+        );
+        let input_r = R::new(comp.x + 2.0, comp.y + 4.0, comp.w - 4.0, comp.h - 40.0);
+        if focused {
+            self.field_r = input_r;
+        }
+        let s = self.session(id);
+        let mut input = std::mem::take(&mut s.input);
+        paint_field(app, &mut input, input_r, focused);
+        let can_send = !input.text.trim().is_empty();
+        self.session(id).input = input;
+        let h = self.target(Target::SessionInput);
+        app.push_hit(input_r, h);
+        let ty = comp.b() - 32.0;
+        let plus = self.target(Target::Plus);
+        app.ui_icon_button(comp.x + 8.0, ty + 2.0, icons::ADD, plus, true);
+        let mut tx = comp.x + 38.0;
+        for opt in
+            tv.task.config.iter().filter(|o| matches!(o.category.as_deref(), Some("model" | "thought_level" | "mode")))
+        {
+            let cur = opt.current.clone().unwrap_or_default();
+            let label = opt.values.iter().find(|v| v.value == cur).map(|v| v.name.clone()).unwrap_or(cur);
+            if label.is_empty() || tx > comp.r() - 160.0 {
+                continue;
+            }
+            let h = self.target(Target::Config(opt.id.clone()));
+            tx += self.chip(app, tx, ty + 2.0, None, &label, h) + 4.0;
+        }
+        let running = busy(tv.task.status);
+        if running && !can_send {
+            let h = self.target(Target::Stop);
+            self.send_button(app, R::new(comp.r() - 36.0, ty + 1.0, 28.0, 28.0), true, true, h);
+        } else {
+            let h = self.target(Target::Send);
+            self.send_button(app, R::new(comp.r() - 36.0, ty + 1.0, 28.0, 28.0), can_send, false, h);
+        }
+    }
+
+    fn paint_stream(&mut self, app: &mut App, tv: &TaskView, r: R, x: f32, w: f32) {
+        let t = app.theme;
+        let dark = t.dark;
+        let id = tv.task.id.clone();
+        app.gfx.clip(r);
+        let stream_hit = self.target(Target::Stream);
+        app.push_hit(r, stream_hit);
+        let (scroll, follow) = {
+            let s = self.session(&id);
+            (s.scroll, s.follow)
+        };
+        // Lay out (or reuse) each entry, then paint the visible ones.
+        let session = self.session(&id);
+        if session.geometry != Some((w, dark)) {
+            session.geometry = Some((w, dark));
+            session.heights.clear();
+            session.layouts.clear();
+        }
+        session.layouts.retain(|i, _| *i < tv.entries.len());
+        let mut heights = std::mem::take(&mut session.heights);
+        heights.truncate(tv.entries.len());
+        for (i, e) in tv.entries.iter().enumerate() {
+            let expanded = self.sessions[&id].expanded.contains(&i);
+            if let Some((old, open, _)) = heights.get(i)
+                && *open == expanded
+                && old.as_ptr() == Arc::as_ptr(e)
+            {
+                continue;
+            }
+            let h = self.entry_height(app, &id, i, e, w);
+            let item = (Arc::downgrade(e), expanded, h);
+            if i == heights.len() {
+                heights.push(item);
+            } else {
+                heights[i] = item;
+            }
+        }
+        let status_h = if busy(tv.task.status) || tv.task.error.is_some() { 32.0 } else { 0.0 };
+        let content = heights.iter().map(|entry| entry.2).sum::<f32>() + 16.0 * 2.0 + status_h;
+        let max = (content - r.h).max(0.0);
+        let scroll = if follow { max } else { scroll.clamp(0.0, max) };
+        {
+            let s = self.session(&id);
+            s.scroll = scroll;
+            s.content_h = content;
+            s.rects.clear();
+        }
+        let mut y = r.y + 16.0 - scroll;
+        for (i, e) in tv.entries.iter().enumerate() {
+            let h = heights[i].2;
+            if y + h >= r.y && y <= r.b() {
+                self.paint_entry(app, &id, i, e, R::new(x, y, w, h));
+                self.session(&id).rects.push((i, R::new(x, y, w, h), w));
+            }
+            y += h;
+        }
+        self.session(&id).heights = heights;
+        if status_h > 0.0 {
+            let sr = R::new(x, y + 6.0, w, 22.0);
+            if let Some(err) = &tv.task.error {
+                app.gfx.icon(ERROR, dark, sr.x, sr.y + 3.0, 16.0);
+                app.gfx.text(
+                    first_line(err),
+                    R::new(sr.x + 22.0, sr.y, sr.w - 22.0, 22.0),
+                    Font::Ui13,
+                    t.danger,
+                    Align::Left,
+                );
+            } else {
+                let dots = ".".repeat(1 + (app.caret_frame() % 3));
+                let label = format!(
+                    "{}{}",
+                    status_text(tv.task.status).trim_end_matches('…'),
+                    if tv.task.status == AgentStatus::NeedsInput { String::new() } else { dots }
+                );
+                let c = if tv.task.status == AgentStatus::NeedsInput { t.warning } else { t.fg_muted };
+                app.gfx.text(&label, sr, Font::Ui13, c, Align::Left);
+            }
+        }
+        app.gfx.unclip();
+        app.ui_vscroll(r, content, scroll, None);
+    }
+
+    fn rendered(&mut self, app: &App, id: &str, i: usize, text: &str, width: f32, markdown: bool) -> f32 {
+        let key = hash(text) ^ (markdown as u64);
+        let dark = app.theme.dark;
+        let s = self.session(id);
+        if let Some((k, w, d, r)) = s.layouts.get(&i)
+            && *k == key
+            && (*w - width).abs() < 0.5
+            && *d == dark
+        {
+            return r.h;
+        }
+        let r = md::render(&app.gfx, text, width, markdown);
+        let h = r.h;
+        s.layouts.insert(i, (key, width, dark, r));
+        h
+    }
+
+    fn entry_height(&mut self, app: &App, id: &str, i: usize, e: &AgentEntry, w: f32) -> f32 {
+        let expanded = self.sessions.get(id).is_some_and(|s| s.expanded.contains(&i));
+        match e {
+            AgentEntry::User { text, attachments, .. } => {
+                let tw = (w * 0.8).min(w - 40.0);
+                let measured = app.gfx.measure(text.lines().next().unwrap_or(""), Font::Ui13);
+                let bw = if text.contains('\n') { tw } else { (measured + 4.0).min(tw) };
+                self.rendered(app, id, i, text, bw, false)
+                    + 20.0
+                    + 12.0
+                    + if attachments.is_empty() { 0.0 } else { 20.0 }
+            }
+            AgentEntry::Agent { text } => self.rendered(app, id, i, text, w, true) + 14.0,
+            AgentEntry::Thought { text, .. } => {
+                if expanded {
+                    self.rendered(app, id, i, text, w - 22.0, true) + 30.0
+                } else {
+                    28.0
+                }
+            }
+            AgentEntry::Tool { output, diffs, .. } => {
+                let mut h = 28.0;
+                if expanded {
+                    let out = tool_output(output.as_deref());
+                    if !out.is_empty() {
+                        h += self.rendered(app, id, i, &format!("```\n{out}\n```"), w - 22.0, true) + 6.0;
+                    }
+                    h += diffs.len() as f32 * 20.0;
+                }
+                h
+            }
+            AgentEntry::Plan { items } => 28.0 + items.len() as f32 * 22.0 + 8.0,
+            AgentEntry::Permission { title, command, options, chosen, .. } => {
+                let mut h = 16.0 + self.rendered(app, id, i, title, w - 24.0, false);
+                if command.is_some() {
+                    h += 30.0;
+                }
+                h += if chosen.is_some() || options.is_empty() { 26.0 } else { 40.0 };
+                h + 12.0
+            }
+            AgentEntry::Question { title, questions, chosen, .. } => {
+                let body = std::iter::once(title.clone())
+                    .chain(questions.iter().map(|q| {
+                        format!(
+                            "**{}**\n{}",
+                            q.question,
+                            q.options.iter().map(|o| format!("- {}", o.label)).collect::<Vec<_>>().join("\n")
+                        )
+                    }))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                self.rendered(app, id, i, &body, w - 24.0, true) + 28.0 + if chosen.is_some() { 20.0 } else { 0.0 }
+            }
+            AgentEntry::Error { message } => self.rendered(app, id, i, message, w - 24.0, false) + 14.0,
+            AgentEntry::Subagent { .. } => 28.0,
+            AgentEntry::Message { text, .. } => self.rendered(app, id, i, text, w - 16.0, true) + 14.0,
+        }
+    }
+
+    fn paint_entry(&mut self, app: &mut App, id: &str, i: usize, e: &AgentEntry, r: R) {
+        let t = app.theme;
+        let dark = t.dark;
+        let expanded = self.sessions.get(id).is_some_and(|s| s.expanded.contains(&i));
+        let lay = |me: &Self, app: &App, x: f32, y: f32, w: f32, fg: u32| {
+            if let Some((_, _, _, rd)) = me.sessions.get(id).and_then(|s| s.layouts.get(&i)) {
+                md::paint(&app.gfx, rd, x, y, w, fg, &app.theme);
+            }
+        };
+        match e {
+            AgentEntry::User { attachments, .. } => {
+                let lw = self.sessions.get(id).and_then(|s| s.layouts.get(&i)).map(|l| l.1).unwrap_or(r.w * 0.6);
+                let bh = r.h - 12.0 - if attachments.is_empty() { 0.0 } else { 20.0 };
+                let bw = lw + 24.0;
+                let b = R::new(r.r() - bw, r.y, bw, bh);
+                app.gfx.fill_round(b, 10.0, if dark { 0x2b2d30ff } else { 0xebecf0ff });
+                lay(self, app, b.x + 12.0, b.y + 10.0, lw, t.fg_strong);
+                if !attachments.is_empty() {
+                    app.gfx.text(
+                        &format!("📎 {}", attachments.join(", ")),
+                        R::new(r.x, b.b() + 2.0, r.w, 18.0),
+                        Font::Ui12,
+                        t.fg_muted,
+                        Align::Right,
+                    );
+                }
+            }
+            AgentEntry::Agent { .. } => lay(self, app, r.x, r.y, r.w, t.fg_strong),
+            AgentEntry::Thought { .. } => {
+                let h = self.target(Target::Expand(i));
+                let row = R::new(r.x, r.y, r.w, 24.0);
+                app.gfx.icon(
+                    if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT },
+                    dark,
+                    r.x,
+                    r.y + 4.0,
+                    16.0,
+                );
+                app.gfx.text("Thinking", R::new(r.x + 20.0, r.y, 200.0, 24.0), Font::Ui13, t.fg_muted, Align::Left);
+                app.push_hit(row, h);
+                if expanded {
+                    app.gfx.fill(R::new(r.x + 7.0, r.y + 26.0, 1.0, r.h - 30.0), t.border);
+                    lay(self, app, r.x + 22.0, r.y + 26.0, r.w - 22.0, t.fg_muted);
+                }
+            }
+            AgentEntry::Tool { title, kind, status, command, diffs, locations, .. } => {
+                let h = self.target(Target::Expand(i));
+                let row = R::new(r.x, r.y, r.w, 26.0);
+                if app.hover_is(h) {
+                    app.gfx.fill_round(row, 4.0, t.tree_hover);
+                }
+                match status {
+                    AgentToolStatus::Completed => app.gfx.icon(SUCCESS, dark, r.x + 2.0, r.y + 5.0, 16.0),
+                    AgentToolStatus::Failed => app.gfx.icon(ERROR, dark, r.x + 2.0, r.y + 5.0, 16.0),
+                    _ => {
+                        let a = (app.caret_frame() % 8) as f32 * std::f32::consts::FRAC_PI_4;
+                        for k in 0..3 {
+                            let ang = a + k as f32 * 0.6;
+                            app.gfx.ellipse(r.x + 10.0 + 5.0 * ang.cos(), r.y + 13.0 + 5.0 * ang.sin(), 1.6, t.accent);
+                        }
+                    }
+                }
+                let verb = match kind.as_str() {
+                    "read" => "Read",
+                    "edit" => "Edit",
+                    "execute" => "Run",
+                    "search" => "Search",
+                    "fetch" => "Fetch",
+                    "delete" => "Delete",
+                    "move" => "Move",
+                    _ => "",
+                };
+                let mut label = title.clone();
+                if let Some(c) = command
+                    && !title.contains(c.as_str())
+                {
+                    label = format!("{title}  {}", first_line(c));
+                }
+                if label.is_empty() {
+                    label = verb.to_string();
+                }
+                let changes: String =
+                    diffs.iter().map(|d| format!(" +{} −{}", d.added, d.removed)).collect::<Vec<_>>().join("");
+                let cw = app.gfx.measure(&changes, Font::Ui12);
+                app.gfx.text(
+                    &label,
+                    R::new(r.x + 24.0, r.y, r.w - 30.0 - cw, 26.0),
+                    if kind == "execute" { Font::Code12 } else { Font::Ui13 },
+                    t.fg,
+                    Align::Left,
+                );
+                if !changes.is_empty() {
+                    app.gfx.text(&changes, R::new(r.r() - cw - 4.0, r.y, cw, 26.0), Font::Ui12, t.success, Align::Left);
+                }
+                app.push_hit(row, h);
+                if expanded {
+                    let mut y = r.y + 28.0;
+                    if let Some((_, _, _, rd)) = self.sessions.get(id).and_then(|s| s.layouts.get(&i)) {
+                        md::paint(&app.gfx, rd, r.x + 22.0, y, r.w - 22.0, t.fg, &app.theme);
+                        y += rd.h + 6.0;
+                    }
+                    for d in diffs {
+                        let p = d.path.0.display().to_string();
+                        app.gfx.text(
+                            &format!("{p}   +{} −{}", d.added, d.removed),
+                            R::new(r.x + 22.0, y, r.w - 22.0, 20.0),
+                            Font::Ui12,
+                            t.fg_muted,
+                            Align::Left,
+                        );
+                        y += 20.0;
+                    }
+                    let _ = locations;
+                }
+            }
+            AgentEntry::Plan { items } => {
+                app.gfx.text("Plan", R::new(r.x, r.y, r.w, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+                let done = items.iter().filter(|i| i.status == "completed").count();
+                app.gfx.text(
+                    &format!("{done}/{}", items.len()),
+                    R::new(r.x, r.y, r.w, 24.0),
+                    Font::Ui12,
+                    t.fg_muted,
+                    Align::Right,
+                );
+                for (k, it) in items.iter().enumerate() {
+                    let y = r.y + 28.0 + k as f32 * 22.0;
+                    let (mark, c) = match it.status.as_str() {
+                        "completed" => ("☑", t.fg_muted),
+                        "in_progress" => ("▶", t.accent),
+                        _ => ("☐", t.fg),
+                    };
+                    app.gfx.text(mark, R::new(r.x + 4.0, y, 18.0, 22.0), Font::Ui13, c, Align::Left);
+                    app.gfx.text(&it.content, R::new(r.x + 24.0, y, r.w - 24.0, 22.0), Font::Ui13, c, Align::Left);
+                }
+            }
+            AgentEntry::Permission { id: pid, command, options, chosen, .. } => {
+                let card = R::new(r.x, r.y, r.w, r.h - 12.0);
+                app.gfx.fill_round(card, 8.0, t.elev);
+                app.gfx.stroke_round(card, 8.0, if chosen.is_none() { t.warning } else { t.border }, 1.0);
+                lay(self, app, card.x + 12.0, card.y + 10.0, card.w - 24.0, t.fg_strong);
+                let lh = self.sessions.get(id).and_then(|s| s.layouts.get(&i)).map(|l| l.3.h).unwrap_or(18.0);
+                let mut y = card.y + 10.0 + lh + 6.0;
+                if let Some(c) = command {
+                    let cr = R::new(card.x + 12.0, y, card.w - 24.0, 24.0);
+                    app.gfx.fill_round(cr, 4.0, t.island);
+                    app.gfx.text(
+                        first_line(c),
+                        R::new(cr.x + 8.0, cr.y, cr.w - 16.0, 24.0),
+                        Font::Code12,
+                        t.fg_editor,
+                        Align::Left,
+                    );
+                    y += 30.0;
+                }
+                if let Some(ch) = chosen {
+                    app.gfx.text(
+                        ch,
+                        R::new(card.x + 12.0, y, card.w - 24.0, 22.0),
+                        Font::Ui12,
+                        t.fg_muted,
+                        Align::Left,
+                    );
+                } else {
+                    let mut bx = card.x + 12.0;
+                    for (k, o) in options.iter().enumerate() {
+                        let bw = app.button_w(&o.name);
+                        let h = self.target(Target::Permission(*pid, Some(o.id.clone())));
+                        app.ui_button(R::new(bx, y + 2.0, bw, 28.0), &o.name, k == 0, true, h);
+                        bx += bw + 8.0;
+                    }
+                }
+            }
+            AgentEntry::Question { chosen, .. } => {
+                let card = R::new(r.x, r.y, r.w, r.h - 8.0);
+                app.gfx.fill_round(card, 8.0, t.elev);
+                lay(self, app, card.x + 12.0, card.y + 10.0, card.w - 24.0, t.fg_strong);
+                let msg = match chosen {
+                    Some(c) => format!("Answered: {c}"),
+                    None => "Answer in the box below.".into(),
+                };
+                app.gfx.text(
+                    &msg,
+                    R::new(card.x + 12.0, card.b() - 26.0, card.w - 24.0, 20.0),
+                    Font::Ui12,
+                    t.fg_muted,
+                    Align::Left,
+                );
+            }
+            AgentEntry::Error { .. } => {
+                app.gfx.icon(ERROR, dark, r.x, r.y + 2.0, 16.0);
+                lay(self, app, r.x + 22.0, r.y, r.w - 24.0, t.danger);
+            }
+            AgentEntry::Subagent { title, description, status, tools, .. } => {
+                let label = format!(
+                    "{} — {:?} · {} tool calls",
+                    title.clone().or(description.clone()).unwrap_or_else(|| "Subagent".into()),
+                    status,
+                    tools
+                );
+                app.gfx.icon(AGENTS_16, dark, r.x + 2.0, r.y + 5.0, 16.0);
+                app.gfx.text(&label, R::new(r.x + 24.0, r.y, r.w - 24.0, 26.0), Font::Ui13, t.fg_muted, Align::Left);
+            }
+            AgentEntry::Message { .. } => lay(self, app, r.x + 8.0, r.y, r.w - 16.0, t.fg_muted),
+        }
+    }
+
+    fn paint_list(&mut self, app: &mut App, body: R) {
+        let Some(hub) = self.hub(app) else {
+            app.ui_empty(body, "Open a project to use agents", &[]);
+            return;
+        };
+        let tasks: Vec<TaskView> = hub.store.lock().tasks.iter().map(TaskView::summary).collect();
+        if tasks.is_empty() {
+            let h = self.target(Target::ListNew);
+            app.ui_empty(body, "No agent tasks yet", &[("New Agent Task", h)]);
+            return;
+        }
+        let active = app.agent_page();
+        app.gfx.clip(body);
+        let content = tasks.len() as f32 * 28.0 + 8.0;
+        self.list_scroll = self.list_scroll.clamp(0.0, (content - body.h).max(0.0));
+        let mut y = body.y + 4.0 - self.list_scroll;
+        for tv in &tasks {
+            if y + 28.0 >= body.y && y <= body.b() {
+                let h = self.target(Target::Row(tv.task.id.clone()));
+                let sel = active.as_deref() == Some(&format!("agent:{}", tv.task.id));
+                self.task_row(app, R::new(body.x + 6.0, y, body.w - 12.0, 28.0), tv, h, sel);
+            }
+            y += 28.0;
+        }
+        app.gfx.unclip();
+        app.ui_vscroll(body, content, self.list_scroll, None);
+    }
+
+    // ------------------------------------------------------------ actions
+
+    fn start(&mut self, app: &mut App) {self.launch(app,false,None)}
+    fn launch(&mut self,app:&mut App,swarm:bool,compare:Option<(String,Vec<AgentConfigChoice>)>){
+        let text = self.home.text.trim().to_string();
+        if text.is_empty() || self.starting.is_some() {
+            return;
+        }
+        let Some(hub) = self.hub(app) else { return };
+        let key = self.next_key;
+        self.next_key += 1;
+        self.starting = Some(key);
+        self.error = None;
+        crate::state::set("agents.provider", &self.provider);
+        let req = NewAgentTask {
+            prompt: ide_agent::AgentPrompt {
+                text,
+                files: self.attachments.drain(..).map(ide_core::IpcPath).collect(),
+                ..Default::default()
+            },
+            provider: self.provider.clone(),
+            config: self.config.clone(),
+            isolation: self.isolation,swarm,
+            memory_overrides:Some(self.memory.clone()),skill_overrides:self.skills.clone(),
+            ..Default::default()
+        };
+        if let Some((other,config))=compare{hub.compare(key,req,other,config)}else{hub.start(key, req);}
+    }
+
+    fn send(&mut self, app: &mut App, id: &str) {
+        let Some(hub) = self.hub(app) else { return };
+        let text = self.session(id).input.take();
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let files: Vec<_> = self.attachments.drain(..).collect();
+        self.session(id).follow = true;
+        hub.prompt(id, text, files);
+    }
+
+    fn open_picker(&mut self, app: &mut App, x: f32, y: f32) {
+        let Some(hub) = self.hub(app) else { return };
+        let providers = hub.store.lock().providers.clone();
+        let mut items = Vec::new();
+        let (installed, missing): (Vec<_>, Vec<_>) = providers.iter().partition(|p| p.installed);
+        for p in installed {
+            items.push(
+                self.pick(p.name.clone(), Pick::Provider(p.id.clone()))
+                    .icon(provider_icon(&p.id))
+                    .checked(p.id == self.provider),
+            );
+        }
+        if !missing.is_empty() {
+            items.push(MenuItem::sep());
+            let mut more = Vec::new();
+            for p in missing {
+                more.push(
+                    self.pick(format!("{} (not installed)", p.name), Pick::Provider(p.id.clone()))
+                        .icon(provider_icon(&p.id)),
+                );
+            }
+            items.push(MenuItem::sub("More Agents", more));
+        }
+        items.push(MenuItem::sep());
+        items.push(self.pick("Add Agent…", Pick::AddAgent).icon(icons::ADD));
+        app.open_menu(items, x, y);
+    }
+
+    fn open_config(&mut self, app: &mut App, opt_id: &str, task: Option<String>, x: f32, y: f32) {
+        let Some(hub) = self.hub(app) else { return };
+        let opt = {
+            let s = hub.store.lock();
+            match &task {
+                Some(id) => s.task(id).and_then(|t| t.task.config.iter().find(|o| o.id == opt_id).cloned()),
+                None => s.provider(&self.provider).and_then(|p| p.config.iter().find(|o| o.id == opt_id).cloned()),
+            }
+        };
+        let Some(opt) = opt else { return };
+        let cur = match &task {
+            Some(_) => opt.current.clone(),
+            None => self.config.iter().find(|c| c.id == opt.id).map(|c| c.value.clone()).or(opt.current.clone()),
+        };
+        let mut items = Vec::new();
+        for v in &opt.values {
+            let label = match &v.description {
+                Some(d) if !d.is_empty() && d.len() < 60 => format!("{}   {d}", v.name),
+                _ => v.name.clone(),
+            };
+            items.push(
+                self.pick(label, Pick::Config(task.clone().unwrap_or_default() + "\u{1}" + &opt.id, v.value.clone()))
+                    .checked(cur.as_deref() == Some(v.value.as_str())),
+            );
+        }
+        app.open_menu(items, x, y);
+    }
+
+    fn open_plus(&mut self, app: &mut App, x: f32, y: f32) {
+        let mut items = vec![
+            self.pick("Attach File…", Pick::Attach).icon(PAPERCLIP),
+            MenuItem::sep(),
+            self.pick("Skills…",Pick::Catalog(true)),
+            self.pick("Memory…",Pick::Catalog(false)),
+            self.pick("MCP Servers…", Pick::McpServers),
+            self.pick("Coding Agents…", Pick::CodingAgents),
+        ];
+        if app.agent_page().as_deref()==Some(HOME){
+            use ide_core::settings::AutoMemoryMode::*;
+            let memory=[("Default",Inherit),("Read only",ReadOnly),("Read and write",ReadWrite),("Off",Off)].into_iter()
+                .map(|(name,m)|self.pick(name,Pick::MemoryMode(m)).checked(self.memory.auto_memory.unwrap_or_default()==m)).collect();
+            items.push(MenuItem::sub("Auto Memory",memory));
+            if let Some(root)=app.project.as_ref(){
+                let mut skills=vec![];
+                for name in skill_names(root){
+                    use ide_core::settings::AgentSkillMode::*;
+                    let options=[("Automatic",Auto),("Slash only",SlashOnly),("Off",Off)].into_iter()
+                        .map(|(label,m)|self.pick(label,Pick::SkillMode(name.clone(),m)).checked(self.skills.get(&name).copied().unwrap_or_default()==m)).collect();
+                    skills.push(MenuItem::sub(name,options));
+                }
+                if !skills.is_empty(){items.push(MenuItem::sub("Skill policies",skills));}
+            }
+            if let Some(hub)=self.hub(app){
+                let providers=hub.store.lock().providers.clone();
+                let mut targets=vec![];
+                for p in providers.into_iter().filter(|p|p.installed){
+                    if p.id!=self.provider{targets.push(self.pick(p.name,Pick::Compare(p.id,vec![])));continue}
+                    for opt in p.config.iter().filter(|o|o.id.contains("model")){
+                        for v in &opt.values{
+                            let mut cfg=self.config.clone();cfg.retain(|c|c.id!=opt.id);
+                            cfg.push(AgentConfigChoice{id:opt.id.clone(),value:v.value.clone()});
+                            targets.push(self.pick(v.name.clone(),Pick::Compare(p.id.clone(),cfg)));
+                        }
+                    }
+                }
+                if !targets.is_empty(){items.push(MenuItem::sub("Compare Models · send to two worktrees",targets));}
+                items.push(self.pick("Send as Swarm…",Pick::Swarm));
+                items.push(self.pick("Swarm Board",Pick::Board));
+                let mut menu=vec![];
+                for minutes in [5,15,30,60,120]{
+                    menu.push(self.pick(format!("Run once in {minutes} min · while project is open"),Pick::Schedule(minutes,false)));
+                    menu.push(self.pick(format!("Repeat every {minutes} min while open"),Pick::Schedule(minutes,true)));
+                }
+                for (i,label) in hub.scheduled(){
+                    menu.push(self.pick(format!("Cancel · {label}"),Pick::CancelSchedule(i)));
+                }
+                items.push(MenuItem::sub("Automations",menu));
+            }
+        }
+        app.open_menu(items, x, y);
+    }
+
+    fn poll_hub(&mut self, app: &mut App) {
+        let Some(hub) = self.hub.clone() else { return };
+        for m in hub.take_messages() {
+            app.notice("Agents", m, 1, vec![]);
+        }
+        if let Some(key) = self.starting
+            && let Some(r) = { hub.store.lock().started.remove(&key) }
+        {
+            self.starting = None;
+            match r {
+                Ok(id) => {
+                    self.home.take();
+                    self.config.clear();
+                    // The New Agent Task tab becomes the task's conversation.
+                    let page = format!("agent:{id}");
+                    if let Some(i) = app.docs.iter().position(|d| d.page.as_deref() == Some(HOME)) {
+                        app.docs[i].page = Some(page);
+                        app.active = i;
+                    } else {
+                        open_page(app, page);
+                    }
+                    self.field = Some(id);
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
+}
+
+/// The last lines of a tool's output.
+fn tool_output(out: Option<&str>) -> String {
+    let out = out.unwrap_or("").trim_end();
+    let lines: Vec<&str> = out.lines().collect();
+    let tail = if lines.len() > 40 { &lines[lines.len() - 40..] } else { &lines[..] };
+    tail.join("\n").replace("```", "ˋˋˋ")
+}
+
+/// A multi-line text field without its own border (the composer draws the box).
+fn paint_field(app: &mut App, f: &mut TextField, r: R, focused: bool) {
+    let saved = app.theme;
+    // ui_field draws a border; paint it in the box colour so only the text shows.
+    let mut t = saved;
+    t.border_popup = saved.island;
+    t.accent = saved.island;
+    app.theme = t;
+    app.ui_field(f, r, focused, Hit::Panel(Tool::Agents, 0));
+    app.theme = saved;
+    app.hits.pop();
+}
+
+/// Opens (or shows) an agent page tab.
+pub fn open_page(app: &mut App, page: String) {
+    if let Some(i) = app.docs.iter().position(|d| d.page.as_deref() == Some(page.as_str())) {
+        app.active = i;
+    } else {
+        let doc = crate::model::editor::Document::from_text(None, "");
+        let lang = crate::model::highlight::languages().detect(std::path::Path::new("agent.txt"), None);
+        let hl = crate::model::highlight::Highlights::compute(&lang, &doc.rope, doc.version);
+        let od = OpenDoc { secondary:app.tab_group(),snapshots:Default::default(),blame:None,lang_name: String::new(), comment: String::new(), lang, doc, hl, page: Some(page) };
+        let at = if app.docs.is_empty() { 0 } else { app.active + 1 };
+        app.docs.insert(at, od);
+        app.active = at;
+    }
+    app.focus = Focus::Panel(Tool::Agents);
+    app.caret_on = true;
+    app.refresh_title();
+}
+
+/// New Agent Task (toolbar, Ctrl+Shift+A… and the Agents window's +).
+/// Skill names for the "+" menu, from a cache refreshed on a worker thread: discovery walks
+/// the workspace and home folders, too slow for the UI thread on large or network drives.
+fn skill_names(root: &std::path::Path) -> Vec<String> {
+    static CACHE: parking_lot::Mutex<Option<(std::path::PathBuf, Vec<String>, std::time::Instant)>> =
+        parking_lot::Mutex::new(None);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let cached = CACHE.lock().as_ref().filter(|(r, _, _)| r == root).map(|(_, v, t)| (v.clone(), t.elapsed().as_secs() > 30));
+    if cached.as_ref().is_none_or(|(_, stale)| *stale) && !BUSY.swap(true, Ordering::AcqRel) {
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+            let names = ide_agent::skills::discover_skills(&root, home.as_deref()).into_iter().map(|s| s.name).collect();
+            *CACHE.lock() = Some((root, names, std::time::Instant::now()));
+            BUSY.store(false, Ordering::Release);
+        });
+    }
+    cached.map(|(v, _)| v).unwrap_or_default()
+}
+
+pub fn new_task(app: &mut App) {
+    if app.project.is_none() {
+        app.flash("Open a project to start an agent task");
+        return;
+    }
+    if let Some(root) = &app.project {
+        let _ = skill_names(root); // warm the cache before the "+" menu opens
+    }
+    app.panel::<Agents, _>(Tool::Agents, |p, _| p.field = Some(HOME.into()));
+    open_page(app, HOME.into());
+}
+
+/// The ▾ next to New Task: choose the agent, then open the page.
+pub fn choose_agent_menu(app: &mut App, x: f32, y: f32) {
+    if app.project.is_none() {
+        app.flash("Open a project to start an agent task");
+        return;
+    }
+    app.panel::<Agents, _>(Tool::Agents, |p, app| p.open_picker(app, x, y));
+}
+
+/// The title of an agent page tab.
+pub fn tab_title(app: &App, page: &str) -> String {
+    if page=="swarm-board"{return "Swarm Board".into()}
+    if page == HOME {
+        return "New Agent Task".into();
+    }
+    let id = page.trim_start_matches("agent:");
+    hub::existing().and_then(|h| h.store.lock().task(id).map(|t| t.task.title.clone())).unwrap_or_else(|| {
+        let _ = app;
+        "Agent Task".into()
+    })
+}
+
+pub fn tab_icon(page: &str) -> Icon {
+    if page == HOME {
+        return AGENTS_16;
+    }
+    let id = page.trim_start_matches("agent:");
+    hub::existing().and_then(|h| h.store.lock().task(id).map(|t| provider_icon(&t.task.provider))).unwrap_or(AGENTS_16)
+}
+
+/// The agent shown on the New Task button.
+pub fn selected_provider() -> String {
+    crate::state::get("agents.provider").unwrap_or_else(|| "claude".into())
+}
+
+/// Paints an agent page in the editor area.
+pub fn paint_page(app: &mut App, page: &str, body: R) {
+    let page = page.to_string();
+    app.panel::<Agents, _>(Tool::Agents, |p, app| {
+        p.targets.clear();
+        p.page_r = body;
+        if page=="swarm-board"{
+            let Some(h)=p.hub.clone() else{return};
+            let mut y=body.y+16.;
+            let x=body.x+18.;
+            let runs=h.mgr.swarms();
+            app.ui_label(R::new(x,y,body.w-36.,28.),&format!("Swarm Board   /   {} teams",runs.len()));y+=36.;
+            for run in runs{
+                if y>body.b()-32.{break}
+                app.gfx.fill_round(R::new(x,y,body.w-36.,30.),5.,app.theme.tree_selected);
+                app.ui_label(R::new(x+8.,y,body.w-150.,30.),&format!("{}    {:?}",run.title,run.state));
+                let state=format!("{:?}",run.state);
+                if state!="Done"{
+                    let stop=state=="Running";
+                    let hit=p.target(Target::BoardToggle(run.id,stop));
+                    p.link(app,body.r()-92.,y+4.,if stop{"Stop"}else{"Resume"},hit);
+                }
+                y+=36.;
+                let hit=p.target(Target::BoardTask(run.coordinator));
+                p.link(app,x+8.,y,"Coordinator",hit);y+=26.;
+                for m in run.members.into_iter().filter(|m|!m.removed){
+                    if y>body.b()-28.{break}
+                    let label=format!("{}   /   {}   /   {}",m.name,m.provider,m.owns);
+                    if let Some(id)=m.task{let hit=p.target(Target::BoardTask(id));p.link(app,x+16.,y,&label,hit);}
+                    else{app.ui_label(R::new(x+16.,y,body.w-54.,24.),&label);}
+                    y+=26.;
+                }
+            }
+        }else if page == HOME {
+            p.paint_home(app, body);
+        } else {
+            let id = page.trim_start_matches("agent:").to_string();
+            if p.field.is_none() {
+                p.field = Some(id.clone());
+            }
+            p.paint_session(app, &id, body);
+        }
+    });
+}
+
+impl App {
+    /// The agent page of the active tab, if it is one.
+    pub fn agent_page(&self) -> Option<String> {
+        self.doc().and_then(|d| d.page.clone())
+    }
+    /// A frame counter for small animations (advances with the caret blink).
+    pub fn caret_frame(&self) -> usize {
+        (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) / 400)
+            as usize
+    }
+}
+
+impl Panel for Agents {
+    fn actions(&self, _app: &App) -> Vec<(u32, Icon, &'static str)> {
+        vec![(1, icons::ADD, "New Agent Task")]
+    }
+
+    fn paint(&mut self, app: &mut App, _tool: Tool, body: R) {
+        // The Agents tool window: the task list.
+        self.list_targets.clear();
+        self.in_list = true;
+        self.paint_list(app, body);
+        self.in_list = false;
+    }
+
+    fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
+        let Some(tg) = self.target_of(id) else { return };
+        app.focus = Focus::Panel(Tool::Agents);
+        let page = app.agent_page();
+        let task = page.as_deref().filter(|p| *p != HOME).map(|p| p.trim_start_matches("agent:").to_string());
+        match tg {
+            Target::Changes=>{
+                if let (Some(id),Some(hub))=(task,self.hub.clone()){
+                    let s=self.session(&id);
+                    if s.files.take().is_some() || s.changes.take().is_some(){return}
+                    let (tx,rx)=std::sync::mpsc::channel();
+                    s.changes=Some(rx);s.file_scroll=0.;
+                    let mgr=hub.mgr.clone();
+                    let notify=app.notify();
+                    hub.rt.spawn(async move{
+                        let _=tx.send(mgr.changes(&id).await.map_err(|e|e.to_string()));
+                        notify();
+                    });
+                }
+            }
+            Target::ChangeFile(path)=>if path.is_file(){app.open_file(&path);}else{app.flash("File no longer exists")},
+            Target::HomeInput => {
+                self.field = Some(HOME.into());
+                let r = self.field_r;
+                self.home.click(app, r, x, y, super::input::mods().shift, clicks);
+            }
+            Target::SessionInput => {
+                if let Some(t) = task {
+                    self.field = Some(t.clone());
+                    let r = self.field_r;
+                    let mut f = std::mem::take(&mut self.session(&t).input);
+                    f.click(app, r, x, y, super::input::mods().shift, clicks);
+                    self.session(&t).input = f;
+                }
+            }
+            Target::Send => match task {
+                Some(t) => self.send(app, &t),
+                None => self.start(app),
+            },
+            Target::Stop => {
+                if let (Some(t), Some(h)) = (task, self.hub.clone()) {
+                    h.cancel(&t);
+                }
+            }
+            Target::Plus => self.open_plus(app, x, y + 12.0),
+            Target::AgentPicker => self.open_picker(app, x, y + 12.0),
+            Target::Config(opt) => self.open_config(app, &opt, task, x, y + 12.0),
+            Target::Isolation => {
+                let items = vec![
+                    self.pick("Local checkout — edits your files directly", Pick::Isolation(Isolation::Local))
+                        .icon(icons::FOLDER)
+                        .checked(self.isolation == Isolation::Local),
+                    self.pick("New worktree — away from your changes", Pick::Isolation(Isolation::Worktree))
+                        .icon(icons::BRANCH)
+                        .checked(self.isolation == Isolation::Worktree),
+                ];
+                app.open_menu(items, x, y + 12.0);
+            }
+            Target::BoardTask(id)=>open_page(app,format!("agent:{id}")),
+            Target::BoardToggle(id,stop)=>if let Some(h)=self.hub.clone(){
+                let result=if stop{h.mgr.swarm_stop(&id)}else{h.mgr.swarm_resume(&id)};
+                if let Err(e)=result{app.flash(e.to_string());}
+            },
+            Target::OpenSettings => app.pending_action = Some(Action::Settings(Some("Coding Agents".into()))),
+            Target::SignIn(p) => {
+                if let Some(h) = self.hub.clone() {
+                    match h.sign_in(&p) {
+                        Ok(()) => app.flash("Starting sign-in..."),
+                        Err(e) => app.notice("Sign In", e, 2, vec![]),
+                    }
+                }
+            }
+            Target::Retry => {
+                if let Some(h) = self.hub.clone() {
+                    h.refresh_providers();
+                    h.probe(&self.provider, true);
+                }
+            }
+            Target::Expand(i) => {
+                if let Some(t) = task {
+                    let s = self.session(&t);
+                    if !s.expanded.remove(&i) {
+                        s.expanded.insert(i);
+                    }
+                    s.follow = false;
+                }
+            }
+            Target::Permission(pid, opt) => {
+                if let (Some(t), Some(h)) = (task, self.hub.clone()) {
+                    h.respond(&t, pid, opt);
+                }
+            }
+            Target::Stream => {
+                // Links in replies.
+                if let Some(t) = task
+                    && let Some(s) = self.sessions.get(&t)
+                {
+                    for (i, r, _) in &s.rects {
+                        if r.contains(x, y)
+                            && let Some((_, _, _, rd)) = s.layouts.get(i)
+                            && let Some(url) = md::link_at(rd, r.x, r.y, x, y)
+                        {
+                            super::update::open_url(&url);
+                        }
+                    }
+                }
+            }
+            Target::Row(t) => open_page(app, format!("agent:{t}")),
+            Target::ListNew => new_task(app),
+        }
+    }
+
+    fn context(&mut self, app: &mut App, id: u32, x: f32, y: f32) {
+        let Some(tg) = self.target_of(id) else { return };
+        match tg {
+            Target::Row(t) => {
+                let running = self
+                    .hub
+                    .as_ref()
+                    .and_then(|h| h.store.lock().task(&t).map(|v| busy(v.task.status)))
+                    .unwrap_or(false);
+                let mut items = vec![self.pick("Open", Pick::OpenTask(t.clone()))];
+                if running {
+                    items.push(self.pick("Stop", Pick::StopTask(t.clone())).icon(icons::STOP));
+                }
+                items.push(MenuItem::sep());
+                items.push(self.pick("Delete Task", Pick::DeleteTask(t)).icon(icons::DELETE));
+                app.open_menu(items, x, y);
+            }
+            Target::Stream => {
+                let Some(t) = app.agent_page().map(|p| p.trim_start_matches("agent:").to_string()) else { return };
+                let hit_entry = self
+                    .sessions
+                    .get(&t)
+                    .and_then(|s| s.rects.iter().find(|(_, r, _)| r.contains(x, y)).map(|(i, ..)| *i));
+                let text = hit_entry.and_then(|i| {
+                    self.hub.as_ref().and_then(|h| {
+                        h.store.lock().task(&t).and_then(|v| match v.entries.get(i).map(|e| e.as_ref()) {
+                            Some(
+                                AgentEntry::Agent { text }
+                                | AgentEntry::User { text, .. }
+                                | AgentEntry::Thought { text, .. }
+                                | AgentEntry::Message { text, .. },
+                            ) => Some(text.clone()),
+                            Some(AgentEntry::Tool { output, command, title, .. }) => Some(format!(
+                                "{}\n{}",
+                                command.clone().unwrap_or(title.clone()),
+                                output.clone().unwrap_or_default()
+                            )),
+                            Some(AgentEntry::Error { message }) => Some(message.clone()),
+                            _ => None,
+                        })
+                    })
+                });
+                if let Some(text) = text {
+                    let items = vec![self.pick("Copy Message", Pick::CopyMessage(text)).icon(icons::COPY)];
+                    app.open_menu(items, x, y);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn action(&mut self, app: &mut App, id: u32) {
+        if id == 1 {
+            new_task(app);
+            return;
+        }
+        let Some(p) = id.checked_sub(MENU).and_then(|i| self.picks.get(i as usize)).cloned() else { return };
+        self.picks.clear();
+        match p {
+            Pick::MemoryMode(m)=>self.memory.auto_memory=Some(m),
+            Pick::SkillMode(name,m)=>{self.skills.insert(name,m);}
+            Pick::CancelSchedule(i)=>if let Some(h)=self.hub(app){h.unschedule(i);},
+            Pick::Board=>open_page(app,"swarm-board".into()),
+            Pick::Schedule(minutes,repeat)=>{
+                if self.home.text.trim().is_empty(){app.flash("Enter a task first");return}
+                if let Some(h)=self.hub(app){
+                    let req=NewAgentTask{
+                        prompt:ide_agent::AgentPrompt{text:self.home.text.clone(),files:self.attachments.iter().cloned().map(ide_core::IpcPath).collect(),..Default::default()},
+                        provider:self.provider.clone(),config:self.config.clone(),isolation:self.isolation,
+                        skill_overrides:self.skills.clone(),memory_overrides:Some(self.memory.clone()),..Default::default()
+                    };
+                    h.schedule_job(minutes,repeat,req);app.flash(format!("Task scheduled in {minutes} minutes · keep this project open"));
+                }
+            }
+            Pick::Swarm|Pick::Compare(_,_) if self.home.text.trim().is_empty()=>app.flash("Enter a task first"),
+            Pick::Swarm=>self.launch(app,true,None),
+            Pick::Compare(pid,cfg)=>self.launch(app,false,Some((pid,cfg))),
+            Pick::Provider(pid) => {
+                self.provider = pid.clone();
+                self.config.clear();
+                crate::state::set("agents.provider", &pid);
+
+                if app.agent_page().as_deref() != Some(HOME) {
+                    new_task(app);
+                }
+            }
+            Pick::AddAgent => app.pending_action = Some(Action::Settings(Some("Coding Agents".into()))),
+            Pick::CodingAgents => app.pending_action = Some(Action::Settings(Some("Coding Agents".into()))),
+            Pick::Catalog(skills)=>{
+                let Some(root)=app.project.clone() else{app.flash("Open a project first");return};
+                let (tx,rx)=std::sync::mpsc::channel();
+                let notify=app.notify();
+                app.open_popup();
+                if let Some(p)=&mut app.popup{
+                    p.extra_title=Some(if skills{"Skills"}else{"Memory"});
+                    p.extras.clear();p.results.clear();p.tab=3;p.indexed=true;p.discovery=Some(rx);
+                }
+                std::thread::spawn(move||{
+                    let home=std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+                    let items=if skills{
+                        ide_agent::skills::discover_skills(&root,home.as_deref()).into_iter()
+                            .map(|s|(s.name,s.path.0.join("SKILL.md"))).collect()
+                    }else{
+                        ide_agent::memory::discover_memories(&[root],home.as_deref()).into_iter()
+                            .map(|m|(m.title,m.path.0)).collect()
+                    };
+                    let _=tx.send(items);notify();
+                });
+            }
+            Pick::McpServers => app.pending_action = Some(Action::Settings(Some("MCP Servers".into()))),
+            Pick::Config(key, value) => {
+                let (task, opt) = key.split_once('\u{1}').unwrap_or(("", &key));
+                if task.is_empty() {
+                    self.config.retain(|c| c.id != opt);
+                    self.config.push(AgentConfigChoice { id: opt.to_string(), value });
+                } else if let Some(h) = self.hub.clone() {
+                    h.set_config(task, opt, value);
+                }
+            }
+            Pick::Isolation(i) => self.isolation = i,
+            Pick::Attach => {
+                if let Some(path) = super::sys::pick(app.hwnd, false) {
+                    self.attachments.push(path);
+                }
+            }
+            Pick::OpenTask(t) => open_page(app, format!("agent:{t}")),
+            Pick::StopTask(t) => {
+                if let Some(h) = &self.hub {
+                    h.cancel(&t);
+                }
+            }
+            Pick::DeleteTask(t) => {
+                if let Some(h) = self.hub.clone() {
+                    h.delete(&t);
+                }
+                if let Some(i) = app.docs.iter().position(|d| d.page.as_deref() == Some(&format!("agent:{t}"))) {
+                    app.close_tab(i);
+                }
+                self.sessions.remove(&t);
+            }
+            Pick::CopyMessage(text) => super::sys::clipboard_set(app.hwnd, &text),
+        }
+    }
+
+    fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        let page = app.agent_page();
+        let Some(page) = page else { return false };
+        let task = (page != HOME).then(|| page.trim_start_matches("agent:").to_string());
+        let key = VIRTUAL_KEY(vk);
+        if key == VK_RETURN && !m.shift && !m.ctrl && !m.alt {
+            match &task {
+                Some(t) => self.send(app, t),
+                None => self.start(app),
+            }
+            return true;
+        }
+        if key == VK_ESCAPE
+            && let (Some(t), Some(h)) = (&task, self.hub.clone())
+            && h.store.lock().task(t).is_some_and(|v| busy(v.task.status))
+        {
+            h.cancel(t);
+            return true;
+        }
+        if matches!(key, VK_PRIOR | VK_NEXT)
+            && let Some(t) = &task
+        {
+            let s = self.session(t);
+            s.follow = false;
+            s.scroll += if key == VK_NEXT { 300.0 } else { -300.0 };
+            return true;
+        }
+        let hwnd = app.hwnd;
+        match &task {
+            Some(t) => {
+                let s = self.session(t);
+                s.input.key(vk, m, hwnd)
+            }
+            None => self.home.key(vk, m, hwnd),
+        }
+    }
+
+    fn char(&mut self, app: &mut App, ch: char) -> bool {
+        let Some(page) = app.agent_page() else { return false };
+        if ch == '\r' || ch == '\n' {
+            return true;
+        }
+        if page == HOME {
+            self.home.char(ch)
+        } else {
+            let t = page.trim_start_matches("agent:").to_string();
+            self.session(&t).input.char(ch)
+        }
+    }
+
+    fn wheel(&mut self, app: &mut App, _x: f32, _y: f32, lines: f32) {
+        match app.agent_page().filter(|p| p != HOME) {
+            Some(p) if self.page_r.contains(_x, _y) => {
+                let t = p.trim_start_matches("agent:").to_string();
+                let s = self.session(&t);
+                if s.files.is_some(){s.file_scroll+=lines;return}
+                s.scroll += lines * 40.0;
+                let max = (s.content_h - 200.0).max(0.0);
+                s.follow = lines > 0.0 && s.scroll >= max;
+            }
+            _ => self.list_scroll += lines * 28.0,
+        }
+    }
+
+    fn poll(&mut self, app: &mut App) {
+        let Some(h) = self.hub.clone() else { return };
+        let v = h.version.load(Ordering::Relaxed);
+        if v != self.seen {
+            self.seen = v;
+            self.poll_hub(app);
+        }
+    }
+
+    fn opened(&mut self, app: &mut App) {
+        let _ = self.hub(app);
+    }
+
+    fn text_cursor(&self, id: u32) -> bool {
+        matches!(self.target_of(id), Some(Target::HomeInput | Target::SessionInput))
+    }
+
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
+    }
+}

@@ -262,12 +262,12 @@ impl Dap {
             }
             "java" => {
                 ad::java_bridge()?;
-                ("java", ad::java("java")?)
+                ("java", bridge_java(cwd).map_or_else(||ad::java("java"),Ok)?)
             }
             "exe" => ("lldb", ad::codelldb()?),
             "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => {
                 ad::js_debug()?;
-                ("pwa-node", ad::node()?)
+                ("pwa-node", super::run::sdk_path(cwd,"node").map_or_else(ad::node,Ok)?)
             }
             _ => return Err(std::io::Error::other("Unsupported debug target")),
         };
@@ -367,6 +367,7 @@ impl Dap {
             launch["terminal"] = json!("console");
         }
         if id == "pwa-node" {
+            if let Some(node)=super::run::sdk_path(cwd,"node"){launch["runtimeExecutable"]=json!(node);}
             launch["console"] = json!("internalConsole");
             launch["autoAttachChildProcesses"] = json!(false);
             if matches!(ext.as_str(), "ts" | "mts" | "cts") {
@@ -458,7 +459,7 @@ impl Dap {
             }
             "node-remote" | "js-browser" => {
                 let server = ad::js_debug()?;
-                let node = ad::node()?;
+                let node = super::run::sdk_path(root,"node").map_or_else(ad::node,Ok)?;
                 let wire = Wire::spawn(&node, &[server.display().to_string(), "0".into(), "127.0.0.1".into()], root, &[], notify)?;
                 let l = if kind == "node-remote" {
                     let port = port_of(pp, 9229);
@@ -492,7 +493,7 @@ impl Dap {
             }
             "php-remote" => {
                 let server = ad::php_debug()?;
-                let node = ad::node()?;
+                let node = super::run::sdk_path(root,"node").map_or_else(ad::node,Ok)?;
                 let port = port_of(pp, 9003);
                 title = format!("Xdebug :{port}");
                 let wire = Wire::spawn(&node, &[server.display().to_string()], root, &[], notify)?;
@@ -507,7 +508,7 @@ impl Dap {
                     return Err(std::io::Error::other("Listen to remote JVM is not available yet; start the JVM with server=y and use Attach"));
                 }
                 let home = ad::java_bridge()?;
-                let java = ad::java("java")?;
+                let java = bridge_java(root).map_or_else(||ad::java("java"),Ok)?;
                 let port = port_of(pp, 5005);
                 title = format!("JVM {host}:{port}");
                 let module = join(get("module"));
@@ -694,6 +695,14 @@ impl Dap {
         if let Some(p) = self.parent.take() {
             p.shutdown();
         }
+    }
+
+    pub fn select_thread(&mut self,id:i64){
+        if self.state!=State::Stopped || !self.threads.iter().any(|t|t.0==id){return}
+        self.running();
+        self.state=State::Stopped;
+        self.thread=Some(id);
+        self.request("stackTrace",json!({"threadId":id,"startFrame":0,"levels":100}),Req::StackTrace);
     }
 
     pub fn select_frame(&mut self, i: usize) -> Option<(Option<PathBuf>, usize)> {
@@ -1184,13 +1193,13 @@ fn debugpy_module_breakpoint() {
     let root = std::env::temp_dir().join(super::runconfig::fresh_id());
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("qa_module.py");
-    std::fs::write(&file, "import os\nassert os.environ['QA_ENV']=='ok'\nprint('done')\n").unwrap();
+    std::fs::write(&file, "import os, threading, time\nready=threading.Event()\nstop=threading.Event()\ndef worker():\n    ready.set()\n    while not stop.is_set():\n        time.sleep(0.01)\nthreading.Thread(target=worker,daemon=True,name='OsirisWorker').start()\nready.wait()\nassert os.environ['QA_ENV']=='ok'\nstop.set()\nprint('done')\n").unwrap();
     let mut d = Dap::configured(
         &py,
         Path::new("qa_module"),
         &[],
         &root,
-        BTreeMap::from([(file, BTreeSet::from([2]))]),
+        BTreeMap::from([(file, BTreeSet::from([10]))]),
         Arc::new(|| {}),
         &[("QA_ENV".into(), "ok".into())],
         true,
@@ -1201,8 +1210,19 @@ fn debugpy_module_breakpoint() {
     let mut stopped = false;
     for _ in 0..500 {
         d.poll();
-        if d.state == State::Stopped && !stopped {
-            stopped = true;
+        if d.state==State::Stopped && !stopped && !d.frames.is_empty() && d.threads.len()>1{
+            let main=d.thread.unwrap();
+            let worker=d.threads.iter().find(|(id,_)|*id!=main).unwrap().0;
+            for id in [worker,main]{
+                d.select_thread(id);
+                for _ in 0..200{
+                    d.poll();if !d.frames.is_empty(){break}
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                assert_eq!(d.thread,Some(id));assert!(!d.frames.is_empty(),"thread {id}, main {main}, {:?}",d.threads);
+                if id==worker{assert!(d.frames.iter().any(|f|f.name.contains("worker")));}
+            }
+            stopped=true;
             d.resume()
         }
         if !d.is_active() {
@@ -1410,8 +1430,9 @@ fn e2e_install_and_debug_every_language() {
         // A fresh venv has no debugpy: the managed copy must be picked up.
         let venv = root.join("venv");
         let py = std::env::var_os("OSIRIS_E2E_PYTHON").map(PathBuf::from).unwrap_or_else(|| "python".into());
-        let ok = std::process::Command::new(&py).args(["-m", "venv"]).arg(&venv).status().unwrap();
-        assert!(ok.success());
+        let out = quiet(&mut std::process::Command::new(&py))
+            .args(["-m", "venv", "--without-pip"]).arg(&venv).output().unwrap();
+        assert!(out.status.success(), "venv: {}",String::from_utf8_lossy(&out.stderr));
         let vpy = venv.join("Scripts").join("python.exe");
         assert!(super::adapters::debugpy_path(&vpy).unwrap().is_some(), "venv unexpectedly has debugpy");
         let file = root.join("probe.py");
@@ -1699,4 +1720,31 @@ fn e2e_java_application_build_run_debug() {
     let d = Dap::compiled_with(&src, &[], &[], &root, bps, Arc::new(|| {}), &java).unwrap();
     drive(d, "Main.java", 5);
     let _ = std::fs::remove_dir_all(root.parent().unwrap());
+}
+
+/// The project JDK when it can run the Java debug bridge (17+, per its `release` file);
+/// an older project JDK would fail with UnsupportedClassVersionError, so the bridge then
+/// uses the JDK Osiris found itself.
+fn bridge_java(root: &Path) -> Option<PathBuf> {
+    let java = super::run::sdk_path(root, "java")?;
+    let release = std::fs::read_to_string(java.parent()?.parent()?.join("release")).ok()?;
+    let version = release.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="))?.trim_matches('"').to_owned();
+    let major = version.strip_prefix("1.").unwrap_or(&version).split(['.', '-', '+']).next()?.parse::<u32>().ok()?;
+    (major >= 17).then_some(java)
+}
+
+#[cfg(windows)]
+#[test]
+fn bridge_java_needs_jdk_17() {
+    let dir = tempfile::tempdir().unwrap();
+    let java = dir.path().join("jdk/bin/java.exe");
+    std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+    std::fs::write(&java, b"").unwrap();
+    let key = format!("sdk.java:{}", dir.path().display());
+    crate::state::set(&key, &java.to_string_lossy());
+    std::fs::write(dir.path().join("jdk/release"), "JAVA_VERSION=\"1.8.0_392\"\n").unwrap();
+    assert_eq!(bridge_java(dir.path()), None);
+    std::fs::write(dir.path().join("jdk/release"), "JAVA_VERSION=\"21.0.5\"\n").unwrap();
+    assert_eq!(bridge_java(dir.path()), Some(java));
+    crate::state::set(&key, "");
 }

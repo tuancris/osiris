@@ -43,6 +43,10 @@ pub type Launch = (PathBuf, Vec<String>, PathBuf, Vec<(String, String)>);
 pub struct Runner {
     pub console: Arc<Mutex<Console>>,
     children: Mutex<Vec<Arc<Mutex<Option<Child>>>>>,
+    /// One kernel job per launch: Stop ends the whole tree (the java under mvnw.cmd, the
+    /// program under `cargo run` or npm.cmd), not just the direct child.
+    #[cfg(windows)]
+    jobs: Mutex<Vec<ide_core::process::Job>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
 }
 
@@ -60,6 +64,8 @@ impl Runner {
                 revision: 0,
             })),
             children: Mutex::new(Vec::new()),
+            #[cfg(windows)]
+            jobs: Mutex::new(Vec::new()),
             stdin: Arc::new(Mutex::new(None)),
         }
     }
@@ -69,6 +75,10 @@ impl Runner {
     }
 
     pub fn stop(&self) {
+        #[cfg(windows)]
+        for job in self.jobs.lock().iter() {
+            job.terminate();
+        }
         for handle in self.children.lock().iter() {
             if let Some(c) = handle.lock().as_mut() {
                 let _ = c.kill();
@@ -184,6 +194,8 @@ impl Runner {
                     continue;
                 }
             };
+            let sdk_root = if root.is_absolute() { root } else { &cwd };
+            let program = sdk_program(sdk_root, program);
             let prefix = if name.is_empty() || configs.len() == 1 { String::new() } else { format!("[{name}] ") };
             let notify = notify.clone();
             {
@@ -207,6 +219,7 @@ impl Runner {
                 _ => program,
             };
             let mut cmd = Command::new(&program);
+            sdk_env(&mut cmd, sdk_root);
             cmd.args(&args)
                 .current_dir(cwd)
                 .stdin(if let Some(f) = input {
@@ -241,6 +254,10 @@ impl Runner {
                     *self.stdin.lock() = child.stdin.take();
                     let out = child.stdout.take();
                     let err = child.stderr.take();
+                    #[cfg(windows)]
+                    if let Some(job) = ide_core::process::Job::for_child(&child) {
+                        self.jobs.lock().push(job);
+                    }
                     let child = Arc::new(Mutex::new(Some(child)));
                     self.children.lock().push(child.clone());
                     let pump = |r: Option<Box<dyn Read + Send>>, s: Stream| {
@@ -357,14 +374,15 @@ pub fn command_for(project: &Path, file: &Path) -> Option<(PathBuf, Vec<String>)
         }
         return Some((python_for(project), args));
     }
+    let sdk = |name: &str| sdk_path(project, name).unwrap_or_else(|| name.into());
     match ext.as_str() {
-        "rs" if project.join("Cargo.toml").is_file() => Some(("cargo".into(), vec!["run".into()])),
-        "js" | "mjs" | "cjs" => Some(("node".into(), vec![f])),
-        "java" => Some(("java".into(), vec![f])),
-        "jar" => Some(("java".into(), vec!["-jar".into(), f])),
+        "rs" if project.join("Cargo.toml").is_file() => Some((sdk("cargo"), vec!["run".into()])),
+        "js" | "mjs" | "cjs" => Some((sdk("node"), vec![f])),
+        "java" => Some((sdk("java"), vec![f])),
+        "jar" => Some((sdk("java"), vec!["-jar".into(), f])),
         "php" => Some(("php".into(), vec![f])),
         "rb" => Some(("ruby".into(), vec![f])),
-        "go" => Some(("go".into(), vec!["run".into(), f])),
+        "go" => Some((sdk("go"), vec!["run".into(), f])),
         "lua" => Some(("lua".into(), vec![f])),
         "pl" => Some(("perl".into(), vec![f])),
         "ps1" => Some(("powershell".into(), vec!["-NoProfile".into(), "-File".into(), f])),
@@ -514,4 +532,98 @@ fn bounded_console_preserves_tail() {
     assert!((MAX_LINES - 255..=MAX_LINES).contains(&c.lines.len()));
     assert_eq!(c.revision, 100_000);
     assert_eq!(c.lines.last().unwrap().1, "99999");
+}
+
+pub fn sdk_path(cwd:&Path,name:&str)->Option<PathBuf>{
+    // Explorer's "Copy as path" adds quotes; an uninstalled SDK falls back to PATH instead of
+    // breaking every Run and Debug.
+    cwd.ancestors().find_map(|root|crate::state::get(&format!("sdk.{name}:{}",root.display())))
+        .map(|v|PathBuf::from(v.trim().trim_matches('"')))
+        .filter(|p|p.is_absolute()&&p.is_file())
+}
+pub fn sdk_env(cmd:&mut std::process::Command,cwd:&Path){
+    let mut dirs=vec![];
+    for name in ["java","go","node","cargo"]{
+        if let Some(path)=sdk_path(cwd,name) && let Some(bin)=path.parent() && bin.is_absolute(){
+            // Only a real JDK/JRE layout is a JAVA_HOME (not the Oracle javapath shim folder).
+            if name=="java" && let Some(home)=bin.parent() && (home.join("release").is_file()||home.join("lib").is_dir()){cmd.env("JAVA_HOME",home);}
+            if name=="cargo"{cmd.env("CARGO",&path);}
+            dirs.push(bin.to_owned());
+        }
+    }
+    if !dirs.is_empty(){
+        dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        if let Ok(paths)=std::env::join_paths(dirs){cmd.env("PATH",paths);}
+    }
+}
+
+fn sdk_program(root: &Path, program: PathBuf) -> PathBuf {
+    let Some(name) = program.to_str() else { return program };
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    let selected = match name {
+        "java" | "go" | "node" | "cargo" => sdk_path(root, name),
+        "rustc" => sdk_sibling(root, "cargo", "rustc"),
+        "javac" => sdk_sibling(root, "java", "javac"),
+        #[cfg(windows)]
+        "npm" | "npx" => sdk_path(root, "node")
+            .map(|p| p.with_file_name(format!("{name}.cmd"))).filter(|p| p.is_file()),
+        _ => None,
+    };
+    selected.unwrap_or(program)
+}
+
+pub fn sdk_sibling(root: &Path, sdk: &str, name: &str) -> Option<PathBuf> {
+    sdk_path(root, sdk)
+        .map(|path| path.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+}
+
+#[test]
+fn sdk_inheritance_and_explicit_override() {
+    let root = std::env::temp_dir().join(format!("osiris-sdk-{}", std::process::id()));
+    let nested = root.join("module");
+    let java = root.join("jdk 21/bin/java.exe");
+    std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+    std::fs::write(&java, b"").unwrap();
+    std::fs::write(root.join("jdk 21/release"), b"").unwrap();
+    let key = format!("sdk.java:{}", root.display());
+    crate::state::set(&key, &java.to_string_lossy());
+    let selected = sdk_program(&nested, "java".into());
+    let explicit = sdk_program(&nested, root.join("other/java.exe"));
+    let mut cmd = Command::new("test");
+    sdk_env(&mut cmd, &nested);
+    crate::state::set(&key, "");
+    assert_eq!(selected, java);
+    assert_eq!(explicit, root.join("other/java.exe"));
+    assert!(cmd.get_envs().any(|(k,v)| k == "JAVA_HOME" && v == Some(root.join("jdk 21").as_os_str())));
+    assert_eq!(sdk_program(&nested, "java".into()), PathBuf::from("java"));
+    // A quoted path is accepted; a path to a removed SDK falls back to PATH.
+    crate::state::set(&key, &format!("\"{}\"", java.display()));
+    assert_eq!(sdk_program(&nested, "java".into()), java);
+    crate::state::set(&key, &root.join("gone/java.exe").to_string_lossy());
+    assert_eq!(sdk_program(&nested, "java".into()), PathBuf::from("java"));
+    crate::state::set(&key, "");
+    let _ = std::fs::remove_dir_all(&root);
+}
+#[cfg(windows)]
+#[test]
+fn stop_ends_the_whole_process_tree() {
+    // cmd.exe is the direct child; ping is its child and holds the output pipes, as java does
+    // under mvnw.cmd. Killing only cmd.exe left the run "running" until ping finished (30 s).
+    let runner = Runner::new();
+    let dir = std::env::temp_dir();
+    runner.start("tree".into(), "cmd.exe".into(), vec!["/c".into(), "ping -n 30 127.0.0.1".into()], &dir, Arc::new(|| {}));
+    let wait = |want: bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while runner.is_running() != want && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        runner.is_running() == want
+    };
+    assert!(wait(true));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let stopped = std::time::Instant::now();
+    runner.stop();
+    assert!(wait(false), "the run kept going after Stop");
+    assert!(stopped.elapsed() < std::time::Duration::from_secs(5));
 }

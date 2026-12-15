@@ -185,6 +185,7 @@ impl Wire {
         listener: Option<std::net::TcpListener>,
     ) -> std::io::Result<Wire> {
         let mut cmd = Command::new(program);
+        super::run::sdk_env(&mut cmd,cwd);
         cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         for (k, v) in env {
             cmd.env(k, v);

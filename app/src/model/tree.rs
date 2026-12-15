@@ -14,6 +14,7 @@ pub struct Node {
 }
 
 pub struct Row {
+    pub nested:bool,
     pub depth: usize,
     /// Child-index path from the root.
     pub index: Vec<usize>,
@@ -25,6 +26,16 @@ pub struct Row {
 
 const HIDDEN: &[&str] = &[".git", ".hg", ".svn", ".idea", ".osiris", "__pycache__", ".DS_Store"];
 
+fn nest_parent(name:&str)->Option<String>{
+    [("_test.go",".go"),(".test.tsx",".tsx"),(".css.map",".css")].iter()
+        .find_map(|(suffix,parent)|name.strip_suffix(suffix).map(|base|format!("{base}{parent}")))
+}
+#[test]fn nesting_rules(){
+    assert_eq!(nest_parent("x_test.go").unwrap(),"x.go");
+    assert_eq!(nest_parent("x.test.tsx").unwrap(),"x.tsx");
+    assert_eq!(nest_parent("x.css.map").unwrap(),"x.css");
+    assert!(nest_parent("x.css").is_none());
+}
 impl Node {
     pub fn new(path: PathBuf, is_dir: bool) -> Self {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
@@ -76,7 +87,7 @@ impl Node {
                     && o.expanded
                 {
                     k.expanded = true;
-                    k.children = None;
+                    if k.is_dir{k.children = None;}
                     k.load();
                     k.refresh_from(o);
                 }
@@ -114,10 +125,36 @@ impl Node {
     }
 
     fn collect(&self, depth: usize, idx: &mut Vec<usize>, out: &mut Vec<Row>) {
-        out.push(Row { depth, index: idx.clone(), name: self.name.clone(), path: self.path.clone(), is_dir: self.is_dir, expanded: self.expanded });
+        out.push(Row { nested:false,depth, index: idx.clone(), name: self.name.clone(), path: self.path.clone(), is_dir: self.is_dir, expanded: self.expanded });
         if self.expanded
             && let Some(kids) = &self.children
         {
+            if crate::state::get("tree.nest").as_deref()==Some("1"){
+                use std::collections::HashMap;
+                let files:HashMap<_,_>=kids.iter().enumerate().filter(|(_,n)|!n.is_dir).map(|(i,n)|(n.name.as_str(),i)).collect();
+                let mut children=HashMap::new();
+                for (name,&i) in &files{
+                    if let Some(parent)=nest_parent(name) && let Some(&j)=files.get(parent.as_str()){
+                        children.insert(j,i);
+                    }
+                }
+                let hidden:std::collections::HashSet<_>=children.values().copied().collect();
+                for (i,k) in kids.iter().enumerate(){
+                    if hidden.contains(&i){continue}
+                    let mut current=i;
+                    let mut level=depth+1;
+                    loop{
+                        idx.push(current);
+                        kids[current].collect(level,idx,out);
+                        idx.pop();
+                        let Some(&next)=children.get(&current) else{break};
+                        out.last_mut().unwrap().nested=true;
+                        if !kids[current].expanded{break}
+                        current=next;level+=1;
+                    }
+                }
+                return;
+            }
             for (i, k) in kids.iter().enumerate() {
                 idx.push(i);
                 k.collect(depth + 1, idx, out);
@@ -137,6 +174,13 @@ impl Node {
         self.load();
         self.expanded = true;
         if let Some(kids) = self.children.as_mut() {
+            if crate::state::get("tree.nest").as_deref()==Some("1") && target.parent()==Some(self.path.as_path()){
+                let mut name=target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                while let Some(parent)=nest_parent(&name){
+                    let Some(n)=kids.iter_mut().find(|n|!n.is_dir&&n.name==parent) else{break};
+                    n.expanded=true;name=parent;
+                }
+            }
             for k in kids.iter_mut() {
                 if k.reveal(target) {
                     return true;

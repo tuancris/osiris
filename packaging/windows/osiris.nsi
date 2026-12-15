@@ -31,9 +31,10 @@ Section "Install"
   nsExec::Exec 'taskkill /F /IM osiris.exe'
   SetOutPath "$INSTDIR"
   File "${ROOT}\target\release\osiris.exe"
+  File /oname=osiris-os.ico "${ROOT}\assets\osiris.ico"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Osiris.lnk" "$INSTDIR\osiris.exe"
-  CreateShortcut "$DESKTOP\Osiris.lnk" "$INSTDIR\osiris.exe"
+  CreateShortcut "$SMPROGRAMS\Osiris.lnk" "$INSTDIR\osiris.exe" "" "$INSTDIR\osiris-os.ico" 0
+  CreateShortcut "$DESKTOP\Osiris.lnk" "$INSTDIR\osiris.exe" "" "$INSTDIR\osiris-os.ico" 0
   WriteRegStr HKCU "${UNINST}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST}" "Publisher" "Osiris"
@@ -46,6 +47,7 @@ SectionEnd
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM osiris.exe'
   Delete "$INSTDIR\osiris.exe"
+  Delete "$INSTDIR\osiris-os.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Osiris.lnk"

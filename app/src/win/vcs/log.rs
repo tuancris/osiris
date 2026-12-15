@@ -44,6 +44,7 @@ enum Answer {
 #[derive(Default)]
 pub struct LogView {
     files: Vec<File>,
+    graph:Vec<Lane>,
     rows: Vec<String>,
     branches: Vec<String>,
     filter: String,
@@ -54,6 +55,35 @@ pub struct LogView {
     rx: Option<mpsc::Receiver<Res<Answer>>>,
 }
 
+struct Lane{node:usize,enter:bool,through:Vec<usize>,parents:Vec<usize>}
+fn lanes(rows:&[String])->Vec<Lane>{
+    let mut slots:Vec<&str>=Vec::new();
+    let mut graph=Vec::new();
+    for row in rows{
+        let mut parts=row.split('\t');
+        let hash=parts.next().unwrap_or_default();
+        let existing=slots.iter().position(|s|*s==hash);
+        let node=existing.or_else(||slots.iter().position(|s|s.is_empty())).unwrap_or(slots.len());
+        if node==slots.len(){slots.push("");}
+        slots[node]="";
+        let through=slots.iter().enumerate().filter_map(|(i,s)|(!s.is_empty()).then_some(i)).collect();
+        let mut parents=Vec::new();
+        for parent in parts.next().unwrap_or_default().split_whitespace(){
+            let j=slots.iter().position(|s|*s==parent).unwrap_or_else(||{
+                if parents.is_empty(){node}else{slots.iter().position(|s|s.is_empty()).unwrap_or(slots.len())}
+            });
+            if j==slots.len(){slots.push(parent)}else{slots[j]=parent}
+            parents.push(j);
+        }
+        graph.push(Lane{node,enter:existing.is_some(),through,parents});
+    }
+    graph
+}
+#[test]fn merge_graph(){
+    let g=lanes(&["m\ta b".into(),"a\tc".into(),"b\tc".into(),"c\t".into()]);
+    assert_eq!(g[0].parents,[0,1]);assert_eq!(g[1].through,[1]);
+    assert_eq!(g[2].parents,[0]);assert!(g[3].parents.is_empty());
+}
 impl LogView {
     fn request(&mut self, a: &App, f: impl FnOnce(&Path) -> Res<Answer> + Send + 'static) {
         let Some(p) = a.project.clone() else { return };
@@ -69,7 +99,7 @@ impl LogView {
         let filter = self.filter.clone();
         self.request(a, move |p| {
             let branches = git(p, &["branch", "--format=%(refname:short)"])?;
-            let rows = git(p, &["log", "-300", "--date=short", "--format=%H%x09%s%d%x09%an%x09%ad", if filter.is_empty() { "--all" } else { &filter }, "--"])?;
+            let rows = git(p, &["log", "-300", "--date=short", "--topo-order","--format=%H%x09%P%x09%s%d%x09%an%x09%ad", if filter.is_empty() { "--all" } else { &filter }, "--"])?;
             Ok(Answer::Log(rows.lines().map(str::to_owned).collect(), branches.lines().map(str::to_owned).collect()))
         })
     }
@@ -99,6 +129,7 @@ impl Panel for LogView {
         match ans {
             Err(e) => a.flash(e),
             Ok(Answer::Log(rows, branches)) => {
+                self.graph=lanes(&rows);
                 self.rows = rows;
                 self.branches = branches;
                 self.files.clear();
@@ -130,12 +161,24 @@ impl Panel for LogView {
         for (i, line) in self.rows.iter().enumerate().skip(self.scroll).take((b.h / 24.) as usize) {
             let mut it = line.split('\t');
             let hash = it.next().unwrap_or_default();
+            it.next();
             let subject = it.next().unwrap_or_default();
             let author = it.next().unwrap_or_default();
             let date = it.next().unwrap_or_default();
             let r = R::new(b.x + w, b.y + (i - self.scroll) as f32 * 24., end - b.x - w, 24.);
             a.ui_row_bg(r, self.rev.as_deref() == Some(hash), focus, hit(1000 + i as u32));
-            a.gfx.text(&format!("  ●  {subject}"), R::new(r.x, r.y, r.w * 0.62, r.h), Font::Ui13, theme.fg_strong, Align::Left);
+            let width=(r.w*0.25).min(96.);
+            if let Some(l)=self.graph.get(i){
+                let x=|j:usize|r.x+9.+j as f32*11.;
+                let color=|j:usize|[theme.accent,0x65b576ff,0xdf9252ff,0xb086daff][j%4];
+                a.gfx.clip(R::new(r.x,r.y,width,r.h));
+                for &j in &l.through{a.gfx.segment(x(j),r.y,x(j),r.b(),color(j));}
+                if l.enter{a.gfx.segment(x(l.node),r.y,x(l.node),r.y+12.,color(l.node));}
+                for &j in &l.parents{a.gfx.segment(x(l.node),r.y+12.,x(j),r.b(),color(j));}
+                a.gfx.ellipse(x(l.node),r.y+12.,4.,color(l.node));
+                a.gfx.unclip();
+            }
+            a.gfx.text(subject, R::new(r.x+width, r.y, r.w * 0.62-width, r.h), Font::Ui13, theme.fg_strong, Align::Left);
             a.gfx.text(&format!("{author}   {date}  "), R::new(r.x + r.w * 0.62, r.y, r.w * 0.38, r.h), Font::Code12, theme.fg_muted, Align::Right)
         }
         for x in [end, b.x + w] {

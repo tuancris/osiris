@@ -20,6 +20,7 @@ pub enum Tool {
     Coverage,
     Plots,
     RemoteHost,
+    Agents,
     // Bottom.
     Run,
     Debug,
@@ -37,6 +38,15 @@ pub enum Tool {
     InspectionResults,
     JupyterVariables,
     Logcat,
+    Maven,
+    Gradle,
+    Sbt,
+    Flutter,
+    Dependencies,
+    HttpClient,
+    Endpoints,
+    Notebook,
+
     NuGet,
     Profiler,
     PythonConsole,
@@ -54,7 +64,7 @@ pub enum Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 35] = [
+    pub const ALL: [Tool; 44] = [
         Tool::Project,
         Tool::Commit,
         Tool::Structure,
@@ -67,6 +77,7 @@ impl Tool {
         Tool::Coverage,
         Tool::Plots,
         Tool::RemoteHost,
+        Tool::Agents,
         Tool::Run,
         Tool::Debug,
         Tool::Terminal,
@@ -83,6 +94,14 @@ impl Tool {
         Tool::InspectionResults,
         Tool::JupyterVariables,
         Tool::Logcat,
+        Tool::Maven,
+        Tool::Gradle,
+        Tool::Sbt,
+        Tool::Flutter,
+        Tool::Dependencies,
+        Tool::HttpClient,
+        Tool::Endpoints,
+        Tool::Notebook,
         Tool::NuGet,
         Tool::Profiler,
         Tool::PythonConsole,
@@ -106,6 +125,7 @@ impl Tool {
             Tool::Coverage => "Coverage",
             Tool::Plots => "Plots",
             Tool::RemoteHost => "Remote Host",
+            Tool::Agents => "Agents",
             Tool::Run => "Run",
             Tool::Debug => "Debug",
             Tool::Terminal => "Terminal",
@@ -121,6 +141,14 @@ impl Tool {
             Tool::GraphQL => "GraphQL",
             Tool::InspectionResults => "Inspection Results",
             Tool::JupyterVariables => "Jupyter Variables",
+            Tool::Maven => "Maven",
+            Tool::Gradle => "Gradle",
+            Tool::Sbt => "sbt",
+            Tool::Flutter => "Flutter",
+            Tool::Dependencies => "Dependency Analyzer",
+            Tool::HttpClient => "HTTP Client",
+            Tool::Endpoints => "Endpoints",
+            Tool::Notebook => "Notebook",
             Tool::Logcat => "Logcat",
             Tool::NuGet => "NuGet Packages",
             Tool::Profiler => "Profiler",
@@ -135,7 +163,18 @@ impl Tool {
     pub fn anchor(self) -> Anchor {
         match self {
             Tool::Project | Tool::Commit | Tool::Structure | Tool::Bookmarks | Tool::PullRequests => Anchor::Left,
-            Tool::Notifications | Tool::Database | Tool::Documentation | Tool::Hierarchy | Tool::Coverage | Tool::Plots | Tool::RemoteHost => Anchor::Right,
+            Tool::Maven
+            | Tool::Gradle
+            | Tool::Sbt
+            | Tool::Flutter
+            | Tool::Notifications
+            | Tool::Database
+            | Tool::Documentation
+            | Tool::Hierarchy
+            | Tool::Coverage
+            | Tool::Plots
+            | Tool::RemoteHost
+            | Tool::Agents => Anchor::Right,
             _ => Anchor::Bottom,
         }
     }
@@ -159,6 +198,7 @@ impl Tool {
             Tool::Coverage => icons::TW_COVERAGE,
             Tool::Plots => icons::TW_DATA_VIEW,
             Tool::RemoteHost => icons::TW_ENDPOINTS,
+            Tool::Agents => super::agents::TW_AGENTS,
             Tool::Run => icons::TW_RUN,
             Tool::Debug => icons::TW_DEBUG,
             Tool::Terminal => icons::TW_TERMINAL,
@@ -174,6 +214,14 @@ impl Tool {
             Tool::GraphQL => icons::TW_GRAPHQL,
             Tool::InspectionResults => icons::TW_INSPECTION,
             Tool::JupyterVariables => icons::TW_JUPYTER,
+            Tool::Maven => icons::TW_BUILD,
+            Tool::Gradle => icons::TW_BUILD,
+            Tool::Sbt => icons::TW_BUILD,
+            Tool::Flutter => icons::TW_SERVICES,
+            Tool::Dependencies => icons::TW_HIERARCHY,
+            Tool::HttpClient => icons::TW_ENDPOINTS,
+            Tool::Endpoints => icons::TW_ENDPOINTS,
+            Tool::Notebook => icons::TW_JUPYTER,
             Tool::Logcat => icons::TW_LOGCAT,
             Tool::NuGet => icons::TW_NUGET,
             Tool::Profiler => icons::TW_PROFILER,
@@ -205,7 +253,20 @@ impl Tool {
 
     /// On a stripe without being opened from the ⋯ menu first.
     pub fn default_on_stripe(self) -> bool {
-        matches!(self, Tool::Project | Tool::Commit | Tool::Structure | Tool::Notifications | Tool::Database | Tool::Run | Tool::Debug | Tool::Terminal | Tool::Problems | Tool::Git)
+        matches!(
+            self,
+            Tool::Project
+                | Tool::Commit
+                | Tool::Structure
+                | Tool::Notifications
+                | Tool::Database
+                | Tool::Agents
+                | Tool::Run
+                | Tool::Debug
+                | Tool::Terminal
+                | Tool::Problems
+                | Tool::Git
+        )
     }
 
     /// A stable id for persisted state.

@@ -2,6 +2,7 @@
 //! painted with Direct2D. No WebView, no JavaScript, no UI framework.
 
 mod actions;
+pub(crate) mod agents;
 mod app;
 pub(crate) mod debugtools;
 mod dialogs;
@@ -162,6 +163,9 @@ pub fn run(initial: Option<PathBuf>) {
             // A file opens inside the last project when it belongs to it, else in its folder.
             let reopen = crate::state::get("startup.reopen").as_deref() != Some("0");
             let last = crate::state::last_project().filter(|_| reopen);
+            // `osiris <file> <project>` (a tab dragged out of another window) names the project.
+            let hint = std::env::args_os().nth(2).map(PathBuf::from).filter(|p| p.is_dir());
+            let last = hint.or(last);
             let project = match &initial {
                 Some(p) if p.is_dir() => Some(p.clone()),
                 Some(f) => match last {
@@ -267,10 +271,22 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
         CLOSE_PROJECT => {
             with_app(|a| {
                 a.save_all();
+                // Like open_project: never drop an edit that could not be saved.
+                if a.docs.iter().any(|d| d.doc.path.is_some() && d.doc.dirty()) {
+                    return;
+                }
+                a.panels.remove(&tools::Tool::Agents);
+                agents::hub::shutdown();
+                a.stop_runs();
+                a.stop_debug_sessions();
+                a.popup = None;
+                a.split = None;
+                a.closed_history.clear();
                 a.project = None;
                 a.tree = None;
                 a.rows.clear();
                 a.docs.clear();
+                a.active = 0;
                 a.branch = None;
                 a.right_tool = None;
                 a.bottom_tool = None;
@@ -348,7 +364,7 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
             with_app(|a| a.run_selected(false));
         }
         STOP => {
-            with_app(|a| a.runner.stop());
+            with_app(|a| a.stop_runs());
         }
         ABOUT => sys::info(
             hwnd,
@@ -641,8 +657,15 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             WM_TIMER => {
                 match wp.0 {
                     TIMER_CARET => {
+                        // An unfocused or minimized frame shows a steady caret (as IDEA does) and is
+                        // not repainted: blinking it redrew the whole workbench twice a second.
+                        let idle = IsIconic(hwnd).as_bool() || with_app_ref(|a| !a.active_window).unwrap_or(false);
                         with_app(|a| {
-                            a.caret_on = !a.caret_on;
+                            if idle {
+                                a.caret_on = true;
+                            } else {
+                                a.caret_on = !a.caret_on;
+                            }
                             let term = tools::Tool::Terminal;
                             if ![a.left_tool, a.right_tool, a.bottom_tool].contains(&Some(term)) {
                                 if let Some(p) = a.panels.get_mut(&term) {
@@ -652,6 +675,9 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                                 }
                             }
                         });
+                        if idle {
+                            return LRESULT(0);
+                        }
                     }
                     TIMER_HIGHLIGHT => {
                         let _ = KillTimer(Some(hwnd), TIMER_HIGHLIGHT);
@@ -666,7 +692,8 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 if msg == WM_RUN_OUTPUT {
                     with_app(|a| {
                         a.poll_ide();
-                        a.poll_panels();
+                        a.poll_annotation();a.poll_catalog();a.poll_panels();
+                        settings::marketplace::events(a);
                         update::poll(a);
                         debugtools::poll(a);
                     });
@@ -732,11 +759,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
                 with_app(|a| {
                     crate::state::set("right_w", &format!("{}", a.right_w as i32));
-                    if let Some(mut d) = a.ide.dap.take() {
-                        d.stop();
-                    }
+                    a.stop_debug_sessions();
+                    a.ide.dap = None;
                     a.save_all();
-                    a.runner.stop();
+                    a.stop_runs();
                     a.terminal.stop();
                     let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                     if GetWindowPlacement(hwnd, &mut wp).is_ok() {
@@ -749,11 +775,100 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
+                // Agent CLIs (and their MCP servers) end with the window.
+                agents::hub::shutdown();
                 PostQuitMessage(0);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+#[test]
+fn workbench_interactions(){
+    let dir=tempfile::tempdir().unwrap();
+    let p=dir.path().join("one.txt");
+    let q=dir.path().join("two.txt");
+    std::fs::write(&p,"class Alpha:\n    def hello():\n        pass\n").unwrap();
+    std::fs::write(&q,"struct Beta;\n").unwrap();
+    unsafe{
+        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
+        let h=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),w!("workbench"),WS_POPUP,0,0,1440,900,None,None,None,None).unwrap();
+        for dark in [false,true]{
+            let mut a=App::new(h,gfx::Gfx::new(h,96.).unwrap(),dark);
+            a.width=1440.;a.height=900.;a.left_tool=None;a.bottom_tool=None;
+            a.open_file(&p);a.open_file(&q);
+            for down in [false,true]{
+                a.split_editor(down);a.paint();
+                let other=a.hit_rect(Hit::OtherPane(1-a.active));
+                assert!(other.w>200. && other.h>100.);
+                let old=a.active;
+                a.on_mouse_down(other.x+80.,other.y+12.);
+                a.on_mouse_up(other.x+80.,other.y+12.);
+                assert_ne!(a.active,old);
+                a.paint();assert_eq!(a.editor_rect.x,other.x);assert_eq!(a.editor_rect.y,other.y);
+                a.split=None;
+            }
+            a.paint();
+            let r=a.hit_rect(Hit::Tab(0));let s=a.hit_rect(Hit::Tab(1));
+            a.on_mouse_down(r.x+12.,r.y+12.);a.on_mouse_up(s.x+12.,s.y+12.);
+            assert_eq!(a.docs[1].doc.path.as_ref(),Some(&p));
+            a.open_popup();
+            for (i,query) in [(4,"Save All"),(1,"Beta"),(3,"hello")]{
+                a.paint();let tab=a.hit_rect(Hit::SearchTab(i));
+                a.on_mouse_down(tab.x+6.,tab.y+8.);a.on_mouse_up(tab.x+6.,tab.y+8.);
+                let popup=a.popup.as_mut().unwrap();assert_eq!(popup.tab,i);
+                popup.query=query.into();a.filter_popup();a.paint();
+                assert!(!a.popup.as_ref().unwrap().results.is_empty(),"{query}");
+            }
+            a.accept_popup();assert_eq!(a.doc().unwrap().doc.line_col(a.doc().unwrap().doc.caret).0,1);
+            let third=dir.path().join("other.py");
+            std::fs::write(&third,"class OtherFileSymbol: pass").unwrap();
+            a.files.lock().push(third.clone());a.files_ready=true;
+            a.open_popup();let popup=a.popup.as_mut().unwrap();popup.tab=1;popup.query="OtherFileSymbol".into();a.filter_popup();
+            for _ in 0..100{a.poll_catalog();if a.popup.as_ref().unwrap().symbols.is_none(){break}std::thread::sleep(std::time::Duration::from_millis(10))}
+            a.accept_popup();assert_eq!(a.doc().unwrap().doc.path.as_ref(),Some(&third));
+            a.close_tab(a.active);
+            std::fs::write(&third,"class Changed: pass").unwrap();
+            a.open_file(&third);assert_eq!(a.doc().unwrap().snapshots.len(),2);
+            a.split_editor(false);a.paint();
+            a.split_editor(true);a.paint();
+            let panes:Vec<_>=a.hits.iter().filter_map(|(r,h)|matches!(h,Hit::OtherPane(_)).then_some(*r)).collect();
+            assert_eq!(panes.len(),2);
+            assert!(panes.iter().any(|r|r.y>a.editor_rect.y));
+            assert!(panes.iter().any(|r|r.x>a.editor_rect.x));
+            a.split=None;
+            if let Some(py)=std::env::var_os("OSIRIS_TEST_PYTHON"){
+                let py=std::path::PathBuf::from(py);
+                for name in ["one.py","two.py"]{
+                    let path=dir.path().join(name);
+                    std::fs::write(&path,"answer=41\nanswer+=1\nprint(answer)\n").unwrap();
+                    let d=crate::model::dap::Dap::start_python(&py,&path,&[],dir.path(),std::collections::BTreeMap::from([(path.clone(),std::collections::BTreeSet::from([1]))]),std::sync::Arc::new(||{})).unwrap();
+                    a.install_debug(d);
+                }
+                for _ in 0..500{
+                    a.poll_ide();
+                    if a.ide.exec_line.is_some()&&a.ide.background[0].1.is_some(){break}
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                assert!(a.ide.exec_line.as_ref().unwrap().0.ends_with("two.py"));
+                a.switch_debug(0);assert!(a.ide.exec_line.as_ref().unwrap().0.ends_with("one.py"));
+                a.ide.dap.take().unwrap().stop();a.ide.background.clear();
+            }
+            let start=|runner:&crate::model::run::Runner,name:&str,sleep:&str|{
+                runner.start(name.into(),"python".into(),vec!["-c".into(),format!("import time; print('{name}',flush=True); time.sleep({sleep})")],dir.path(),std::sync::Arc::new(||{}));
+            };
+            start(&a.runner,"first","8");a.archive_run();
+            assert!(a.sessions[0].is_running());assert!(!a.runner.is_running());
+            start(&a.runner,"second","0.3");
+            assert!(a.sessions[0].is_running()&&a.runner.is_running());
+            for _ in 0..300{if !a.runner.is_running(){break}std::thread::sleep(std::time::Duration::from_millis(10));}
+            a.sessions[0].stop();
+            assert!(a.runner.console.lock().lines.iter().any(|(_,s)|s=="second"));
+            assert!(!a.runner.console.lock().lines.iter().any(|(_,s)|s=="first"));
+        }
+        let _=DestroyWindow(h);
     }
 }
 
@@ -766,7 +881,13 @@ fn native_tool_frames() {
             0,0,1440,900,None,None,None,None).unwrap();
         for dark in [false,true] {
             let mut a=App::new(h,gfx::Gfx::new(h,96.).unwrap(),dark);
+            a.width=1440.;a.height=900.;a.gfx.resize(1440,900);
+            a.project=None;
+            a.left_tool=None;a.right_tool=None;a.bottom_tool=None;
+            a.paint();
+            for id in 0..=3 {assert!(a.hit_rect(Hit::StartPage(id)).w>0.,"welcome {id}");}
             a.project=Some(std::env::temp_dir());
+            panels::check_dialogs(&mut a);
             a.notice("Build", "Test", 0, vec![]);
             assert_eq!(a.unread_notices(), 1);
             a.with_panel(Tool::Notifications, |p,a| p.opened(a)).unwrap();
@@ -803,6 +924,7 @@ fn native_tool_frames() {
                     a.paint();
                 }
                 for t in Tool::ALL {
+                    assert!(!a.stripe_context_menu(t).is_empty());
                     a.left_tool=None;
                     a.right_tool=None;
                     a.bottom_tool=None;
@@ -902,5 +1024,41 @@ fn terminal_header_flow() {
         click(&mut a, Hit::Panel(T, 200));
         assert_eq!(a.bottom_tool, None, "closing the last tab hides the Terminal");
         let _ = DestroyWindow(h);
+    }
+}
+
+#[test]
+#[ignore = "isolated Win32 process with an empty agent store"]
+fn agents_window_flow() {
+    let tmp=tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("OSIRIS_AGENT_DATA",tmp.path());
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris agents test"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width=1440.; a.height=900.; a.project=Some(tmp.path().to_path_buf());
+        agents::new_task(&mut a);
+        a.paint();
+        assert!(a.agent_page().is_some());
+        let hub=agents::hub::existing().unwrap();
+        for _ in 0..200 {
+            if !hub.store.lock().providers.is_empty(){break}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for id in ["claude","codex","gemini","grok"]{
+            let store=hub.store.lock();
+            let p=store.provider(id).expect(id);
+            eprintln!("{id} installed={}",p.installed);
+        }
+        for page in ["Coding Agents","MCP Servers"]{
+            a.open_dialog(Box::new(settings::SettingsDialog::new(Some(page.into()),a.project.clone())));
+            a.hits.clear();a.paint();
+            assert!(a.hits.iter().any(|(_,hit)|matches!(hit,Hit::Dialog(i) if *i>=agents::settings::BASE)),"{page}");
+            a.dialog=None;
+        }
+        agents::hub::shutdown();
+        drop(a);
+        let _=DestroyWindow(h);
     }
 }

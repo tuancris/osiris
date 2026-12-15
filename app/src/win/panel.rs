@@ -71,6 +71,7 @@ pub trait Dialog: Any {
     /// Consume the outside click if a nested popup was dismissed.
     fn dismiss_child(&mut self) -> bool { false }
     fn chromeless(&self)->bool{false}
+    fn settings_frame(&self)->bool{false}
     fn source_form(&self) -> bool { false }
     fn floating(&self) -> Option<R> { None }
     fn title(&self) -> String;
