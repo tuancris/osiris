@@ -34,6 +34,10 @@ Section "Install"
   ; Large tree-sitter grammars, mapped on demand (build with --features split-grammars).
   File "${ROOT}\target\release\osiris_grammars.dll"
   File /oname=osiris-os.ico "${ROOT}\assets\osiris.ico"
+  ; Map the new binaries once while the installer is still on screen: Windows Defender scans
+  ; a new executable the first time it runs (3-8 s for osiris.exe). Doing it here means the
+  ; user's first click opens Osiris in ~50 ms. --prewarm exits without creating a window.
+  ExecWait '"$INSTDIR\osiris.exe" --prewarm'
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Osiris.lnk" "$INSTDIR\osiris.exe" "" "$INSTDIR\osiris-os.ico" 0
   CreateShortcut "$DESKTOP\Osiris.lnk" "$INSTDIR\osiris.exe" "" "$INSTDIR\osiris-os.ico" 0
@@ -52,6 +56,8 @@ Section "Uninstall"
   Delete "$INSTDIR\osiris_grammars.dll"
   Delete "$INSTDIR\osiris-os.ico"
   Delete "$INSTDIR\uninstall.exe"
+  Delete "$INSTDIR\osiris.exe.bak"
+  Delete "$INSTDIR\osiris.previous"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Osiris.lnk"
   Delete "$DESKTOP\Osiris.lnk"
