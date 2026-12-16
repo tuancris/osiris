@@ -203,7 +203,7 @@ impl Dap {
         breakpoints: Breakpoints,
         notify: Notify,
     ) -> std::io::Result<Dap> {
-        Self::configured(python, program, args, cwd, breakpoints, notify, &[], false, true, None)
+        Self::configured(python, program, args, cwd, breakpoints, notify, &[], false, crate::state::options().debugger.skip_library_code, None)
     }
     pub fn configured(
         python: &Path,
@@ -248,6 +248,8 @@ impl Dap {
             "python": [python.to_string_lossy()],
             "console": "internalConsole",
             "justMyCode": just_my_code,
+            "subProcess": crate::state::options().debugger.python.attach_subprocess,
+            "gevent": crate::state::options().debugger.python.gevent,
             "redirectOutput": true,
             "showReturnValue": true,
             "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" }
@@ -1106,6 +1108,8 @@ impl Dap {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().map(parse_var).collect())
                     .unwrap_or_default();
+                let mut list:Vec<Var> = list;
+                if crate::state::options().debugger.sort_values {list.sort_by(|a,b|a.name.cmp(&b.name));}
                 self.vars.insert(r, list);
             }
             Req::Evaluate(i) => {

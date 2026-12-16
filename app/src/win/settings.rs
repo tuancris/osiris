@@ -364,6 +364,8 @@ impl SettingsDialog {
             if state::get(&key).unwrap_or_default()!=*a{state::set(&key,a);}
         }
         if !self.plugins.changed.is_empty(){self.plugins.apply(app);}
+        let interpreter_key_before = interpreter_key(self.project.as_deref());
+        let old_interpreter = state::get(&interpreter_key_before);
         let form_changed = self.form.dirty();
         if self.page==12 && !self.touched && !form_changed{return}
         self.touched=false;
@@ -376,7 +378,7 @@ impl SettingsDialog {
             state::set(&key, self.texts[i].text.trim());
         }
         for (i, (k, ..)) in CHECKS.iter().enumerate() {
-            if owned(k) { continue }
+            if owned(k) || *k=="save.on_deactivate" { continue }
             state::set(k, if self.checks[i] { "1" } else { "0" });
         }
         let errors = self.form.apply();
@@ -386,14 +388,20 @@ impl SettingsDialog {
         state::set("editor.font", &self.font);
         app.set_theme(THEMES[self.theme].0);
         app.apply_editor_font();
+        app.update_title();
+        if !crate::state::options().editor.code_style.detect_indents {
+            for d in &mut app.docs {d.doc.indent=crate::state::default_indent();}
+        }
         // A changed interpreter restarts the language server on the next edit.
-        app.ide.lsp.clear();
-        app.ide.lsp_failed.clear();
-        app.lsp_sync();
+        if state::get(&interpreter_key_before) != old_interpreter {
+            app.ide.lsp.clear();
+            app.ide.lsp_failed.clear();
+            app.lsp_sync();
+        }
     }
 
     fn page_fields(&self) -> Vec<usize> {
-        TEXTS.iter().enumerate().filter(|(_, t)| t.3 == self.page && !form::owns_state_key(t.0)).map(|(i, _)| i).collect()
+        TEXTS.iter().enumerate().filter(|(_, t)| t.3 == self.page && t.0!="editor.spacing" && !form::owns_state_key(t.0)).map(|(i, _)| i).collect()
     }
 }
 
@@ -678,7 +686,7 @@ impl Dialog for SettingsDialog {
         match id {
             OK => {
                 self.apply(app);
-                self.done = true;
+                self.done = !self.form.dirty();
             }
             CANCEL => self.done = true,
             APPLY => self.apply(app),
@@ -828,7 +836,7 @@ impl Dialog for SettingsDialog {
         match VIRTUAL_KEY(vk) {
             VK_RETURN => {
                 self.apply(app);
-                self.done = true;
+                self.done = !self.form.dirty();
                 true
             }
             VK_TAB => {
@@ -1218,6 +1226,38 @@ fn settings_tree_pages_paint() {
             }
             let _ = p;
         }
+        // Actual workbench hit targets, not only the Settings controls.
+        a.branch=Some("test".into());
+        let mut d = SettingsDialog::new(Some("Appearance".into()),None);
+        let defaults=d.checks.clone();
+        for enabled in [false,true] {
+            d.checks[..4].fill(enabled);
+            d.apply(&mut a);
+            a.paint();
+            for hit in [Hit::Branch,Hit::NewTask,Hit::Run,Hit::Search] {
+                assert_eq!(a.hits.iter().any(|(_,h)|*h==hit),enabled,"{hit:?}");
+            }
+        }
+        d.checks=defaults;
+        d.apply(&mut a);
+        let root=tempfile::tempdir().unwrap();
+        let path=root.path().join("scratch.txt");
+        std::fs::write(&path,"before").unwrap();
+        a.open_file(&path);
+        std::fs::write(&path,"after external change").unwrap();
+        a.check_external_files();
+        for _ in 0..200 {
+            a.poll_disk();
+            if a.docs[0].doc.rope=="after external change" {break;}
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(a.docs[0].doc.rope.to_string(),"after external change");
+        std::fs::write(&path,"different").unwrap();
+        a.check_external_files();
+        a.docs[0].doc.type_char('x');
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        a.poll_disk();
+        assert_eq!(a.docs[0].doc.rope.to_string(),"xafter external change");
         // The tree: expanding a group shows its children, search filters by option label.
         let mut d = SettingsDialog::new(Some("Appearance".into()), None);
         draw(&mut d, &mut a);

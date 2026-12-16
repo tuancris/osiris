@@ -322,6 +322,9 @@ impl RunConfig {
                 cwd = path.parent().unwrap_or(project).into()
             }
             let pos = self.values.get("runnerArgs").map_or(0, |v| parse_args(v).len());
+            if pos > 0 && args.first().is_some_and(|v| project.join(v) == path) {
+                return Err("Script repeated in Runner arguments. Keep it in Script path and move its options to Arguments.".into());
+            }
             *args.get_mut(pos).ok_or("Missing script argument")? = path.to_string_lossy().into_owned();
         }
         let mut exe = exe;
@@ -413,6 +416,27 @@ mod tests {
         assert_eq!(args.last().unwrap(), "odoo.conf");
         assert_eq!(cwd, dir);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn odoo_python_matches_program() {
+        let root = std::path::Path::new(r"C:\Dev\odoo17");
+        let python = r"C:\Dev\odoo17\.venv\Scripts\python.exe";
+        let script = r"C:\Dev\odoo17\odoo\odoo-bin";
+        let options = "-c C:/Dev/odoo17/conf/hrm.conf";
+        let mut c = RunConfig { kind: "python".into(), cwd: "C:/Dev/odoo17".into(), ..Default::default() };
+        for (k, v) in [("script", script), ("command", python), ("args", options)] {
+            c.values.insert(k.into(), v.into());
+        }
+        let (exe, args, cwd, _) = c.resolve(root).unwrap();
+        assert_eq!(exe, std::path::Path::new(python));
+        assert_eq!(args, [script, "-c", "C:/Dev/odoo17/conf/hrm.conf"]);
+        assert_eq!(cwd, root);
+        c.values.insert("runnerArgs".into(), format!("C:/Dev/odoo17/odoo/odoo-bin {options}"));
+        assert!(c.resolve(root).unwrap_err().contains("Runner arguments"));
+        c.values.insert("runnerArgs".into(), "-u".into());
+        assert_eq!(c.resolve(root).unwrap().1[0], "-u");
     }
 
     #[test]

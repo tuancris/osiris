@@ -295,7 +295,7 @@ fn interpreter_fields() -> Vec<Field> {
     vec![
         Field { control: Control::Interpreter, ..f("interpreter", "Interpreter") },
         f("command", "Command").ph(system_python()).req().when(custom_command).hint("e.g. python3, .venv/bin/python, uv, poetry"),
-        f("runnerArgs", "Runner arguments").ph("run python").hint("e.g. `run python` for uv/poetry; empty calls the interpreter itself"),
+        f("runnerArgs", "Runner arguments").ph("Leave empty for python.exe (uv/poetry: run python)").hint("Options before the script. Pass script options in Arguments."),
     ]
 }
 

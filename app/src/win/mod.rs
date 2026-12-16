@@ -96,7 +96,9 @@ impl App {
     pub fn apply_editor_font(&mut self) {
         let family = crate::state::get("editor.font").unwrap_or_else(|| "JetBrains Mono".into());
         let size: f32 = crate::state::get("editor.size").and_then(|v| v.parse().ok()).unwrap_or(13.0);
-        let spacing: f32 = crate::state::get("editor.spacing").and_then(|v| v.parse().ok()).unwrap_or(1.7);
+        let opt = crate::state::options();
+        let spacing = opt.editor.line_height / size.max(8.0);
+        unsafe { SetTimer(Some(self.hwnd), TIMER_CARET, opt.editor.appearance.caret_blink_period.clamp(100, 5000), None); }
         self.gfx.set_code_font(&family, size, spacing);
     }
 }
@@ -162,6 +164,7 @@ pub fn run(initial: Option<PathBuf>) {
             Some("system") => crate::theme::system_dark(),
             _ => false, // Islands Light is the default, as in the original.
         };
+        crate::state::load_options(None);
         let mut app = App::new(hwnd, gfx, dark);
         app.apply_editor_font();
         set_dark_frame(hwnd, dark);
@@ -199,7 +202,7 @@ pub fn run(initial: Option<PathBuf>) {
             update::auto_check(app);
         });
         invalidate(hwnd);
-        SetTimer(Some(hwnd), TIMER_CARET, 530, None);
+
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
             let _ = TranslateMessage(&msg);
@@ -321,6 +324,8 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
                 a.split = None;
                 a.closed_history.clear();
                 a.project = None;
+                crate::state::load_options(None);
+                a.apply_editor_font();
                 a.tree = None;
                 a.rows.clear();
                 a.docs.clear();
@@ -430,6 +435,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if matches!(msg, WM_KEYDOWN|WM_CHAR|WM_LBUTTONDOWN|WM_RBUTTONDOWN|WM_MOUSEWHEEL) {
+            with_app(|a| a.last_input=Some(std::time::Instant::now()));
+        }
         match msg {
             WM_NCCALCSIZE if wp.0 != 0 && FULLSCREEN.with(|f| f.get()).is_some() => LRESULT(0),
             WM_NCCALCSIZE if wp.0 != 0 => {
@@ -699,7 +707,12 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         // not repainted: blinking it redrew the whole workbench twice a second.
                         let idle = IsIconic(hwnd).as_bool() || with_app_ref(|a| !a.active_window).unwrap_or(false);
                         with_app(|a| {
-                            if idle {
+                            let opt = crate::state::options();
+                            if opt.general.save_on_idle && a.last_input.is_some_and(|at| at.elapsed().as_secs()>=u64::from(opt.general.idle_seconds.max(1))) {
+                                a.last_input=None;
+                                if a.docs.iter().any(|d| d.doc.dirty()) {a.save_all();}
+                            }
+                            if idle || !crate::state::options().editor.appearance.caret_blinking {
                                 a.caret_on = true;
                             } else {
                                 a.caret_on = !a.caret_on;
@@ -730,6 +743,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 if msg == WM_RUN_OUTPUT {
                     with_app(|a| {
                         a.poll_ide();
+                        a.poll_disk();
                         a.poll_annotation();a.poll_catalog();a.poll_panels();refactor::poll(a);
                         settings::marketplace::events(a);
                         update::poll(a);
@@ -752,8 +766,9 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let active = (wp.0 & 0xffff) != 0;
                 with_app(|a| {
                     a.active_window = active;
+                    if active { a.check_external_files(); }
                     // IDEA saves when the frame loses focus.
-                    if !active && crate::state::get("save.on_deactivate").as_deref() != Some("0") {
+                    if !active && crate::state::options().files.auto_save {
                         a.save_all();
                     }
                 });

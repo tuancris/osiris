@@ -141,6 +141,17 @@ impl App {
                 self.with_dialog(|d, app| d.drag(app, x, y));
                 return true;
             }
+            Drag::ConsoleThumb { grab } => {
+                let track = self.hit_rect(Hit::ConsoleVScroll);
+                let (_, height, max) = self.console_thumb;
+                if track.h > height {
+                    let travel = track.h - height;
+                    let offset = (y - track.y - grab * height).clamp(0., travel);
+                    self.console_follow = offset >= travel - 0.5;
+                    self.console_scroll = if self.console_follow { max } else { max * (offset / travel) };
+                }
+                return true;
+            }
             Drag::VThumb { y0, s0 } => {
                 let body = self.editor_rect;
                 let lines = self.doc().map(|d| d.doc.row_count()).unwrap_or(1) as f32;
@@ -203,7 +214,9 @@ impl App {
         match h {
             Some(Hit::TreeRow(i)) => {
                 self.focus = Focus::Tree;
-                self.tree_sel = i;
+                let extend = mods().shift;
+                self.select_tree_row(i, extend);
+                if extend { return Command::Repaint; }
                 let row_depth = self.rows[i].depth;
                 let chevron_x = self.layout().left.map(|r| r.x + 12.0 + row_depth as f32 * 18.0).unwrap_or(0.0);
                 let on_chevron = x >= chevron_x && x < chevron_x + 16.0;
@@ -288,6 +301,13 @@ impl App {
                     self.caret_on = true;
                 }
             }
+            Some(Hit::ConsoleVScroll) => {
+                let (top, height, _) = self.console_thumb;
+                let inside = (top..=top + height).contains(&y);
+                let grab = if inside { (y - top) / height } else { 0.5 };
+                self.drag = Drag::ConsoleThumb { grab };
+                if !inside { self.on_mouse_move(x, y); }
+            }
             Some(Hit::EditorVScroll) => {
                 let s0 = self.doc().map(|d| d.doc.scroll_line).unwrap_or(0.0);
                 self.drag = Drag::VThumb { y0: y, s0 };
@@ -329,6 +349,9 @@ impl App {
     }
 
     pub fn on_mouse_up(&mut self, x: f32, y: f32) -> Command {
+        if matches!(self.drag, Drag::ConsoleThumb { .. }) {
+            self.on_mouse_move(x, y);
+        }
         let was = self.pressed.take();
         self.drag = Drag::None;
         let h = self.hit_at(x, y);
@@ -352,8 +375,9 @@ impl App {
         }
         match h {
             Some(Hit::DebugConsole(value))=>{self.debug_console=value;self.console_follow=true;}
-            Some(Hit::RunTab(i))=>{if i>0 && i<=self.sessions.len(){
-                std::mem::swap(&mut self.runner,&mut self.sessions[i-1]);self.run_tab=0;
+            Some(Hit::RunPage(i))=>self.run_page=i,
+            Some(Hit::RunTab(i))=>{self.run_horizontal=0.;if i>0 && i<=self.sessions.len(){
+                std::mem::swap(&mut self.runner,&mut self.sessions[i-1]);self.run_tab=0;self.run_page=0;
             }else{self.run_tab=i;}self.console_follow=true;}
             Some(Hit::DebugButton(i))=>return Command::Action(Action::Cmd(["debug.over","debug.into","debug.out","debug.resume"][i])),
             Some(Hit::MenuItem(d, i)) => {
@@ -409,18 +433,35 @@ impl App {
                 let items = self.project_menu();
                 self.open_menu_below(items, r);
             }
-            Some(Hit::Run) => self.run_selected(false),
+            Some(Hit::Run) => {
+                let name=self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title());
+                if self.run_live(&name) { self.stop_run_named(&name,true); }
+                self.run_selected(false);
+            }
             Some(Hit::Debug) => {
                 self.run_selected(true);
             }
             Some(Hit::BottomStop) if self.bottom_tool==Some(Tool::Run)=>{if self.run_tab==0{self.runner.stop()}},
             Some(Hit::BottomStop) if self.bottom_tool==Some(Tool::Debug)=>self.debug_cmd(|d|d.stop()),
-            Some(Hit::Stop) | Some(Hit::BottomStop) => self.stop_all(),
-            Some(Hit::BottomRerun) => {
-                // Rerun restarts the shown run instead of starting a second copy beside it.
-                let title=self.runner.console.lock().title.clone();
-                if !title.is_empty(){self.stop_run_named(&title,true);}
-                self.run_selected(false)
+            Some(Hit::Stop) => {
+                let name=self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title());
+                if self.run_live(&name) { self.stop_run_named(&name,false); }
+                else { self.show_tool(Tool::Run); self.flash("Select the running configuration to stop it"); }
+            }
+            Some(Hit::BottomStop) => self.stop_all(),
+            Some(Hit::BottomRerun) => self.rerun_console(),
+            Some(Hit::CloseRun(i)) => self.close_run(i,false),
+            Some(Hit::RunTop) => { self.console_follow=false; self.console_scroll=0.; }
+            Some(Hit::RunFollow) => self.console_follow=true,
+            Some(Hit::ClearRun) => {
+                if self.run_tab == 0 {
+                    let mut c=self.runner.console.lock();
+                    c.lines.clear();
+                    c.revision+=1;
+                } else if let Some((_,lines))=self.past_runs.get_mut(self.run_tab.saturating_sub(1+self.sessions.len())) {
+                    *lines=Default::default();
+                }
+                self.console_follow=true;
             }
             Some(Hit::Search) => self.open_popup(),
             Some(Hit::NewTask) => super::agents::new_task(self),
@@ -500,6 +541,10 @@ impl App {
         if lay.left.is_some_and(|r| r.contains(x, y)) {
             self.tree_scroll = (self.tree_scroll + lines * 24.0).max(0.0);
         } else if lay.bottom.is_some_and(|r| r.contains(x, y)) {
+            if self.bottom_tool==Some(Tool::Run) && (horizontal || mods().shift) {
+                self.run_horizontal=(self.run_horizontal + if horizontal {-lines*24.} else {lines*24.}).max(0.);
+                return;
+            }
             self.console_scroll = (self.console_scroll + lines * 20.0).max(0.0);
             self.console_follow = false;
         } else if self.editor_rect.contains(x, y) || lay.editor.contains(x, y) {
@@ -539,6 +584,7 @@ impl App {
 
     /// Shows a tool window (adding it to its stripe) and focuses it.
     pub fn show_tool(&mut self, t: Tool) {
+        if t==Tool::Terminal && crate::state::options().files.auto_save && self.docs.iter().any(|d|d.doc.dirty()) {self.save_all();}
         if !t.default_on_stripe() && !self.stripe_extra.contains(&t) {
             self.stripe_extra.push(t);
             let v: Vec<String> = self.stripe_extra.iter().map(|t| t.key()).collect();
@@ -604,6 +650,14 @@ impl App {
                 self.close_dialog();
             }
             return (Command::Repaint, true);
+        }
+        if self.focus == Focus::Tree && self.popup.is_none() && !m.alt && !self.rows.is_empty() {
+            if key == VK_DELETE { self.confirm_tree_delete(); return (Command::Repaint,true); }
+            if key == VK_C && m.ctrl { self.copy_tree_paths(); return (Command::Repaint,true); }
+            if matches!(key,VK_UP|VK_DOWN|VK_HOME|VK_END|VK_PRIOR|VK_NEXT) {
+                self.key_tree(key,&m);
+                return (Command::Repaint,true);
+            }
         }
         // Double Ctrl: Run Anything.
         if key == VK_CONTROL {
@@ -968,13 +1022,21 @@ impl App {
             return false;
         }
         let n = self.rows.len();
+        let dest = match key {
+            VK_DOWN => (self.tree_sel + 1).min(n - 1),
+            VK_UP => self.tree_sel.saturating_sub(1),
+            VK_HOME => 0,
+            VK_END => n - 1,
+            VK_NEXT => (self.tree_sel + 20).min(n - 1),
+            VK_PRIOR => self.tree_sel.saturating_sub(20),
+            _ => n,
+        };
+        if dest < n {
+            self.select_tree_row(dest, m.shift);
+            return true;
+        }
+        self.tree_anchor = None;
         match key {
-            VK_DOWN => self.tree_sel = (self.tree_sel + 1).min(n - 1),
-            VK_UP => self.tree_sel = self.tree_sel.saturating_sub(1),
-            VK_HOME => self.tree_sel = 0,
-            VK_END => self.tree_sel = n - 1,
-            VK_NEXT => self.tree_sel = (self.tree_sel + 20).min(n - 1),
-            VK_PRIOR => self.tree_sel = self.tree_sel.saturating_sub(20),
             VK_RIGHT => {
                 let r = &self.rows[self.tree_sel];
                 if (r.is_dir||r.nested) && !r.expanded {
@@ -1185,7 +1247,7 @@ impl App {
                 for k in 1..=n {
                     let i = (self.tree_sel + k) % n;
                     if self.rows[i].name.to_lowercase().starts_with(lc) {
-                        self.tree_sel = i;
+                        self.tree_anchor = None; self.tree_sel = i;
                         self.scroll_tree_to_sel();
                         break;
                     }
@@ -1208,5 +1270,108 @@ impl App {
             return false;
         }
         y < TITLE_H && matches!(self.hit_at(x, y), Some(Hit::Caption) | None)
+    }
+}
+
+#[test]
+fn project_range_and_python_dialog() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::w;
+    let tmp=tempfile::tempdir().unwrap();
+    let root=tmp.path();
+    for name in ["alpha","beta","gamma"] {std::fs::create_dir(root.join(name)).unwrap();}
+    std::fs::write(root.join("alpha/file.txt"),"text").unwrap();
+    unsafe {
+        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
+        let h=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),w!("range"),WS_POPUP,0,0,1440,900,None,None,None,None).unwrap();
+        let mut a=App::new(h,super::gfx::Gfx::new(h,96.).unwrap(),true);
+        a.project=Some(root.into());
+        let mut tree=crate::model::tree::Node::new(root.into(),true);
+        tree.toggle(); a.tree=Some(tree); a.refresh_rows();
+        a.width=1440.; a.height=900.; a.left_tool=Some(Tool::Project);
+        a.paint();
+        let start=a.rows.iter().position(|r|r.path.ends_with("alpha")).unwrap();
+        a.select_tree_row(start,false);
+        let shift=Mods{ctrl:false,alt:false,shift:true};
+        for key in [VK_DOWN,VK_DOWN,VK_UP] {assert!(a.key_tree(key,&shift));}
+        assert_eq!(a.tree_range(),start..=start+1);
+        a.paint();
+        let r=a.hit_rect(Hit::TreeRow(start));
+        assert!(r.w>0.);
+        a.on_right_click(r.x+40.,r.y+10.);
+        assert!(a.menu.take().is_some());
+        assert_eq!(a.tree_range(),start..=start+1);
+        a.copy_tree_paths();
+        assert_eq!(sys::clipboard_get(h).unwrap().lines().count(),2);
+        a.on_key(VK_DELETE.0);
+        assert!(a.dialog.is_some());
+        a.close_dialog();
+        assert!(root.join("alpha/file.txt").exists());
+        a.on_key(VK_DELETE.0); a.on_key(VK_RETURN.0);
+        assert!(!root.join("alpha").exists() && !root.join("beta").exists());
+        assert!(root.join("gamma").is_dir());
+        std::fs::create_dir_all(root.join(".venv/Scripts")).unwrap();
+        std::fs::write(root.join(".venv/Scripts/python.exe"),"").unwrap();
+        a.bottom_tool=Some(Tool::Run);
+        a.runner.console.lock().title="hrm".into();
+        for name in ["first","hrm (tail)","last"] {
+            a.past_runs.push((name.into(),Default::default()));
+        }
+        a.run_tab=2;
+        a.paint();
+        let close=a.hit_rect(Hit::CloseRun(1));
+        assert!(close.w>=16.);
+        let (x,y)=(close.x+8.,close.y+8.);
+        assert_eq!(a.hit_at(x,y),Some(Hit::CloseRun(1)));
+        a.on_mouse_down(x,y); a.on_mouse_up(x,y);
+        assert_eq!(a.run_tab,1);
+        assert_eq!(a.past_runs[0].0,"hrm (tail)");
+        a.close_run(1,false);
+        a.runner.console.lock().lines.push((crate::model::run::Stream::Out,"wide ".repeat(200)));
+        a.paint();
+        let console=a.hit_rect(Hit::Console);
+        a.on_wheel(console.x+20.,console.y+10.,120.,true);
+        a.paint();
+        assert!(a.run_horizontal>0.);
+        a.runner.console.lock().lines.extend((0..2000).map(|i| (crate::model::run::Stream::Out,i.to_string())));
+        a.paint();
+        let track = a.hit_rect(Hit::ConsoleVScroll);
+        let x = track.x + 6.;
+        let (top, thumb_height, max) = a.console_thumb;
+        assert_eq!(thumb_height, 24.);
+        assert_eq!(a.hit_at(x, top+4.), Some(Hit::ConsoleVScroll));
+        a.on_mouse_down(x, top+4.);
+        a.on_mouse_move(x-50., track.y + (track.h-thumb_height)*0.5 + 4.);
+        assert!((a.console_scroll-max*0.5).abs()<0.1 && !a.console_follow);
+        a.on_mouse_move(x, track.y-20.);
+        a.on_mouse_up(x, track.y-20.);
+        a.runner.console.lock().lines.push((crate::model::run::Stream::Out,"new".into()));
+        a.paint();
+        assert_eq!(a.console_scroll,0.);
+        a.on_mouse_down(x, track.y+track.h*0.5);
+        assert!((a.console_scroll-a.console_thumb.2*0.5).abs()<0.1);
+        a.on_mouse_move(x,track.b()+30.);
+        a.on_mouse_up(x,track.b()+30.);
+        assert!(a.console_follow && a.console_scroll==a.console_thumb.2);
+        a.paint();
+        let clear=a.hit_rect(Hit::ClearRun);
+        a.on_mouse_down(clear.x+10.,clear.y+10.);
+        a.on_mouse_up(clear.x+10.,clear.y+10.);
+        assert!(a.runner.console.lock().lines.is_empty());
+        assert_eq!(a.run_tab,0);
+        a.runner.console.lock().running=true;
+        a.close_run(0,false);
+        assert!(a.dialog.is_some());
+        a.close_dialog();
+        assert!(a.runner.is_running());
+        a.runner.console.lock().running=false;
+        a.close_run(0,false);
+        assert_eq!(a.runner.console.lock().title,"last");
+        a.close_run(0,false);
+        assert!(a.runner.console.lock().title.is_empty());
+        super::runconfigs::check_python_dialog(&mut a);
+        drop(a);
+        let _=DestroyWindow(h);
     }
 }

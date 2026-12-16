@@ -353,7 +353,11 @@ impl Terminal {
         crate::state::get("terminal.shell").filter(|s| !s.trim().is_empty())
     }
     fn default_key(a: &App) -> Key {
-        Key { dir: a.project.clone().unwrap_or_else(|| a.terminal_cwd()), shell: Self::configured_shell() }
+        let root = a.project.clone().unwrap_or_else(|| a.terminal_cwd());
+        let opt = crate::state::options();
+        let path = opt.terminal.start_directory.trim();
+        let dir = if path.is_empty(){root} else {root.join(path)};
+        Key { dir, shell: Self::configured_shell() }
     }
     fn prepare(&mut self, a: &App) {
         if self.spare.is_none() {
@@ -385,12 +389,14 @@ impl Terminal {
     }
     fn new_tab(&mut self, a: &mut App, shell: Option<String>, name: Option<String>) {
         self.search=None;self.match_row=None;
-        let dir = a.ide.term_cwd.take().or_else(|| a.project.clone()).unwrap_or_else(|| a.terminal_cwd());
+        let dir = a.ide.term_cwd.take().unwrap_or_else(||Self::default_key(a).dir);
         let key = Key { dir, shell: shell.or_else(Self::configured_shell) };
         let state = self.take_spare(&key).unwrap_or_else(|| start(key, self.size(), a.notify()));
         let name = name.unwrap_or_else(|| {
             let names: Vec<&str> = self.tabs.iter().map(|t| t.name.as_str()).collect();
-            next_name(&names, "Local")
+            let opt = crate::state::options();
+            let name = opt.terminal.tab_name.trim();
+            next_name(&names, if name.is_empty() {"Local"} else {name})
         });
         self.tabs.push(Tab { name, state, input: String::new() });
         self.active = self.tabs.len() - 1;
@@ -681,8 +687,14 @@ impl Panel for Terminal {
                             a.theme.fg_muted,
                             Align::Right,
                         )
-                    } else if a.caret_on && a.focus == Focus::Panel(t) && s.y >= start && s.y < start + rows {
-                        a.gfx.fill(R::new(r.x + s.x as f32 * cw, r.y + (s.y - start) as f32 * lh, 2., lh), a.theme.caret)
+                    } else if (a.caret_on || !crate::state::options().terminal.cursor_blink) && a.focus == Focus::Panel(t) && s.y >= start && s.y < start + rows {
+                        let x = r.x + s.x as f32*cw;
+                        let y = r.y + (s.y-start) as f32*lh;
+                        match crate::state::options().terminal.cursor_shape.as_str() {
+                            "block" => a.gfx.fill(R::new(x,y,cw,lh),(a.theme.caret & 0xffffff00)|130),
+                            "underline" => a.gfx.fill(R::new(x,y+lh-2.,cw,2.),a.theme.caret),
+                            _ => a.gfx.fill(R::new(x,y,2.,lh),a.theme.caret)
+                        }
                     }
                 }
                 State::Failed(e) => {
@@ -784,6 +796,7 @@ impl Panel for Terminal {
                 self.new_tab(a, None, None);
                 return true;
             }
+            VK_ESCAPE if !crate::state::options().terminal.escape_to_editor => "\x1b",
             VK_C if m.ctrl => "\x03",
             VK_D if m.ctrl => "\x04",
             VK_L if m.ctrl => "\x0c",

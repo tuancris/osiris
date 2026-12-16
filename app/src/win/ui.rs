@@ -177,7 +177,7 @@ impl TextField {
                 self.anchor = 0;
                 self.caret = self.text.len();
             }
-            VK_C if m.ctrl => {
+            VK_C | VK_INSERT if m.ctrl => {
                 let (a, b) = self.selection();
                 if a != b && !self.password {
                     sys::clipboard_set(hwnd, &self.text[a..b]);
@@ -217,19 +217,22 @@ impl TextField {
 
     /// Byte offset for a click at `x` (relative to the text start) on a line.
     fn offset_in(&self, app: &App, line_start: usize, line_end: usize, x: f32, font: Font) -> usize {
-        let mut best = line_start;
-        let mut p = line_start;
-        while p < line_end {
-            let n = self.next(p);
-            let w = if self.password { app.gfx.measure(&"•".repeat(self.text[line_start..n].chars().count()), font) } else { app.gfx.measure(&self.text[line_start..n], font) };
-            let wp = if self.password { app.gfx.measure(&"•".repeat(self.text[line_start..p].chars().count()), font) } else { app.gfx.measure(&self.text[line_start..p], font) };
-            if x < (w + wp) / 2.0 {
-                return p;
-            }
-            best = n;
-            p = n;
+        // Prefix widths are monotone for ordinary input. Avoid measuring every
+        // prefix on each mouse move when selecting a long path or argument list.
+        if x<=0. {return line_start;}
+        let width=|end:usize| {
+            let prefix=&self.text[line_start..end];
+            if self.password { app.gfx.measure(&"•".repeat(prefix.chars().count()),font) }
+            else { app.gfx.measure(prefix,font) }
+        };
+        let (mut lo,mut hi)=(line_start,line_end);
+        while lo<hi {
+            let mut p=lo+(hi-lo)/2;
+            while !self.text.is_char_boundary(p) { p-=1; }
+            let n=self.next(p);
+            if x<(width(p)+width(n))*0.5 {hi=p;} else {lo=n;}
         }
-        best
+        lo
     }
 
     /// Places the caret for a click in a field painted at `r`.

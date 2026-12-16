@@ -99,6 +99,7 @@ pub struct RunConfigsDialog {
     divider: f32,
     frame: R,
     placed: R,
+    selecting: bool,
     gesture: Option<(u32, f32, f32, R)>,
     ratio: f32,
     split_changed: bool,
@@ -181,6 +182,7 @@ impl RunConfigsDialog {
             previews: vec![],
             frame: R::default(),
             placed: R::default(),
+            selecting: false,
             gesture: None,
             split_changed: false,
             ratio: crate::state::get("run.dialog.split")
@@ -208,6 +210,15 @@ impl RunConfigsDialog {
         d.baseline = d.configs.clone();
         d
     }
+    pub(super) fn text_menu(&mut self,app:&mut App,id:u32,x:f32,y:f32) {
+        if self.picker.is_some() || !self.text_cursor(id) {return;}
+        self.focus=(id-FIELD) as usize;
+        let f=&mut self.fields[self.focus];
+        if f.field.anchor==f.field.caret { f.field.anchor=0; f.field.caret=f.field.text.len(); }
+        let items=["Cut","Copy","Paste","Select All"].iter().enumerate().map(|(i,label)|
+            MenuItem::new(*label,Action::Dialog(480+i as u32)).key(["Ctrl+X","Ctrl+C","Ctrl+V","Ctrl+A"][i])).collect();
+        app.open_menu(items,x,y);
+    }
     fn open_folder(&mut self, kind: String, name: String) {
         self.sel = self.configs.iter().position(|c| c.kind == kind && c.folder == name).unwrap_or(self.sel);
         self.load_fields();
@@ -216,6 +227,7 @@ impl RunConfigsDialog {
         self.folder = Some((kind, name));
     }
     fn load_fields(&mut self) {
+        self.selecting = false;
         self.folder = None;
         self.reveal = true;
         self.fields.clear();
@@ -304,12 +316,25 @@ impl RunConfigsDialog {
             push("$cwd", "Working directory", Control::Text, Some(Browse::Dir), c.cwd.clone(), "Project directory")
         }
         for (key, label) in &OPTIONS[..3] {
-            if c.values.contains_key(*key) {
+            if c.values.contains_key(*key) || (c.kind=="python" && *key=="$envFiles") {
                 push(key, label, Control::Text, Some(Browse::File), value(key), "");
             }
         }
         if !attach_only {
             push("$env", "Environment variables", Control::Text, None, c.env.clone(), "KEY=value; OTHER=value");
+        }
+        if c.kind=="python" {
+            let order=["$name","interpreter","command","mode","script","module","args","$cwd","$env","$envFiles","runnerArgs","$target","$destination","$adapter","$adapterExe","$library"];
+            self.fields.sort_by_key(|f|order.iter().position(|k|*k==f.key).unwrap_or(order.len()));
+            for f in &mut self.fields {
+                match f.key {
+                    "args"=> f.field.placeholder="Script parameters".into(),
+                    "script"=> f.field.placeholder="Script path".into(),
+                    "module"=> f.field.placeholder="Module name".into(),
+                    "command"=> f.browse=Some(Browse::File),
+                    _=>{}
+                }
+            }
         }
     }
     fn store(&mut self) {
@@ -422,7 +447,7 @@ impl RunConfigsDialog {
                 values.insert("script".into(), p.to_string_lossy().into_owned());
             }
         }
-        self.append(RunConfig { name: "Unnamed".into(), kind: t.id.into(), values, ..Default::default() })
+        self.append(RunConfig { name: "Unnamed".into(), kind: t.id.into(), env: if t.id=="python" {"PYTHONUNBUFFERED=1".into()} else {String::new()}, values, ..Default::default() })
     }
 }
 impl Dialog for RunConfigsDialog {
@@ -438,12 +463,16 @@ impl Dialog for RunConfigsDialog {
         if self.parent.is_some() { "Edit Configuration Templates".into() } else { "Run/Debug Configurations".into() }
     }
     fn size(&self) -> (f32, f32) {
-        if self.placed.w > 0. { (self.placed.w, self.placed.h) } else { (860., 592.) }
+        if self.placed.w > 0. { (self.placed.w, self.placed.h) } else { (980., 724.) }
     }
     fn floating(&self) -> Option<R> {
         Some(self.placed)
     }
     fn drag(&mut self, app: &mut App, x: f32, y: f32) {
+        if self.selecting {
+            if let Some(f)=self.fields.get_mut(self.focus) { f.field.click(app,f.r,x,y,true,1); }
+            return;
+        }
         if let Some((id, x0, y0, r)) = self.gesture {
             if id == SPLIT {
                 self.split_changed = true;
@@ -590,7 +619,7 @@ impl Dialog for RunConfigsDialog {
                 app.gfx.text("Modify options  ▾", opt, Font::Ui13Bold, 0x589df6ff, Align::Left);
                 app.hit(opt, Hit::Dialog(13));
                 app.gfx.text(
-                    ty.label,
+                    if ty.id=="python" {"Run"} else {ty.label},
                     R::new(x, body.y + 56., w - 146., 24.),
                     Font::Ui13Bold,
                     t.fg_strong,
@@ -598,6 +627,8 @@ impl Dialog for RunConfigsDialog {
                 );
             }
         }
+        let python=selected && self.configs[self.sel].kind=="python";
+        let mode=self.fields.iter().position(|f|f.key=="mode").filter(|_|python);
         let cap = ((body.h - 140.) / 36.).max(1.) as usize + 1;
         if let Some(group) = self.configs.get(self.sel).filter(|c| selected && c.kind == "compound") {
             app.ui_label(R::new(x, body.y + 50., w, 28.), "Configurations to launch");
@@ -620,19 +651,22 @@ impl Dialog for RunConfigsDialog {
                 );
             }
         } else {
-            self.offset = self.offset.min(self.fields.len().saturating_sub(cap));
+            self.offset = self.offset.min(self.fields.len().saturating_sub(cap+usize::from(mode.is_some())));
         }
-        for (i, f) in self.fields.iter_mut().enumerate().filter(|(i, _)| *i == 0 || *i > self.offset).take(cap) {
+        for (i, f) in self.fields.iter_mut().enumerate() {
+            let row=i-usize::from(mode.is_some_and(|m|i>m));
+            if i!=0 && (row<=self.offset || row>=self.offset+cap) {continue;}
             if templates && i == 0 {
                 app.ui_label(R::new(x, body.y + 11., w, 28.), &self.configs[self.sel].name);
                 continue;
             }
-            let y = body.y + if i == 0 { 11. } else { 84. + (i - self.offset - 1) as f32 * 36. };
-            let lw = 148f32.min(w * 0.42);
+            let y = body.y + if i == 0 { 11. } else { 84. + (row - self.offset - 1) as f32 * 36. };
+            let compact=python && matches!(f.key,"interpreter"|"mode"|"script"|"module"|"args");
+            let lw = if compact {if matches!(f.key,"script"|"module"){120.}else{0.}} else if python && i==0 {68.} else {148f32.min(w*0.42)};
             let id = Hit::Dialog(FIELD + i as u32);
-            let r = R::new(x + lw, y, w - lw - if f.browse.is_some() { 36. } else { 0. }, 28.);
+            let r = R::new(x + lw, y, if python && f.key=="mode" {112.} else {w - lw} - if f.browse.is_some() { 36. } else { 0. }, 28.);
             f.r = r;
-            if f.control != Control::Checkbox {
+            if !compact && f.control != Control::Checkbox {
                 app.ui_label(R::new(x, y, lw - 6., 28.), f.label);
             }
             let v = f.field.text.as_str();
@@ -649,6 +683,8 @@ impl Dialog for RunConfigsDialog {
                             _ => v,
                         },
                     };
+                    let label=if python && f.key=="mode" { if v=="module" {"module"} else {"script"} }
+                        else if python && f.key=="interpreter" && v.is_empty() {"Python - Project interpreter"} else {label};
                     app.ui_combo(r, label, id);
                 }
                 Control::Output(tag) => {
@@ -686,7 +722,7 @@ impl Dialog for RunConfigsDialog {
                 && let Some(Ok(cmd)) = self.previews.get(self.sel)
                 && !cmd.is_empty()
             {
-                let top = body.y + 100. + self.fields.len().saturating_sub(1 + self.offset) as f32 * 36.;
+                let top = body.y + 100. + self.fields.len().saturating_sub(1 + self.offset + usize::from(mode.is_some())) as f32 * 36.;
                 if top + 58. <= body.b() - 52. {
                     let width = w - 20.;
                     let wrap = app.gfx.measure(cmd, Font::Code12) > width && top + 72. <= body.b() - 52.;
@@ -769,6 +805,7 @@ impl Dialog for RunConfigsDialog {
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         self.store();
         self.gesture = None;
+        self.selecting = false;
         if let Some(p) = &mut self.picker {
             // Like a popup: a click elsewhere only closes it.
             if id >= super::typepicker::H_SEARCH {
@@ -820,6 +857,7 @@ impl Dialog for RunConfigsDialog {
                         OPTIONS
                             .iter()
                             .enumerate()
+                            .filter(|(_, (k,_))| c.kind!="python" || *k!="$envFiles")
                             .map(|(i, (k, l))| {
                                 MenuItem::new(*l, Action::Dialog(300 + i as u32)).checked(c.values.contains_key(*k))
                             })
@@ -919,24 +957,58 @@ impl Dialog for RunConfigsDialog {
                             _ => &[("", "Project default"), ("custom", "Custom command")],
                         };
                         self.choices = opts.iter().map(|o| o.0.into()).collect();
-                        app.open_menu(
-                            opts.iter()
-                                .enumerate()
-                                .map(|(j, o)| {
-                                    MenuItem::new(o.1, Action::Dialog(500 + j as u32)).checked(f.field.text == o.0)
-                                })
-                                .collect(),
-                            f.r.x,
-                            f.r.b(),
-                        );
+                        let mut labels: Vec<String>=opts.iter().map(|o|o.1.into()).collect();
+                        if f.control==Control::Interpreter {
+                            let target=self.configs[self.sel].values.get("$target");
+                            if target.is_none_or(String::is_empty) {
+                                if let Some(root)=app.project.as_deref() {
+                                    let default=crate::model::run::python_for(root);
+                                    labels[0]=format!("Project default - {}",default.display());
+                                    let mut paths=vec![default];
+                                    paths.extend([".venv","venv","env",".env"].map(|dir|root.join(dir).join("Scripts/python.exe")));
+                                    for p in paths {
+                                        let path=p.to_string_lossy().into_owned();
+                                        if p.is_file() && !self.choices.contains(&path) {
+                                            labels.push(path.clone()); self.choices.push(path);
+                                        }
+                                    }
+                                }
+                                if !self.choices.contains(&f.field.text) {
+                                    labels.push(f.field.text.clone()); self.choices.push(f.field.text.clone());
+                                }
+                            }
+                        }
+                        let mut menu:Vec<_>=labels.into_iter().enumerate().map(|(j,label)|
+                            MenuItem::new(&label,Action::Dialog(500+j as u32)).checked(f.field.text==self.choices[j])).collect();
+                        if f.control==Control::Interpreter && self.configs[self.sel].values.get("$target").is_none_or(String::is_empty) {
+                            menu.push(MenuItem::new("Browse for Python...",Action::Dialog(490)));
+                        }
+                        app.open_menu(menu,f.r.x,f.r.b());
                     }
-                    _ => f.field.click(app, f.r, x, y, mods().shift, clicks),
+                    _ => {
+                        self.selecting=clicks==1;
+                        f.field.click(app, f.r, x, y, mods().shift, clicks);
+                    }
                 }
             }
             _ => {}
         }
     }
     fn action(&mut self, app: &mut App, id: u32) {
+        if (480..484).contains(&id) {
+            let key=[VK_X,VK_C,VK_V,VK_A][(id-480) as usize];
+            self.key(app,key.0,&Mods{ctrl:true,alt:false,shift:false});
+            return;
+        }
+        self.store();
+        if id==490 {
+            if let Some(path)=super::sys::pick(app.hwnd,false) {
+                let c=&mut self.configs[self.sel];
+                c.values=choose_interpreter(&path.to_string_lossy(),&c.values);
+                self.load_fields();
+            }
+            return;
+        }
         if let Some(&(key, _)) = id.checked_sub(300).and_then(|i| OPTIONS.get(i as usize)) {
             let c = &mut self.configs[self.sel];
             if c.values.remove(key).is_none() {
@@ -1018,7 +1090,9 @@ impl Dialog for RunConfigsDialog {
                 }
                 let visible = ((self.frame.h - 174.) / 36.).max(1.) as usize;
                 if self.fields.len() > 1 {
-                    self.offset = self.focus.saturating_sub(visible);
+                    let row=self.focus-usize::from(self.fields.iter().take(self.focus).any(|f|f.key=="mode") &&
+                        self.configs.get(self.sel).is_some_and(|c|c.kind=="python"));
+                    self.offset = row.saturating_sub(visible);
                 }
                 true
             }
@@ -1098,7 +1172,7 @@ impl App {
             }
             
             let python = crate::model::run::python_for(&project);
-            let just_my_code = !c.values.get("$library").is_some_and(|v| v == "true");
+            let just_my_code = c.values.get("$library").map_or_else(||crate::state::options().debugger.skip_library_code, |v|v!="true");
             match Dap::attach(&c.kind, &c.values, &project, &python, just_my_code, self.ide.breakpoints.clone(), self.notify()) {
                 Ok(d) => {
                     self.note_config_started(c);
@@ -1219,7 +1293,7 @@ impl App {
                 self.notify(),
                 &env,
                 module,
-                !c.values.get("$library").is_some_and(|v| v == "true"),
+                c.values.get("$library").map_or_else(||crate::state::options().debugger.skip_library_code, |v|v!="true"),
                 adapter,
             ) {
                 Ok(d) => {
@@ -1284,4 +1358,44 @@ fn debug_routes_preserve_runtime_and_target(){
     assert!(!debuggable(&c));
     c.values.insert("arguments".into(),"app.dll".into());
     assert!(debuggable(&c));
+}
+
+#[cfg(test)]
+pub(super) fn check_python_dialog(app:&mut App) {
+    let mut d=RunConfigsDialog::new(app);
+    d.add_type(app,by_id("python").unwrap());
+    let path=r"C:\Dự án\odoo\odoo-bin";
+    let i=d.fields.iter().position(|f|f.key=="script").unwrap();
+    d.fields[i].field.set(path);
+    app.open_dialog(Box::new(d));
+    app.paint();
+    let r=app.hit_rect(Hit::Dialog(FIELD+i as u32));
+    let mode=app.hit_rect(Hit::Dialog(FIELD+i as u32-1));
+    assert!(r.w>200. && mode.y==r.y && mode.r()<r.x);
+    app.on_mouse_down(r.x+5.,r.y+10.);
+    app.on_mouse_move(r.r()-5.,r.y+10.);
+    app.on_mouse_up(r.r()-5.,r.y+10.);
+    let ctrl=Mods{ctrl:true,shift:false,alt:false};
+    app.with_dialog(|d,a|assert!(d.key(a,VK_C.0,&ctrl)));
+    assert_eq!(super::sys::clipboard_get(app.hwnd).as_deref(),Some(path));
+    app.on_right_click(r.x+20.,r.y+10.);
+    assert!(app.menu.take().is_some());
+    app.with_dialog(|d,a|{
+        d.action(a,480);
+        d.action(a,482);
+        let d=d.as_any().downcast_mut::<RunConfigsDialog>().unwrap();
+        assert_eq!(d.fields[i].field.text,path);
+        d.store();
+        assert_eq!(d.configs[d.sel].values["script"],path);
+        assert_eq!(d.configs[d.sel].env,"PYTHONUNBUFFERED=1");
+        let j=d.fields.iter().position(|f|f.key=="interpreter").unwrap();
+        d.click(a,FIELD+j as u32,0.,0.,1);
+        let k=d.choices.iter().position(|p|p.contains(".venv")).unwrap();
+        let choice=d.choices[k].clone();
+        d.action(a,500+k as u32);
+        assert_eq!(d.configs[d.sel].values["command"],choice);
+        assert_eq!(d.configs[d.sel].values["script"],path);
+    });
+    app.menu=None;
+    app.close_dialog();
 }

@@ -146,13 +146,15 @@ impl Gfx {
                 f.SetTrimming(&trimming, &sign)?;
                 Ok(f)
             };
-            self.formats.insert(Font::Ui13, mk(&self.ui_family, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            self.formats.insert(Font::Ui13Bold, mk(&self.ui_family, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
-            self.formats.insert(Font::Ui12, mk(&self.ui_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            self.formats.insert(Font::Ui11, mk(&self.ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            self.formats.insert(Font::Ui14, mk(&self.ui_family, 14.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            self.formats.insert(Font::Ui18Bold, mk(&self.ui_family,18.,DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
-            self.formats.insert(Font::Ui15, mk(&self.ui_family, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            let a = &crate::state::options().appearance;
+            let ui = if a.use_custom_font { a.ui_font_size.clamp(8.,32.) } else { 13. };
+            self.formats.insert(Font::Ui13, mk(&self.ui_family, ui + 0.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui13Bold, mk(&self.ui_family, ui + 0.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
+            self.formats.insert(Font::Ui12, mk(&self.ui_family, ui + -1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui11, mk(&self.ui_family, ui + -2.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui14, mk(&self.ui_family, ui + 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
+            self.formats.insert(Font::Ui18Bold, mk(&self.ui_family,ui + 5.,DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
+            self.formats.insert(Font::Ui15, mk(&self.ui_family, ui + 2.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
             code.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -163,7 +165,7 @@ impl Gfx {
             let mut m = DWRITE_TEXT_METRICS::default();
             l.GetMetrics(&mut m)?;
             self.char_w = m.widthIncludingTrailingWhitespace / 10.0;
-            code.SetIncrementalTabStop(self.char_w * 4.0)?;
+            code.SetIncrementalTabStop(self.char_w * crate::state::options().editor.tab_size.clamp(1,16) as f32)?;
             self.formats.insert(Font::Code, code);
             Ok(())
         }
@@ -175,7 +177,13 @@ impl Gfx {
             self.code_family = wide(family).into_iter().chain(Some(0)).collect();
         }
         self.code_size = size.clamp(8.0, 36.0);
-        self.line_h = (self.code_size * spacing.clamp(1.0, 2.5)).round();
+        self.line_h = (self.code_size * spacing).clamp(self.code_size,120.0).round();
+        let a = &crate::state::options().appearance;
+        let family = [a.ui_font_family.as_str(), a.ui_font_fallback.as_str()].into_iter()
+            .filter(|f| a.use_custom_font && !f.is_empty())
+            .chain(["Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI"])
+            .find(|f| family_installed(&self.dwrite,f)).unwrap_or("Segoe UI");
+        self.ui_family = wide(family).into_iter().chain(Some(0)).collect();
         let _ = self.build_formats();
     }
 

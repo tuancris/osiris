@@ -470,6 +470,7 @@ struct Editor {
     chart:Option<usize>,
     result: Option<Arc<QueryResult>>,
     browse: Option<(String, String, String)>,
+    page_size: u64,
     offset: u64,
     requested: u64,
     grid: Grid,
@@ -536,6 +537,7 @@ impl Editor {
             editing:None,set_null:false,keys:vec![],chart:None,
             result: None,
             browse: None,
+            page_size: 500,
             offset: 0,
             requested: 0,
             grid: Grid::default(),
@@ -586,6 +588,10 @@ impl Editor {
             })
         }else{None};
         let page = self.browse.clone().filter(|(_, _, sql)| *sql == text && id == 5);
+        if self.requested==0 {
+            self.page_size = crate::state::get("db.max_rows").and_then(|s|s.parse::<u64>().ok()).unwrap_or(500).clamp(1,10000);
+        }
+        let page_size = self.page_size;
         let offset = self.requested;
         if id == 5 {
             self.result = None;self.keys.clear();
@@ -616,11 +622,11 @@ impl Editor {
                     6 => db.ddl(&s.id, &schema, &table).await.map(Reply::Ddl),
                     5 => {
                         if let Some((schema, table, _)) = page {
-                            db.table_page(&s.id, &schema, &table, None, &[], offset, 500, &cancel)
+                            db.table_page(&s.id, &schema, &table, None, &[], offset, page_size, &cancel)
                                 .await
                                 .map(Reply::Page)
                         } else {
-                            db.execute(&s.id, &text, 500, &cancel).await.map(Reply::Result)
+                            db.execute(&s.id, &text, page_size as usize, &cancel).await.map(Reply::Result)
                         }
                     }
                     19 => db.test_tunnel(&s, ssh_pw).await.map(Reply::Message),
@@ -857,8 +863,8 @@ impl Dialog for Editor {
             {
                 self.requested = match id {
                     16 => 0,
-                    17 => self.offset.saturating_sub(500),
-                    _ => self.offset + 500,
+                    17 => self.offset.saturating_sub(self.page_size),
+                    _ => self.offset + self.page_size,
                 };
                 self.submit(a, 5, String::new(), String::new())
             }
@@ -964,7 +970,7 @@ impl Dialog for Editor {
                         if self.browse.is_some() {
                             self.status = format!(
                                 "Page {}  ·  {} rows  ·  {:.1} ms  ·  Double-click a cell to edit",
-                                self.offset / 500 + 1,
+                                self.offset / self.page_size + 1,
                                 r.rows.len(),
                                 r.elapsed_ms
                             );

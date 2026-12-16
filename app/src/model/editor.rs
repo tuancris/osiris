@@ -66,6 +66,9 @@ pub struct Document {
     /// Bumped on every text change; the highlighter keys its cache on it.
     pub version: u64,
     saved_version: u64,
+    bom: bool,
+    pub disk_stamp: Option<(std::time::SystemTime,u64)>,
+    changed_lines: Vec<bool>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     last_kind: EditKind,
@@ -91,19 +94,24 @@ impl Document {
     }
 
     pub fn open(path: &Path) -> std::io::Result<Self> {
+        let stamp = Self::stamp(path);
         let bytes = std::fs::read(path)?;
         let text = match String::from_utf8(bytes) {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
         };
+        let bom = text.starts_with('\u{feff}');
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
-        Ok(Self::from_text(Some(path.to_path_buf()), &text))
+        let mut d = Self::from_text(Some(path.to_path_buf()), &text);
+        d.bom = bom;
+        d.disk_stamp = stamp;
+        Ok(d)
     }
 
     pub fn from_text(path: Option<PathBuf>, text: &str) -> Self {
         let crlf = text.contains("\r\n");
         let normalized = if crlf { text.replace("\r\n", "\n") } else { text.to_owned() };
-        let indent = detect_indent(&normalized);
+        let indent = if crate::state::options().editor.code_style.detect_indents { detect_indent(&normalized) } else { crate::state::default_indent() };
         Self {
             path,
             rope: Rope::from_str(&normalized),
@@ -114,6 +122,7 @@ impl Document {
             scroll_x: 0.0,
             version: 1,
             saved_version: 1,
+            bom: false, disk_stamp: None, changed_lines: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_kind: EditKind::Other,
@@ -141,13 +150,80 @@ impl Document {
         self.version != self.saved_version
     }
 
+    pub fn stamp(path:&Path) -> Option<(std::time::SystemTime,u64)> {
+        let m = std::fs::metadata(path).ok()?;
+        Some((m.modified().ok()?,m.len()))
+    }
+
+    pub fn sync_disk(&mut self, mut fresh: Self) -> bool {
+        if self.dirty() || self.path != fresh.path { return false; }
+        self.disk_stamp = fresh.disk_stamp;
+        self.bom = fresh.bom;
+        self.crlf = fresh.crlf;
+        if self.rope == fresh.rope { return false; }
+        fresh.caret = self.caret.min(fresh.rope.len_chars());
+        fresh.anchor = self.anchor.min(fresh.rope.len_chars());
+        fresh.scroll_line = self.scroll_line.min((fresh.line_count()-1) as f32);
+        fresh.version = self.version + 1;
+        fresh.saved_version = fresh.version;
+        *self = fresh;
+        true
+    }
+
+    fn clean_on_save(&mut self) {
+        let opt = crate::state::options();
+        let g = &opt.editor.general;
+        let mut edits = Vec::new();
+        let n = self.rope.len_chars();
+        let mut end = n;
+        if g.remove_trailing_blank_lines {
+            let mut i = n;
+            while i > 0 && matches!(self.rope.char(i-1), ' ' | '\t' | '\n') {
+                i -= 1;
+                if self.rope.char(i) == '\n' { end = i+1; }
+            }
+            if i == 0 { end = 0; }
+        }
+        if opt.files.trim_trailing_whitespace {
+            let caret = self.rope.char_to_line(self.caret);
+            let trim = |line| {
+                if g.keep_trailing_on_caret_line && (line == caret || self.extra.iter().any(|c| self.rope.char_to_line(c.caret)==line)) {return;}
+                let start = self.rope.line_to_char(line);
+                if start >= end {return;}
+                let last = start+self.line_len(line);
+                let mut first = last;
+                for c in self.rope.slice(start..last).chars_at(last-start).reversed() {
+                    if !matches!(c,' '|'\t') {break;}
+                    first -= 1;
+                }
+                if first < last { edits.push((first,last,String::new())); }
+            };
+            if g.strip_trailing_scope == "all" { (0..self.line_count()).for_each(trim); }
+            else { self.changed_lines.iter().enumerate().filter_map(|(i,v)|v.then_some(i)).for_each(trim); }
+        }
+        if end < n { edits.push((end,n,String::new())); }
+        else if opt.files.ensure_final_newline && n>0 && self.rope.char(n-1)!='\n' {
+            edits.push((n,n,"\n".into()));
+        }
+        let before = (self.caret,self.anchor);
+        self.replace_ranges(&edits);
+        if edits.last().is_some_and(|e| e.2=="\n") {
+            if before.0==n { self.caret=self.rope.len_chars()-1; }
+            if before.1==n { self.anchor=self.rope.len_chars()-1; }
+        }
+    }
+
     pub fn save(&mut self) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else { return Ok(()) };
+        self.clean_on_save();
         let mut text = self.rope.to_string();
+        if self.bom { text.insert(0,'\u{feff}'); }
         if self.crlf {
             text = text.replace('\n', "\r\n");
         }
         std::fs::write(&path, text)?;
+        self.disk_stamp = Self::stamp(&path);
+        self.changed_lines.clear();
         self.saved_version = self.version;
         Ok(())
     }
@@ -211,6 +287,13 @@ impl Document {
         let removed = self.rope.slice(at..at + remove_len).to_string();
         let first_line = self.rope.char_to_line(at);
         let last_line = self.rope.char_to_line(at + remove_len);
+        let added = insert.matches('\n').count();
+        if self.changed_lines.len() <= last_line { self.changed_lines.resize(last_line+1,false); }
+        if added == 0 && first_line==last_line {
+            self.changed_lines[first_line]=true;
+        } else {
+            self.changed_lines.splice(first_line..=last_line,std::iter::repeat_n(true,added+1));
+        }
         self.rope.remove(at..at + remove_len);
         self.rope.insert(at, insert);
         let ins = insert.chars().count();
@@ -338,6 +421,16 @@ impl Document {
     }
 
     pub fn type_char(&mut self, ch: char) {
+        let keys = &crate::state::options().editor.smart_keys;
+        let enabled = match ch {
+            '"'|'\'' => keys.pair_quotes,
+            '('|')'|'['|']'|'{'|'}' => keys.pair_brackets,
+            _ => true,
+        };
+        if !enabled || (self.has_selection() && !keys.surround_selection) {
+            self.insert(&ch.to_string(), EditKind::Typing);
+            return;
+        }
         let pairs = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')];
         // Typing a closing char right before the same auto-inserted char steps over it.
         if !self.has_selection() && matches!(ch, ')' | ']' | '}' | '"' | '\'') {
@@ -371,6 +464,7 @@ impl Document {
     }
 
     pub fn newline(&mut self) {
+        if !crate::state::options().editor.smart_keys.smart_indent {self.insert("\n",EditKind::Other);return;}
         let (line, col) = self.line_col(self.selection().0);
         let text = self.line_text(line);
         let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
@@ -407,13 +501,14 @@ impl Document {
         // In leading whitespace, remove back to the previous indent stop.
         let unit = self.indent.chars().count().max(1);
         let mut n = 1;
-        if col > 0 && before.chars().all(|c| c == ' ') && !self.indent.starts_with('\t') {
+        let keys = &crate::state::options().editor.smart_keys;
+        if keys.backspace_unindent != "none" && col > 0 && before.chars().all(|c| c == ' ') && !self.indent.starts_with('\t') {
             n = ((col - 1) % unit) + 1;
         }
         let prev = self.rope.char(self.caret - 1);
         let next = (self.caret < self.rope.len_chars()).then(|| self.rope.char(self.caret));
         let pair = matches!((prev, next), ('(', Some(')')) | ('[', Some(']')) | ('{', Some('}')) | ('"', Some('"')) | ('\'', Some('\'')));
-        if pair {
+        if pair && (if matches!(prev,'"'|'\'') {keys.pair_quotes} else {keys.pair_brackets}) {
             self.apply(self.caret - 1, 2, "", EditKind::Delete);
         } else {
             self.apply(self.caret - n, n, "", EditKind::Delete);
@@ -480,6 +575,12 @@ impl Document {
     }
 
     pub fn indent_or_tab(&mut self) {
+        if !self.has_selection() && crate::state::options().editor.smart_keys.tab_out_of_pair &&
+            self.caret>0 && self.caret<self.rope.len_chars() &&
+            matches!((self.rope.char(self.caret-1),self.rope.char(self.caret)),('(',')')|('[',']')|('{','}')|('"','"')|('\'','\'')) {
+            self.move_horizontal(1,false);
+            return;
+        }
         if self.has_selection() && self.selected_lines().0 != self.selected_lines().1 {
             let unit = self.indent.clone();
             self.edit_lines(|l| if l.is_empty() { String::new() } else { format!("{unit}{l}") });
@@ -670,7 +771,7 @@ impl Document {
         let (line, col) = self.line_col(self.caret);
         let text = self.line_text(line);
         let first = text.chars().take_while(|c| c.is_whitespace()).count();
-        let target = if col == first { 0 } else { first };
+        let target = if !crate::state::options().editor.smart_keys.smart_home || col == first { 0 } else { first };
         self.goal_col = None;
         self.set_caret(self.pos(line, target), extend);
     }
@@ -825,6 +926,41 @@ fn detect_indent(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_options_round_trip_unicode_and_undo() {
+        let dir=tempfile::tempdir().unwrap();
+        let p=dir.path().join("example.py");
+        std::fs::write(&p,"\u{feff}keep  \r\n\u{1ec7}  \r\nlast").unwrap();
+        let mut d=Document::open(&p).unwrap();
+        d.caret=d.pos(1,1);
+        d.anchor=d.caret;
+        d.type_char('x');
+        d.doc_end(false);
+        d.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(),"\u{feff}keep  \r\n\u{1ec7}x\r\nlast\r\n");
+        assert!(!d.dirty());
+        d.undo();
+        assert_eq!(d.rope.to_string(),"keep  \n\u{1ec7}x  \nlast");
+        assert!(d.dirty());
+        assert!(!d.sync_disk(Document::open(&p).unwrap()));
+    }
+
+    #[test]
+    fn save_all_lines_and_no_final_newline() {
+        let mut s=ide_core::settings::Settings::default();
+        s.editor.general.strip_trailing_scope="all".into();
+        s.editor.general.keep_trailing_on_caret_line=false;
+        s.editor.general.remove_trailing_blank_lines=true;
+        s.files.ensure_final_newline=false;
+        crate::state::install_options(s);
+        let mut d=Document::from_text(None,"a   \nb \t\n \n\n");
+        d.clean_on_save();
+        assert_eq!(d.rope.to_string(),"a\nb\n");
+        let mut d=Document::from_text(None,"a ");
+        d.clean_on_save();
+        assert_eq!(d.rope.to_string(),"a");
+    }
 
     #[test]
     fn typing_groups_into_one_undo() {

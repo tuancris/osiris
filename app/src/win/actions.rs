@@ -352,6 +352,51 @@ impl App {
     }
 
     /// Right click on a Project view row.
+    fn selected_paths(&self) -> Vec<std::path::PathBuf> {
+        self.rows.get(self.tree_range()).unwrap_or_default().iter().map(|r|r.path.clone()).collect()
+    }
+
+    pub fn copy_tree_paths(&self) {
+        let paths = self.selected_paths();
+        let text = paths.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+        if !text.is_empty() { super::sys::clipboard_set(self.hwnd, &text); }
+    }
+
+    pub fn confirm_tree_delete(&mut self) {
+        let mut paths = self.selected_paths();
+        let Some(root) = self.project.clone() else { return };
+        if paths.is_empty() || paths.iter().any(|p| p == &root || !p.starts_with(&root)) {
+            self.flash("Cannot delete the project root");
+            return;
+        }
+        paths.sort();
+        let mut targets: Vec<std::path::PathBuf> = Vec::new();
+        for path in paths {
+            if targets.last().is_none_or(|p|!path.starts_with(p)) { targets.push(path); }
+        }
+        let name = targets[0].file_name().unwrap_or_default().to_string_lossy();
+        let text = if targets.len()==1 { format!("Permanently delete {name} and its contents?") }
+            else { format!("Permanently delete {} items including {name} and all contents?",targets.len()) };
+        self.open_dialog(Box::new(ConfirmDialog::new("Delete", &text, "Delete", move |app| {
+            if app.project.as_ref()!=Some(&root) { return; }
+            if app.docs.iter().any(|d|d.doc.dirty() && d.doc.path.as_ref().is_some_and(|p|targets.iter().any(|t|p.starts_with(t)))) {
+                app.flash("Save or discard unsaved edits before deleting"); return;
+            }
+            let canonical = root.canonicalize().ok();
+            for p in targets {
+                if !canonical.as_ref().is_some_and(|base|p.parent().and_then(|d|d.canonicalize().ok()).is_some_and(|d|d.starts_with(base))) {
+                    app.flash("Cannot delete outside project"); break;
+                }
+                let result = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                if let Err(e)=result { app.notice("Cannot delete",format!("{}: {e}",p.display()),2,vec![]); break; }
+                for i in (0..app.docs.len()).rev() {
+                    if app.docs[i].doc.path.as_ref().is_some_and(|dp|dp.starts_with(&p)) { app.close_tab(i); }
+                }
+            }
+            app.refresh_tree_keep();
+        })));
+    }
+
     pub fn tree_context_menu(&self, path: &Path, is_dir: bool) -> Vec<MenuItem> {
         let dir = if is_dir { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() };
         let p = path.to_path_buf();
@@ -407,6 +452,12 @@ impl App {
 
     /// Right mouse button: context menus.
     pub fn on_right_click(&mut self, x: f32, y: f32) {
+        if self.menu.is_none() && self.dialog.is_some() && let Some(Hit::Dialog(id))=self.hit_at(x,y) {
+            self.with_dialog(|d,a| {
+                if let Some(run)=d.as_any().downcast_mut::<super::runconfigs::RunConfigsDialog>() { run.text_menu(a,id,x,y); }
+            });
+            return;
+        }
         if self.menu.is_some() || self.dialog.is_some() {
             self.menu = None;
             return;
@@ -435,11 +486,14 @@ impl App {
                 self.open_menu(items, x, y);
             }
             Some(Hit::TreeRow(i)) => {
-                self.tree_sel = i;
+                if !self.tree_range().contains(&i) { self.select_tree_row(i,false); }
                 self.focus = Focus::Tree;
                 if let Some(r) = self.rows.get(i) {
                     let (p, d) = (r.path.clone(), r.is_dir);
-                    let items = self.tree_context_menu(&p, d);
+                    let items = if self.tree_range().count()>1 {
+                        vec![m("Copy Paths",Action::PathCmd("tree.copypath",p.clone())).key("Ctrl+C"),
+                             m("Delete...",Action::PathCmd("tree.delete",p)).key("Delete")]
+                    } else { self.tree_context_menu(&p, d) };
                     self.open_menu(items, x, y);
                 }
             }
@@ -817,28 +871,13 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
             });
         }
         "tree.delete" => {
-            let what = if p.is_dir() { "directory" } else { "file" };
-            let text = format!("Delete {what} \"{}\"?", p.file_name().unwrap_or_default().to_string_lossy());
             super::with_app(|app| {
-                app.open_dialog(Box::new(ConfirmDialog::new("Delete", &text, "Delete", move |app| {
-                    let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-                    match r {
-                        Ok(()) => {
-                            let closing: Vec<usize> = app.docs.iter().enumerate().filter(|(_, d)| d.doc.path.as_ref().is_some_and(|dp| dp.starts_with(&p))).map(|(i, _)| i).collect();
-                            for i in closing.into_iter().rev() {
-                                app.docs.remove(i);
-                            }
-                            app.active = app.active.min(app.docs.len().saturating_sub(1));
-                            app.refresh_tree_keep();
-                        }
-                        Err(e) => app.notice("Cannot delete", format!("{}: {e}", p.display()), 2, vec![]),
-                    }
-                })))
+                if app.selected_paths().contains(&p) { app.confirm_tree_delete(); }
             });
         }
         "tree.copypath" => {
             super::with_app(|app| {
-                super::sys::clipboard_set(app.hwnd, &p.to_string_lossy());
+                if app.selected_paths().contains(&p) { app.copy_tree_paths(); } else { super::sys::clipboard_set(app.hwnd, &p.to_string_lossy()); }
                 app.flash("Path copied");
             });
         }

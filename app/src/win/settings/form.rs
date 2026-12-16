@@ -31,7 +31,7 @@ const ALIASES: &[(&str, &str, Kind)] = &[
     ("editor.completion.autoPopup", "editor.autopopup", Kind::Bool),
     ("general.reopenLastProject", "startup.reopen", Kind::Bool),
     ("general.confirmExit", "exit.confirm", Kind::Bool),
-    ("files.syncOnFocus", "save.on_deactivate", Kind::Bool),
+
     ("general.autoCheckUpdates", "update.auto", Kind::Bool),
     ("vcs.git.executable", "git.path", Kind::Str),
     ("terminal.shellPath", "terminal.shell", Kind::Str),
@@ -178,6 +178,7 @@ pub struct Form {
     /// [global layer, effective with the project layer], as JSON.
     values: [Value; 2],
     staged: Vec<(SettingsScope, &'static str, Value)>,
+    invalid: HashMap<(usize,&'static str),String>,
     fields: HashMap<(usize, &'static str), TextField>,
     field_r: HashMap<&'static str, R>,
     combo_r: HashMap<usize, R>,
@@ -201,6 +202,7 @@ impl Form {
             has_project: project.is_some(),
             values: [Value::Null, Value::Null],
             staged: vec![],
+            invalid: HashMap::new(),
             fields: HashMap::new(),
             field_r: HashMap::new(),
             combo_r: HashMap::new(),
@@ -223,7 +225,7 @@ impl Form {
     }
 
     pub fn dirty(&self) -> bool {
-        !self.staged.is_empty()
+        !self.staged.is_empty() || !self.invalid.is_empty()
     }
 
     pub fn scope(&self, page: &Page) -> SettingsScope {
@@ -269,9 +271,11 @@ impl Form {
 
     /// Writes the staged values. Returns the error of each value the backend refused.
     pub fn apply(&mut self) -> Vec<String> {
+        if !self.invalid.is_empty() {return self.invalid.values().cloned().collect();}
         let mut errors = vec![];
         for (scope, key, v) in std::mem::take(&mut self.staged) {
             if let Err(e) = self.store.set(scope, key, v.clone()) {
+                self.stage(scope, key, v);
                 errors.push(format!("{key}: {e}"));
                 continue;
             }
@@ -289,7 +293,7 @@ impl Form {
         }
         self.reload();
         self.fields.clear();
-        state::settings_changed();
+        state::install_options(self.store.effective());
         errors
     }
 
@@ -316,7 +320,12 @@ impl Form {
         };
         let v = match o {
             Opt::Number { min, max, integer, .. } => {
-                let Ok(n) = text.parse::<f64>() else { return };
+                let id = (scope_ix(scope),key);
+                let Some(n) = text.parse::<f64>().ok().filter(|n|n.is_finite()) else {
+                    self.invalid.insert(id,format!("{key}: enter a valid number"));
+                    return;
+                };
+                self.invalid.remove(&id);
                 let n = n.clamp(*min, *max);
                 if *integer { Value::from(n.round() as i64) } else { serde_json::Number::from_f64(n).map(Value::Number).unwrap_or(Value::Null) }
             }
@@ -733,6 +742,80 @@ mod tests {
 
     /// Every option key is a real `settings.toml` key: setting it to its current value succeeds.
     #[test]
+    fn changed_values_survive_reload() {
+        use SettingsScope::Global;
+        let mut failures = Vec::new();
+        let mut report = String::from("page\tkey\tchecks\n");
+        for page in super::super::spec::pages() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut f = Form::with_dir(tmp.path(), None);
+            let mut cases = vec![];
+            if let Some((k,_,_)) = page.master {
+                cases.push((k, vec![Value::Bool(!f.get_bool(Global,k))]));
+            }
+            for (i, o) in rows(page).into_iter().filter_map(|r| match r {Row::Opt{opt,..}=>Some(opt),_=>None}).enumerate() {
+                let Some(k) = o.key() else {continue};
+                let values = match o {
+                    Opt::Toggle{..} => vec![Value::Bool(!f.get_bool(Global,k))],
+                    Opt::Select{options,..} => (0..options.len()).map(|j| {
+                        f.action(page,PICK+i as u32*100+j as u32);
+                        f.get(Global,k)
+                    }).collect(),
+                    Opt::Number{min,max,integer,..} => [*min,*max].into_iter().map(|n|
+                        if *integer {Value::from(n as i64)} else {Value::from(n)}).collect(),
+                    Opt::List{..} => vec![serde_json::json!(["abc","xyz"])],
+                    _ => vec![Value::from("example")],
+                };
+                cases.push((k,values));
+            }
+            for (key,values) in cases {
+                report.push_str(&format!("{}\t{}\t{}\n",page.id,key,values.len()));
+                for v in values {
+                    let result = f.store.set(Global,key,v.clone());
+                    let saved = serde_json::to_value(f.store.reload()).unwrap();
+                    let got = lookup(&saved,key);
+                    if result.is_err() || !(got==Some(&v) || v.as_f64().is_some_and(|n|
+                        got.and_then(Value::as_f64).is_some_and(|x|(n-x).abs()<0.0001))) {
+                        failures.push(format!("{key} {v}: {:?} => {got:?}",result.err()));
+                    }
+                }
+            }
+        }
+        if let Some(path)=std::env::var_os("OSIRIS_SETTINGS_REPORT") {std::fs::write(path,report).unwrap();}
+        assert!(failures.is_empty(),"{}",failures.join("\n"));
+    }
+
+    #[test]
+    fn apply_changes_editor_behavior_and_respects_scope() {
+        use crate::model::editor::Document;
+        let dir=tempfile::tempdir().unwrap();
+        let root=tempfile::tempdir().unwrap();
+        let mut f=Form::with_dir(dir.path(),Some(root.path()));
+        f.stage(SettingsScope::Global,"editor.smartKeys.pairQuotes",false.into());
+        f.stage(SettingsScope::Project,"editor.insertSpaces",false.into());
+        f.stage(SettingsScope::Global,"editor.smartKeys.smartHome",false.into());
+        f.stage(SettingsScope::Global,"editor.smartKeys.pairBrackets",false.into());
+        f.stage(SettingsScope::Global,"editor.smartKeys.smartIndent",false.into());
+        f.stage(SettingsScope::Global,"files.autoSave",false.into());
+        f.stage(SettingsScope::Global,"files.syncOnFocus",true.into());
+        assert!(state::options().editor.smart_keys.pair_quotes);
+        assert_eq!(f.apply(),Vec::<String>::new());
+        assert_eq!(state::default_indent(),"\t");
+        assert!(!state::options().files.auto_save && state::options().files.sync_on_focus);
+        let mut d=Document::empty();
+        d.type_char('"');
+        d.type_char('(');
+        d.newline();
+        assert_eq!(d.rope.to_string(),"\"(\n");
+        let mut d=Document::from_text(None,"  test");
+        d.doc_end(false);
+        d.home(false);
+        assert_eq!(d.caret,0);
+        f.stage(SettingsScope::Global,"editor.tabSize","invalid".into());
+        assert!(!f.apply().is_empty() && f.dirty());
+    }
+
+    #[test]
     fn every_option_key_is_accepted_by_the_backend() {
         let dir = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(dir.path(), None);
@@ -820,7 +903,10 @@ mod tests {
         f.fields.insert((0, key), TextField::new("abc"));
         f.commit_field(page, key);
         assert_eq!(f.get(SettingsScope::Global, key), Value::from(max as i64), "an unparsable number is not staged");
-        let _ = min;
+        assert!(!f.apply().is_empty() && f.dirty());
+        f.fields.insert((0,key), TextField::new(min.to_string()));
+        f.commit_field(page,key);
+        assert!(f.invalid.is_empty());
         let page: &'static Page = super::super::spec::pages().find(|p| rows(p).iter().any(|r| matches!(r, Row::Opt { opt: Opt::List { .. }, .. }))).unwrap();
         let key = rows(page).into_iter().find_map(|r| match r { Row::Opt { opt: Opt::List { key, .. }, .. } => Some(*key), _ => None }).unwrap();
         f.fields.insert((0, key), TextField::new(" a ; b;; c "));

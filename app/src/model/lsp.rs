@@ -1104,7 +1104,9 @@ fn unescape_md(s: &str) -> String {
 /// Completion candidates for what's typed, IDEA-style: prefix matches first,
 /// then camel/underscore-hump and subsequence matches.
 pub fn filter_completions(items: &[Completion], prefix: &str) -> Vec<usize> {
-    let p: Vec<char> = prefix.to_lowercase().chars().collect();
+    let opt = &crate::state::options().editor.completion;
+    let lower = prefix.to_lowercase();
+    let p: Vec<char> = lower.chars().collect();
     let mut scored: Vec<(i32, usize)> = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let name = it.filter.to_lowercase();
@@ -1112,14 +1114,22 @@ pub fn filter_completions(items: &[Completion], prefix: &str) -> Vec<usize> {
             scored.push((0, i));
             continue;
         }
-        if name.starts_with(prefix.to_lowercase().as_str()) {
+        if opt.match_case {
+            let mut chars = it.filter.chars();
+            if opt.case_sensitivity == "first" {
+                if !chars.any(|x| Some(x) == prefix.chars().next()) { continue; }
+            } else if !prefix.chars().all(|c| chars.any(|x| x == c)) { continue; }
+        }
+        if name.starts_with(&lower) {
             let exact_case = it.filter.starts_with(prefix) as i32;
             scored.push((100_000 + exact_case * 1000, i));
         } else if let Some(s) = crate::model::fuzzy_score(&name, &p) {
             scored.push((s, i));
         }
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| items[a.1].sort.cmp(&items[b.1].sort)).then_with(|| items[a.1].label.len().cmp(&items[b.1].label.len())));
+    if opt.sort_alphabetically {
+        scored.sort_by(|a,b| items[a.1].label.cmp(&items[b.1].label));
+    } else { scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| items[a.1].sort.cmp(&items[b.1].sort)).then_with(|| items[a.1].label.len().cmp(&items[b.1].label.len()))); }
     scored.into_iter().map(|(_, i)| i).collect()
 }
 

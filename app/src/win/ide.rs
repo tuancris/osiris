@@ -227,6 +227,10 @@ impl App {
 
     /// Typed-character hook: refilter or trigger completion.
     pub fn on_typed(&mut self, ch: char) {
+        if !crate::state::options().editor.completion.auto_popup && self.ide.comp.is_none() {
+            self.lsp_sync();
+            return;
+        }
         let triggers = self.doc().and_then(|d| d.doc.path.as_deref()).and_then(lsp::language_id).and_then(|l| self.ide.lsp.get(l)).map(|l| l.triggers.clone()).unwrap_or_default();
         if triggers.contains(&ch) {
             self.ide.comp = None;
@@ -349,12 +353,16 @@ impl App {
                         self.goto(&p, line, 0);
                         self.ide.exec_line = Some((p, line));
                     }
-                    self.bottom_tool = Some(Tool::Debug);
-                    self.raise();
+                    let opts=crate::state::options();
+                    if opts.debugger.show_on_breakpoint { self.bottom_tool = Some(Tool::Debug); }
+                    if opts.debugger.focus_app_on_breakpoint { self.raise(); }
                 }
                 dap::Event::Continued => self.ide.exec_line = None,
                 dap::Event::Ended => {
                     self.ide.exec_line = None;
+                    if crate::state::options().debugger.hide_on_termination && self.bottom_tool==Some(Tool::Debug) {
+                        self.hide_tool(Tool::Debug);
+                    }
                     self.flash("Debug session ended");
                 }
                 dap::Event::Error(m) => self.flash(m),

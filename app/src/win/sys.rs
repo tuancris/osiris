@@ -12,6 +12,14 @@ use std::path::PathBuf;
 
 const CF_UNICODETEXT: u32 = 13;
 
+#[cfg(test)]
+thread_local! { static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
+pub fn clipboard_get(_: HWND) -> Option<String> { TEST_CLIPBOARD.with(|c| c.borrow().clone()) }
+#[cfg(test)]
+pub fn clipboard_set(_: HWND, text: &str) { TEST_CLIPBOARD.with(|c| *c.borrow_mut()=Some(text.to_owned())); }
+
+#[cfg(not(test))]
 pub fn clipboard_get(hwnd: HWND) -> Option<String> {
     unsafe {
         OpenClipboard(Some(hwnd)).ok()?;
@@ -32,6 +40,7 @@ pub fn clipboard_get(hwnd: HWND) -> Option<String> {
     }
 }
 
+#[cfg(not(test))]
 pub fn clipboard_set(hwnd: HWND, text: &str) {
     let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();
     unsafe {

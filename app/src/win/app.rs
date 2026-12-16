@@ -84,11 +84,12 @@ pub enum Hit {
     OtherPane(usize),
     SearchTab(usize),
     DebugButton(usize),
-    DebugSession(usize),DebugConsole(bool),RunTab(usize),
+    DebugSession(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunPage(usize),
     Tab(usize),
     TabClose(usize),
     EditorText,
     EditorVScroll,
+    ConsoleVScroll,
     BottomRerun,
     BottomStop,
     Console,
@@ -153,6 +154,7 @@ pub enum Drag {
     SplitRight { x0: f32, w0: f32 },
     Panel(Tool),
     Dialog,
+    ConsoleThumb { grab: f32 },
     VThumb { y0: f32, s0: f32 },
 }
 
@@ -226,6 +228,7 @@ pub struct App {
     pub tree: Option<Node>,
     pub rows: Vec<Row>,
     pub tree_sel: usize,
+    pub tree_anchor: Option<usize>,
     pub tree_scroll: f32,
     pub branch: Option<String>,
     pub git_colors:HashMap<PathBuf,u32>,
@@ -275,10 +278,13 @@ pub struct App {
     pub runner: Runner,
     pub debug_console:bool,
     pub run_tab:usize,
+    pub run_page:usize,
+    pub run_horizontal:f32,
     pub closed_history:std::collections::VecDeque<(PathBuf,std::collections::VecDeque<(String,ropey::Rope)>)>,
     pub sessions:Vec<Runner>,
     pub past_runs:Vec<(String,Arc<Vec<(crate::model::run::Stream,String)>>)> ,
     pub terminal: Runner,
+    pub console_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
     pub console_follow: bool,
 
@@ -292,6 +298,8 @@ pub struct App {
     pub files_ready: bool,
 
     pub caret_on: bool,
+    pub last_input: Option<std::time::Instant>,
+    disk_updates: Option<std::sync::mpsc::Receiver<(u64,Option<(std::time::SystemTime,u64)>,Document)>>,
     pub last_click: (Instant, f32, f32, u32),
     pub last_shift: Option<Instant>,
     pub editor_rect: R,
@@ -314,6 +322,7 @@ impl App {
             tree: None,
             rows: Vec::new(),
             tree_sel: 0,
+            tree_anchor: None,
             tree_scroll: 0.0,
             branch: None, git_colors: HashMap::new(),
             docs: Vec::new(),
@@ -346,8 +355,9 @@ impl App {
             pressed: None,
             drag: Drag::None,
             mouse: (0.0, 0.0),
-            debug_console:false,run_tab:0,closed_history:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
+            debug_console:false,run_tab:0,run_page:0,run_horizontal:0.,closed_history:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
             terminal: Runner::new(),
+            console_thumb: (0., 0., 0.),
             console_scroll: 0.0,
             console_follow: true,
 
@@ -358,7 +368,7 @@ impl App {
             popup: None,
             files: Arc::default(),
             files_ready: false,
-            caret_on: true,
+            caret_on: true, last_input: None, disk_updates: None,
             last_click: (Instant::now(), -100.0, -100.0, 0),
             last_shift: None,
             editor_rect: R::default(),
@@ -398,13 +408,15 @@ impl App {
         self.update_title();
     }
 
-    fn update_title(&self) {
+    pub fn update_title(&self) {
         let mut t = String::new();
         if let Some(p) = &self.project {
             t.push_str(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             if let Some(d) = self.doc() {
                 t.push_str(" – ");
-                t.push_str(&d.tab_title(self));
+                if crate::state::options().appearance.full_path_in_title && let Some(path)=&d.doc.path {
+                    t.push_str(&path.to_string_lossy());
+                } else { t.push_str(&d.tab_title(self)); }
             }
             t.push_str(" – ");
         }
@@ -429,6 +441,8 @@ impl App {
             super::agents::hub::shutdown();
         }
         self.project = Some(dir.clone());
+        crate::state::load_options(Some(&dir));
+        self.apply_editor_font();
         self.find_scope = None;
         for tool in super::panels::EXTRA { self.panels.remove(&tool); }
         for tool in [Tool::DatabaseOutput, Tool::PythonConsole, Tool::PythonPackages, Tool::UnitTests] {
@@ -440,7 +454,7 @@ impl App {
         self.ide.lsp_failed.clear();
         self.ide.nav_events.clear();
         self.panels.retain(|_, p| !p.as_any().is::<super::panels::Nav>());
-        self.tree_sel = 0;
+        self.tree_anchor = None; self.tree_sel = 0;
         self.tree_scroll = 0.0;
         self.popup=None;self.closed_history.clear();self.stop_runs();self.stop_debug_sessions();self.sessions.clear();self.runner=Runner::new();self.past_runs.clear();self.debug_console=false;self.run_tab=0;self.annotation=None;self.split=None;
         self.docs.clear();
@@ -458,7 +472,19 @@ impl App {
         crate::state::remember_project(&dir);
     }
 
+    pub fn tree_range(&self) -> std::ops::RangeInclusive<usize> {
+        let anchor = self.tree_anchor.unwrap_or(self.tree_sel);
+        anchor.min(self.tree_sel)..=anchor.max(self.tree_sel)
+    }
+
+    pub fn select_tree_row(&mut self, i: usize, extend: bool) {
+        self.tree_anchor = extend.then_some(self.tree_anchor.unwrap_or(self.tree_sel));
+        self.tree_sel = i;
+        self.scroll_tree_to_sel();
+    }
+
     pub fn refresh_rows(&mut self) {
+        self.tree_anchor = None;
         self.rows = self.tree.as_ref().map(|t| t.rows()).unwrap_or_default();
         if self.tree_sel >= self.rows.len() {
             self.tree_sel = self.rows.len().saturating_sub(1);
@@ -504,7 +530,7 @@ impl App {
         if let Some(t) = self.tree.as_mut() {
             walk(t, true);
         }
-        self.tree_sel = 0;
+        self.tree_anchor = None; self.tree_sel = 0;
         self.refresh_rows();
     }
 
@@ -528,7 +554,7 @@ impl App {
         }
         self.refresh_rows();
         if let Some(i) = self.rows.iter().position(|r| r.path == p) {
-            self.tree_sel = i;
+            self.tree_anchor = None; self.tree_sel = i;
             self.left_tool = Some(Tool::Project);
             self.scroll_tree_to_sel();
         }
@@ -609,7 +635,11 @@ impl App {
             if doc.rope.len_bytes()<=512*1024{snapshots.push_front((local_time(),doc.rope.clone()));snapshots.truncate(8);}
             let od = OpenDoc { secondary:self.tab_group(),snapshots,blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
             // IDEA opens a new tab right after the current one.
-            let at = if self.docs.is_empty() { 0 } else { self.active + 1 };
+            let tabs = &crate::state::options().editor.tabs;
+            let at = if tabs.sort_alphabetically {
+                let key = od.doc.title().to_lowercase();
+                self.docs.iter().position(|d| d.doc.title().to_lowercase()>key).unwrap_or(self.docs.len())
+            } else if tabs.open_at_end || self.docs.is_empty() { self.docs.len() } else { self.active + 1 };
             self.docs.insert(at, od);
             self.active = at;
         }
@@ -636,13 +666,52 @@ impl App {
         }
         if self.active >= self.docs.len() {
             self.active = self.docs.len().saturating_sub(1);
-        } else if i < self.active {
+        } else if i < self.active || (i==self.active && i>0 && crate::state::options().editor.tabs.activate_on_close=="left") {
             self.active -= 1;
         }
         if self.docs.is_empty() {
             self.focus = Focus::Tree;
         }
         self.update_title();
+    }
+
+    pub fn check_external_files(&mut self) {
+        self.disk_updates = None;
+        if !crate::state::options().files.sync_on_focus {return;}
+        let files: Vec<_> = self.docs.iter().filter(|d| !d.doc.dirty()).filter_map(|d|
+            Some((d.doc.path.clone()?,d.doc.version,d.doc.disk_stamp))
+        ).collect();
+        if files.is_empty(){return;}
+        let notify = self.notify();
+        let (tx,rx) = std::sync::mpsc::sync_channel(1);
+        self.disk_updates = Some(rx);
+        std::thread::spawn(move || {
+            for (path,version,stamp) in files {
+                if let Some(current) = Document::stamp(&path)
+                    && Some(current) != stamp && current.1 <= 64*1024*1024
+                    && let Ok(doc) = Document::open(&path)
+                {
+                    if tx.send((version,stamp,doc)).is_err(){return;}
+                    notify();
+                }
+            }
+        });
+    }
+
+    pub fn poll_disk(&mut self) {
+        while let Some((version,stamp,mut fresh)) = self.disk_updates.as_ref().and_then(|r|r.try_recv().ok()) {
+            if !crate::state::options().files.sync_on_focus {continue;}
+            if let Some(d) = self.docs.iter_mut().find(|d| d.doc.path==fresh.path)
+                && d.doc.version==version && d.doc.disk_stamp==stamp && !d.doc.dirty()
+            {
+                fresh.indent = d.doc.indent.clone();
+                if d.doc.sync_disk(fresh) {
+                    d.hl = Highlights::compute(&d.lang,&d.doc.rope,d.doc.version);
+                    d.blame = None;
+                    self.lsp_sync();
+                }
+            }
+        }
     }
 
     pub fn save_all(&mut self) {
@@ -659,6 +728,8 @@ impl App {
         if !failed.is_empty() {
             super::sys::warn(self.hwnd, "Osiris", &format!("Could not save:\n{}", failed.join("\n")));
         }
+        self.rehighlight();
+        if !self.ide.lsp.is_empty() {self.lsp_sync();}
         self.lsp_saved();
         if self.branch.is_some() && self.left_tool==Some(Tool::Commit){
             self.with_panel(Tool::Commit,|p,a|p.opened(a));
@@ -742,8 +813,77 @@ impl App {
         self.runner.stop();
         for s in &self.sessions{s.stop();}
     }
+    pub fn close_run(&mut self, index: usize, confirmed: bool) {
+        let live = self.sessions.len();
+        if index > live + self.past_runs.len() { return; }
+        if index <= live {
+            let run = if index == 0 { &self.runner } else { &self.sessions[index-1] };
+            if run.is_running() && !confirmed {
+                let console = run.console.clone();
+                let msg = format!("Stop '{}' and close its console?", console.lock().title);
+                self.open_dialog(Box::new(super::dialogs::ConfirmDialog::new("Close Run", &msg, "Stop and Close", move |app| {
+                    let pos = std::iter::once(&app.runner).chain(&app.sessions)
+                        .position(|r| Arc::ptr_eq(&r.console, &console));
+                    if let Some(i) = pos { app.close_run(i, true); }
+                })));
+                return;
+            }
+            run.stop();
+            if index != 0 {
+                self.sessions.remove(index-1);
+            } else if live > 0 {
+                self.runner = self.sessions.remove(0);
+            } else {
+                self.runner = Runner::new();
+                if !self.past_runs.is_empty() {
+                    let (title, lines) = self.past_runs.remove(0);
+                    let mut c = self.runner.console.lock();
+                    c.title = title;
+                    c.lines = Arc::unwrap_or_clone(lines);
+                }
+            }
+        } else {
+            self.past_runs.remove(index-live-1);
+        }
+        if self.run_tab == index {
+            self.run_tab = 0;
+            self.run_horizontal = 0.;
+            self.run_page = 0;
+            self.console_follow = true;
+        } else if self.run_tab > index {
+            self.run_tab -= 1;
+        }
+        self.console_links.clear();
+    }
+
+    pub fn rerun_console(&mut self) {
+        let title = if self.run_tab == 0 {
+            self.runner.console.lock().title.clone()
+        } else if let Some((name,_)) = self.past_runs.get(self.run_tab.saturating_sub(1+self.sessions.len())) {
+            name.clone()
+        } else { return };
+        let Some(project) = self.project.as_ref() else { return };
+        let name = title.strip_suffix(" (tail)").unwrap_or(&title);
+        let configs = crate::model::runconfig::load(Some(project));
+        let mut matches = configs.iter().enumerate().filter(|(_,c)|c.name==name);
+        let config = matches.next().map(|(i,_)|i);
+        if matches.next().is_some() || (config.is_none() && name != self.run_title()) {
+            self.flash("Select the original run configuration first");
+            return;
+        }
+        if self.run_live(name) && (self.run_tab != 0 || !self.runner.is_running()) {
+            self.flash("Switch to the running console to restart it");
+            return;
+        }
+        if self.run_tab == 0 && self.runner.is_running() {
+            self.runner.stop();
+            self.runner = Runner::new();
+        }
+        if let Some(i) = config { self.run_config(i,false); } else { self.run_current(); }
+    }
+
     pub fn archive_run(&mut self){
-        self.run_tab=0;self.console_follow=true;
+        self.run_tab=0;self.run_page=0;self.run_horizontal=0.;self.console_follow=true;
         self.sessions.retain(|s|s.is_running());
         if self.runner.is_running(){
             self.sessions.push(std::mem::replace(&mut self.runner,Runner::new()));
