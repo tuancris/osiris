@@ -119,8 +119,10 @@ pub fn run(initial: Option<PathBuf>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-        let big = sys::icon_from_ico(ICO, 32).unwrap_or_default();
-        let small = sys::icon_from_ico(ICO, 16).unwrap_or_default();
+        // System metrics give DPI-correct sizes (e.g. 40/20 px at 125%), so the taskbar
+        // and title bar get a crisp bitmap instead of a scaled 32/16 one.
+        let big = sys::icon_from_ico(ICO, GetSystemMetrics(SM_CXICON).max(32)).unwrap_or_default();
+        let small = sys::icon_from_ico(ICO, GetSystemMetrics(SM_CXSMICON).max(16)).unwrap_or_default();
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -149,6 +151,10 @@ pub fn run(initial: Option<PathBuf>) {
             None,
         )
         .expect("CreateWindowExW");
+        // The taskbar asks the window first (WM_GETICON). Without this it falls back to the
+        // shell's cached icon for osiris.exe, which keeps showing an old icon after an update.
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
         let dpi = GetDpiForWindow(hwnd) as f32;
         let gfx = gfx::Gfx::new(hwnd, dpi).expect("Direct2D");
         let dark = match crate::state::get("theme").as_deref() {

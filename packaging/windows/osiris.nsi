@@ -30,6 +30,9 @@ Section "Install"
   ; Close a running copy so the exe can be replaced (in-place update).
   nsExec::Exec 'taskkill /F /IM osiris.exe'
   SetOutPath "$INSTDIR"
+  ; Leftovers from earlier manual updates.
+  Delete "$INSTDIR\osiris.exe.bak"
+  Delete "$INSTDIR\osiris.previous"
   File "${ROOT}\target\release\osiris.exe"
   ; Large tree-sitter grammars, mapped on demand (build with --features split-grammars).
   File "${ROOT}\target\release\osiris_grammars.dll"
@@ -48,6 +51,9 @@ Section "Install"
   WriteRegStr HKCU "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINST}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
+  ; Drop the shell's cached icon for osiris.exe so Start, taskbar and desktop show the new one.
+  nsExec::Exec 'ie4uinit.exe -show'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Uninstall"
