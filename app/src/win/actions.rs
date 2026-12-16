@@ -129,6 +129,7 @@ impl App {
                     m("Paste", Action::Menu(PASTE)).key("Ctrl+V").enabled(has_doc),
                     MenuItem::sep(),
                     m("Find…", Action::Menu(FIND)).key("Ctrl+F").enabled(has_doc),
+                    m("Replace…", Action::Cmd("edit.replace")).key("Ctrl+R").enabled(has_doc),
                     m("Find in Files…", Action::Tool(Tool::Find)).key("Ctrl+Shift+F"),
                     MenuItem::sep(),
                     m("Select All", Action::Menu(SELECT_ALL)).key("Ctrl+A").enabled(has_doc),
@@ -159,6 +160,10 @@ impl App {
                 vec![
                     m("Search Everywhere", Action::Cmd("search.everywhere")).key("Double Shift"),
                     m("File…", Action::Menu(GOTO_FILE)).key("Ctrl+Shift+N"),
+                    m("Line:Column…", Action::Cmd("goto.line")).key("Ctrl+G").enabled(has_doc),
+                    m("Back", Action::Cmd("nav.back")).key("Ctrl+Alt+Left").enabled(self.nav.can(true)),
+                    m("Forward", Action::Cmd("nav.forward")).key("Ctrl+Alt+Right").enabled(self.nav.can(false)),
+                    MenuItem::sep(),
                     m("Declaration or Usages", Action::Cmd("goto.declaration")).key("Ctrl+B").enabled(has_doc),
                     m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7").enabled(has_doc),
                     m("File Structure", Action::Tool(Tool::Structure)).key("Alt+7"),
@@ -175,10 +180,15 @@ impl App {
                     m("Comment with Line Comment", Action::Menu(COMMENT)).key("Ctrl+/").enabled(has_doc),
                     m("Move Line Up", Action::Cmd("code.lineup")).key("Alt+Shift+Up").enabled(has_doc),
                     m("Move Line Down", Action::Cmd("code.linedown")).key("Alt+Shift+Down").enabled(has_doc),
+                    m("Reformat Code", Action::Cmd("code.reformat")).key("Ctrl+Alt+L").enabled(has_doc),
                     MenuItem::sep(),
                     m("Inspect Code…", Action::Tool(Tool::InspectionResults)),
                     m("Locate Duplicates…", Action::Tool(Tool::Duplicates)),
                 ],
+            ),
+            MenuItem::sub(
+                "Refactor",
+                vec![m("Rename…", Action::Cmd("refactor.rename")).key("Shift+F6").enabled(has_doc)],
             ),
             MenuItem::sub(
                 "Run",
@@ -194,6 +204,10 @@ impl App {
                     m("Step Into", Action::Cmd("debug.into")).key("F7"),
                     m("Step Out", Action::Cmd("debug.out")).key("Shift+F8"),
                     m("Resume Program", Action::Cmd("debug.resume")).key("F9"),
+                    m("Pause Program", Action::Cmd("debug.pause")).enabled(self.ide.dap.is_some()),
+                    MenuItem::sep(),
+                    m("Evaluate Expression…", Action::Cmd("debug.evaluate")).key("Alt+F8").enabled(self.ide.dap.is_some()),
+                    m("Add to Watches…", Action::Cmd("debug.watch")).enabled(self.ide.dap.is_some()),
                 ],
             ),
             MenuItem::sub(
@@ -312,6 +326,9 @@ impl App {
             m("Go to Declaration or Usages", Action::Cmd("goto.declaration")).key("Ctrl+B"),
             m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7"),
             m("Quick Documentation", Action::Cmd("code.quickdoc")).key("Ctrl+Q"),
+            MenuItem::sub("Refactor", vec![m("Rename…", Action::Cmd("refactor.rename")).key("Shift+F6")]),
+            m("Reformat Code", Action::Cmd("code.reformat")).key("Ctrl+Alt+L"),
+            m("Show Context Actions", Action::Cmd("code.actions")).key("Alt+Enter"),
             m("Annotate with Git Blame",Action::Cmd("edit.blame")),
             m("Resolve Conflicts…",Action::Cmd("edit.resolve")),
             m("Local History",Action::Cmd("edit.history")),
@@ -402,6 +419,18 @@ impl App {
             }
             Some(Hit::EditorText) => {
                 self.focus = Focus::Editor;
+                // Right click on a breakpoint: edit its condition, as IDEA's breakpoint balloon does.
+                if x < self.text_x - 4.0 && x > self.text_x - 26.0
+                    && let Some(p) = self.pos_at(self.text_x, y)
+                    && let Some(od) = self.doc()
+                    && let Some(path) = od.doc.path.clone()
+                {
+                    let line = od.doc.rope.char_to_line(p);
+                    if self.ide.breakpoints.get(&path).is_some_and(|s| s.contains(&line)) {
+                        self.breakpoint_condition_dialog(path, line);
+                        return;
+                    }
+                }
                 let items = self.editor_context_menu();
                 self.open_menu(items, x, y);
             }
@@ -501,6 +530,9 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 app.git_stream(&refs);
             });
         }
+        Action::CodeAction(i) => {
+            super::with_app(|app| app.run_code_action(i));
+        }
         Action::Thread(id)=>{super::with_app(|a|a.debug_cmd(|d|d.select_thread(id)));}
         Action::Cmd(c) => run_cmd(hwnd, c),
         Action::PathCmd(c, p) => run_path_cmd(hwnd, c, p),
@@ -582,6 +614,30 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         }
         "debug.out" => {
             super::with_app(|app| app.debug_cmd(|d| d.step_out()));
+        }
+        "edit.replace" => {
+            super::with_app(|app| app.open_find(true));
+        }
+        "refactor.rename" => {
+            super::with_app(|app| app.rename_dialog());
+        }
+        "code.actions" => {
+            super::with_app(|app| app.request_code_actions());
+        }
+        "code.reformat" => {
+            super::with_app(|app| app.reformat());
+        }
+        "goto.line" => {
+            super::with_app(|app| app.goto_line_dialog());
+        }
+        "nav.back" | "nav.forward" => {
+            super::with_app(|app| app.nav_go(c == "nav.back"));
+        }
+        "debug.pause" => {
+            super::with_app(|app| app.debug_cmd(|d| d.pause()));
+        }
+        "debug.evaluate" | "debug.watch" => {
+            super::with_app(|app| app.evaluate_dialog(c == "debug.watch"));
         }
         "debug.resume" => {
             super::with_app(|app| app.debug_cmd(|d| d.resume()));

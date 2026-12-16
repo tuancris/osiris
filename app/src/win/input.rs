@@ -50,7 +50,7 @@ impl App {
     }
 
     /// Caret position for a point in the editor.
-    fn pos_at(&self, x: f32, y: f32) -> Option<usize> {
+    pub(super) fn pos_at(&self, x: f32, y: f32) -> Option<usize> {
         let d = &self.doc()?.doc;
         let body = self.editor_rect;
         if body.w <= 0. || body.h <= 0. { return None; }
@@ -322,7 +322,7 @@ impl App {
                     self.accept_popup();
                 }
             }
-            Some(Hit::FindBar) => self.focus = Focus::Find,
+            Some(h @ (Hit::FindBar | Hit::FindReplace)) => self.click_find(h, x, y, clicks),
             _ => {}
         }
         Command::Repaint
@@ -439,10 +439,14 @@ impl App {
             Some(Hit::ProjExpand) => self.expand_one_level(),
             Some(Hit::ProjCollapse) => self.collapse_all(),
             Some(Hit::TabClose(i)) => self.close_tab(i),
-            Some(Hit::FindClose) => {
-                self.find = None;
-                self.focus = Focus::Editor;
+            Some(Hit::FindClose) => self.close_find(),
+            Some(Hit::ConsoleLink(i)) => {
+                if let Some((p, line)) = self.console_links.get(i as usize).cloned() {
+                    self.goto(&p, line, 0);
+                    self.ensure_caret_visible();
+                }
             }
+            Some(h @ (Hit::FindOpt(_) | Hit::FindAct(_))) => self.click_find(h, x, y, 1),
             Some(Hit::StatusSep) => {
                 if let Some(od) = self.doc_mut() {
                     od.doc.crlf = !od.doc.crlf;
@@ -745,6 +749,10 @@ impl App {
                 self.debug_cmd(|d| d.step_out());
                 return (Command::Repaint, true);
             }
+            (false, false, true, VK_F8) if !self.docs.is_empty() || self.ide.dap.is_some() => {
+                self.evaluate_dialog(false);
+                return (Command::Repaint, true);
+            }
             (false, false, false, VK_F9) if self.ide.dap.is_some() => {
                 self.debug_cmd(|d| d.resume());
                 return (Command::Repaint, true);
@@ -779,6 +787,22 @@ impl App {
             }
             (false, false, true, VK_F7) if self.focus == Focus::Editor => {
                 self.find_usages();
+                return (Command::Repaint, true);
+            }
+            (false, false, true, VK_RETURN) if self.focus == Focus::Editor && !self.docs.is_empty() => {
+                self.request_code_actions();
+                return (Command::Repaint, true);
+            }
+            (false, true, false, VK_F6) if self.focus == Focus::Editor && !self.docs.is_empty() => {
+                self.rename_dialog();
+                return (Command::Repaint, true);
+            }
+            (true, false, true, VK_L) if self.focus == Focus::Editor && !self.docs.is_empty() => {
+                self.reformat();
+                return (Command::Repaint, true);
+            }
+            (true, false, false, VK_F12) if !self.docs.is_empty() => {
+                self.show_tool(Tool::Structure);
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_Q) if self.focus == Focus::Editor => {
@@ -817,13 +841,17 @@ impl App {
                 }
                 return (Command::Repaint, true);
             }
-            (false, true, true, VK_LEFT) | (true, false, true, VK_LEFT) => {
+            (true, false, true, VK_LEFT) | (true, false, true, VK_RIGHT) if !altgr => {
+                self.nav_go(key == VK_LEFT);
+                return (Command::Repaint, true);
+            }
+            (false, true, true, VK_LEFT) => {
                 if !self.docs.is_empty() {
                     self.active = self.active.saturating_sub(1);
                 }
                 return (Command::Repaint, true);
             }
-            (false, true, true, VK_RIGHT) | (true, false, true, VK_RIGHT) => {
+            (false, true, true, VK_RIGHT) => {
                 if self.active + 1 < self.docs.len() {
                     self.active += 1;
                 }
@@ -929,30 +957,6 @@ impl App {
             VK_BACK => {
                 p.query.pop();
                 self.filter_popup();
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn key_find(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
-        match key {
-            VK_ESCAPE => {
-                self.find = None;
-                self.focus = Focus::Editor;
-            }
-            VK_RETURN | VK_F3 => {
-                let q = self.find.clone().unwrap_or_default();
-                let fwd = !m.shift;
-                if let Some(od) = self.doc_mut() {
-                    od.doc.find(&q, fwd);
-                }
-                self.ensure_caret_visible();
-            }
-            VK_BACK => {
-                if let Some(f) = self.find.as_mut() {
-                    f.pop();
-                }
             }
             _ => return false,
         }
@@ -1102,16 +1106,24 @@ impl App {
                 let prefix = od.comment.clone();
                 od.doc.toggle_comment(&prefix);
             }
-            VK_F if c => {
-                let sel = d.selected_text();
-                let q = if !sel.is_empty() && !sel.contains('\n') { sel } else { self.find.clone().unwrap_or_default() };
-                self.find = Some(q);
-                self.focus = Focus::Find;
+            VK_F if c && !m.alt => {
+                self.open_find(false);
+                return true;
+            }
+            VK_R if c && !m.alt => {
+                self.open_find(true);
                 return true;
             }
             VK_F3 => {
-                let q = self.find.clone().unwrap_or_default();
-                d.find(&q, !s);
+                if self.find.is_none() {
+                    let w = d.selected_text();
+                    if w.is_empty() || w.contains('\n') {
+                        return true;
+                    }
+                    self.find = Some(super::find::FindBar::new(&w));
+                }
+                self.find_step(!s, false);
+                return true;
             }
             VK_W if c => {
                 let (a0, b0) = d.selection();
@@ -1122,7 +1134,10 @@ impl App {
                     d.select_line_at(line);
                 }
             }
-            VK_G if c => return false,
+            VK_G if c && !m.alt && !s => {
+                self.goto_line_dialog();
+                return true;
+            }
             _ => return false,
         }
         self.ensure_caret_visible();
@@ -1160,17 +1175,7 @@ impl App {
                 self.filter_popup();
             }
             Focus::Find => {
-                if let Some(f) = self.find.as_mut() {
-                    f.push(ch);
-                }
-                let q = self.find.clone().unwrap_or_default();
-                if let Some(od) = self.doc_mut() {
-                    let a = od.doc.selection().0;
-                    od.doc.caret = a;
-                    od.doc.anchor = a;
-                    od.doc.find(&q, true);
-                }
-                self.ensure_caret_visible();
+                self.char_find(ch);
             }
             Focus::Console => return false,
             Focus::Tree => {

@@ -7,6 +7,8 @@ pub mod carets;
 
 pub mod fold;
 
+pub mod search;
+
 
 use ropey::Rope;
 use std::path::{Path, PathBuf};

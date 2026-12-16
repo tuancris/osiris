@@ -251,6 +251,7 @@ impl App {
     }
 
     pub fn goto(&mut self, path: &Path, line: usize, col: usize) {
+        self.nav_mark();
         if self.doc().and_then(|d| d.doc.path.as_deref()) != Some(path) {
             self.open_file(path);
         }
@@ -320,6 +321,8 @@ impl App {
                         }
                     } else {self.flash("No definition found");}
                 }
+                lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
+                lsp::Event::CodeActions(items) => self.show_code_actions(items),
                 lsp::Event::Message(m) => self.flash(m),
                 lsp::Event::Progress(_) => {}
                 lsp::Event::Exited(m) => self.flash(format!("Language server stopped: {m}")),
@@ -428,7 +431,9 @@ impl App {
     pub fn toggle_breakpoint_at(&mut self, line: usize) {
         let Some(path) = self.doc().and_then(|d| d.doc.path.clone()) else { return };
         let set = self.ide.breakpoints.entry(path.clone()).or_default();
-        if !set.remove(&line) {
+        if set.remove(&line) {
+            crate::model::dap::set_condition(&path, line, None);
+        } else {
             set.insert(line);
         }
         let set = set.clone();
@@ -439,6 +444,23 @@ impl App {
         if let Some(d) = self.ide.dap.as_mut() {
             d.set_breakpoints(&path, &set);
         }
+    }
+
+    /// Condition editor for the breakpoint on `line` (blank removes the condition).
+    pub fn breakpoint_condition_dialog(&mut self, path: PathBuf, line: usize) {
+        let current = crate::model::dap::condition(&path, line).unwrap_or_default();
+        let title = format!("{}:{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), line + 1);
+        self.open_dialog(Box::new(super::dialogs::InputDialog::new(&title, "Condition (stop only when true):", &current, move |app, cond| {
+            crate::model::dap::set_condition(&path, line, Some(&cond));
+            let set = app.ide.breakpoints.get(&path).cloned().unwrap_or_default();
+            for (d, _) in &mut app.ide.background {
+                d.set_breakpoints(&path, &set);
+            }
+            if let Some(d) = app.ide.dap.as_mut() {
+                d.set_breakpoints(&path, &set);
+            }
+            app.flash(if cond.trim().is_empty() { "Breakpoint condition removed".to_owned() } else { format!("Breakpoint condition: {}", cond.trim()) });
+        })));
     }
 
     pub fn toggle_breakpoint(&mut self) {

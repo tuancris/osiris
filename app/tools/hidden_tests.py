@@ -55,6 +55,7 @@ def run_tests():
             dest = Path(os.environ["OSIRIS_QA_TEMP"]).resolve()
         dest.mkdir(parents=True, exist_ok=True)
         os.environ[key] = str(dest)
+    os.environ.setdefault("RUST_MIN_STACK", str(8 * 1024 * 1024))
     args = sys.argv[2:]
     if not any(a.startswith("--test-threads") for a in args):
         args.append("--test-threads=1")

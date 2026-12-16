@@ -605,6 +605,61 @@ mod tests {
     }
     #[test]
     #[ignore = "requires basedpyright-langserver in PATH"]
+    fn python_rename_and_quick_fix() {
+        let root = project("lsp-rename");
+        let p = root.join("main.py");
+        let other = root.join("other.py");
+        let src = "def hello(name: str) -> str:\n    return name.upper()\n\nhello('a')\n";
+        std::fs::write(&p, src).unwrap();
+        std::fs::write(&other, "from main import hello\nhello('b')\n").unwrap();
+        let mut server = lsp::Lsp::start(lsp::find_server("python", &root).unwrap(), &root, Arc::new(|| {})).unwrap();
+        let rope = ropey::Rope::from_str(src);
+        server.did_open(&p, "python", &rope, 1);
+        // Rename across files needs the workspace analysed: wait for main.py's first diagnostics.
+        let mut analysed = false;
+        for _ in 0..1400 {
+            analysed |= server.poll().iter().any(|e| matches!(e, Event::Diagnostics { path, .. } if *path == p));
+            if analysed {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(analysed);
+        server.rename(&p, &rope, 5, "greet");
+        server.code_actions(&p, &rope, 0, 3, &[]);
+        let (mut renamed, mut actions) = (None, None);
+        for _ in 0..1400 {
+            for e in server.poll() {
+                match e {
+                    Event::Edits { files, .. } => renamed = Some(files),
+                    Event::CodeActions(a) => actions = Some(a),
+                    Event::Message(m) | Event::Exited(m) => panic!("{m}"),
+                    _ => {}
+                }
+            }
+            if renamed.is_some() && actions.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let files = renamed.expect("rename answered");
+        let mut main = rope.clone();
+        let f = files.iter().find(|f| f.path == p).expect("main.py edited");
+        assert!(lsp::apply_text_edits(&mut main, &f.edits));
+        assert_eq!(main.to_string(), src.replace("hello", "greet"));
+        // The closed importer is part of the same WorkspaceEdit.
+        assert!(files.iter().any(|f| f.path == other && f.edits.len() == 2), "{files:?}");
+        assert!(actions.is_some());
+        drop(server);
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&root).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    #[test]
+    #[ignore = "requires basedpyright-langserver in PATH"]
     fn python_navigation() {
         let root = project("lsp");
         let p = root.join("main.py");

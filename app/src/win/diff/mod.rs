@@ -2,7 +2,7 @@
 //! History and Compare actions. Owned by the diff work stream; other code only
 //! calls [`open_diff`].
 
-mod algo;
+pub(crate) mod algo;
 pub mod merge;
 use super::app::App;
 use std::path::PathBuf;

@@ -120,6 +120,7 @@ impl App {
             return;
         }
         self.hits.clear();
+        self.console_links.clear();
         let t = self.theme;
         self.gfx.clear(t.frame);
         self.paint_titlebar();
@@ -533,10 +534,10 @@ impl App {
             self.gfx.unclip();
             return;
         }
-        if self.find.is_some() {
-            self.paint_find(R::new(body.x, body.y, body.w, 36.0));
-            body.y += 37.0;
-            body.h -= 37.0;
+        if let Some(h) = self.find.as_ref().map(|f| f.height()) {
+            self.paint_find(R::new(body.x, body.y, body.w, h));
+            body.y += h + 1.0;
+            body.h -= h + 1.0;
         }
         self.editor_rect = body;
         self.paint_text(body,false);
@@ -643,39 +644,6 @@ impl App {
         self.gfx.unclip();
     }
 
-    fn paint_find(&mut self, r: R) {
-        let t = self.theme;
-        self.gfx.fill(r, t.elev);
-        self.gfx.fill(R::new(r.x, r.b() - 1.0, r.w, 1.0), t.border);
-        let field = R::new(r.x + 8.0, r.y + 4.0, (r.w * 0.45).max(200.0), 28.0);
-        self.gfx.fill_round(field, 4.0, t.island);
-        let focused = self.focus == Focus::Find;
-        self.gfx.stroke_round(field, 4.0, if focused { t.accent } else { t.border_popup }, 1.0);
-        self.gfx.icon(icons::SEARCH, t.dark, field.x + 6.0, field.y + 6.0, 16.0);
-        let q = self.find.clone().unwrap_or_default();
-        let qw = self.gfx.measure(&q, Font::Ui13);
-        self.gfx.text(&q, R::new(field.x + 28.0, field.y, field.w - 34.0, 28.0), Font::Ui13, t.fg_strong, Align::Left);
-        if focused && self.caret_on {
-            self.gfx.fill(R::new(field.x + 28.0 + qw, field.y + 6.0, 1.0, 16.0), t.caret);
-        }
-        let count = self.find_count();
-        let label = if q.is_empty() { String::new() } else if count == 0 { "0 results".into() } else { format!("{count} results") };
-        self.gfx.text(&label, R::new(field.r() + 10.0, r.y, 160.0, r.h), Font::Ui12, if count == 0 && !q.is_empty() { t.danger } else { t.fg_muted }, Align::Left);
-        let close = R::new(r.r() - 32.0, r.y + 6.0, 24.0, 24.0);
-        self.button_bg(close, Hit::FindClose, 6.0);
-        self.gfx.icon(icons::CLOSE, t.dark, close.x + 4.0, close.y + 4.0, 16.0);
-        self.hit(field, Hit::FindBar);
-        self.hit(close, Hit::FindClose);
-    }
-
-    pub fn find_count(&self) -> usize {
-        let (Some(q), Some(d)) = (&self.find, self.doc()) else { return 0 };
-        if q.is_empty() || d.doc.rope.len_bytes() > 8 * 1024 * 1024 {
-            return 0;
-        }
-        d.doc.rope.to_string().to_lowercase().matches(&q.to_lowercase()).count()
-    }
-
     pub fn gutter_width(&self) -> f32 {
         let lines = self.doc().map(|d| d.doc.line_count()).unwrap_or(1);
         let digits = lines.to_string().len().max(2) as f32;
@@ -693,6 +661,7 @@ impl App {
         if !self.panels.contains_key(&Tool::Bookmarks) {
             self.with_panel(Tool::Bookmarks, |p, app| p.poll(app));
         }
+        let vcs = self.vcs_markers();
         let Some(od) = self.docs.get(self.active) else { return };
         let d = &od.doc;
         let lines = d.row_count();
@@ -704,12 +673,27 @@ impl App {
         let (caret_line, caret_col) = d.line_col(d.caret);
         let (sel_a, sel_b) = d.selection();
         let focused = !secondary && self.focus == Focus::Editor && self.active_window;
-        let find = self.find.clone().filter(|q| !q.is_empty()).map(|q| q.to_lowercase());
+        // Find-bar matches and usages of the identifier at the caret, for the visible lines only.
+        let vis_a = d.rope.line_to_char(d.row_to_line(first).min(d.line_count().saturating_sub(1)));
+        let last_line = d.row_to_line((first + view_lines.ceil() as usize + 1).min(lines.saturating_sub(1)));
+        let vis_b = if last_line + 1 < d.rope.len_lines() { d.rope.line_to_char(last_line + 1) } else { d.rope.len_chars() };
+        let find_marks = if secondary { Vec::new() } else { self.find_marks(vis_a, vis_b) };
+        let usages = if d.has_selection() || d.rope.len_bytes() > 4 * 1024 * 1024 {
+            Vec::new()
+        } else {
+            crate::model::editor::search::word_at(&d.rope, d.caret)
+                .map(|(a, b)| d.rope.slice(a..b).to_string())
+                .filter(|w| !is_keyword(w))
+                .map(|w| crate::model::editor::search::occurrences(&d.rope, &w, vis_a, vis_b))
+                .filter(|v| v.len() > 1)
+                .unwrap_or_default()
+        };
         self.gfx.clip(body);
         let mut caret_xy = None;
         let bracket = matching_bracket(d);
         let diags = d.path.as_ref().and_then(|p| self.ide.diags.get(p));
         let bps = d.path.as_ref().and_then(|p| self.ide.breakpoints.get(p));
+        let d_path = d.path.as_deref();
         let exec = self.ide.exec_line.as_ref().filter(|(p, _)| d.path.as_ref() == Some(p)).map(|(_, l)| *l);
         let marks = d.path.as_ref().and_then(|p| self.ide.bookmarks.get(p));
         const BOOKMARK: icons::Icon = icons::Icon {
@@ -733,7 +717,11 @@ impl App {
             if bps.is_some_and(|s| s.contains(&line)) {
                 self.gfx.fill(R::new(body.x + gutter * 0.0 + 1.0, y, body.w - 1.0, line_h), (t.danger & 0xffff_ff00) | 0x30);
                 let d = (line_h * 0.55).round();
-                self.gfx.fill_round(R::new(body.x + gutter - 4.0 - 16.0 + (16.0 - d) / 2.0, y + (line_h - d) / 2.0, d, d), d / 2.0, t.danger);
+                let dot = R::new(body.x + gutter - 4.0 - 16.0 + (16.0 - d) / 2.0, y + (line_h - d) / 2.0, d, d);
+                self.gfx.fill_round(dot, d / 2.0, t.danger);
+                if d_path.is_some_and(|p| crate::model::dap::condition(p, line).is_some()) {
+                    self.gfx.text("?", dot, Font::Ui12, 0xffffffff, Align::Center);
+                }
             }
             if marks.is_some_and(|s| s.contains(&line)) && !bps.is_some_and(|s| s.contains(&line)) {
                 self.gfx.icon(BOOKMARK, t.dark, body.x + gutter - 4.0 - 16.0 + 1.0, y + (line_h - 14.0) / 2.0, 14.0);
@@ -743,6 +731,15 @@ impl App {
             if d.fold_at(line).is_some(){self.gfx.text("…",R::new(body.x+num_w,y,16.,line_h),Font::Ui13,t.accent,Align::Left);}
             if let Some((v,rows))=&od.blame && *v==d.version && let Some(label)=rows.get(line){
                 self.gfx.text(label,R::new(body.x+4.,y,138.,line_h),Font::Ui12,t.fg_muted,Align::Left);
+            }
+            if let Some(kind) = vcs.as_ref().and_then(|m| m.get(line)).copied().filter(|k| *k != 0) {
+                use super::refactor::{ADDED, DELETED};
+                let x = body.x + gutter - 4.0;
+                match kind {
+                    DELETED => self.gfx.fill(R::new(x - 2.0, y - 1.0, 7.0, 2.0), if t.dark { 0x868a91ff } else { 0x9fa2a8ff }),
+                    ADDED => self.gfx.fill(R::new(x, y, 3.0, line_h), if t.dark { 0x549159ff } else { 0x5fb865ff }),
+                    _ => self.gfx.fill(R::new(x, y, 3.0, line_h), if t.dark { 0x375fadff } else { 0x6c9bffff }),
+                }
             }
             let num_color = if line == caret_line { t.line_number_current } else { t.line_number };
             self.gfx.text(&(line + 1).to_string(), R::new(body.x, y, num_w - 4.0, line_h), Font::Code12, num_color, Align::Right);
@@ -761,17 +758,14 @@ impl App {
             let x0 = text_x - d.scroll_x;
             let ls = d.rope.line_to_char(line);
             let le = ls + text.chars().count();
-            // Search matches.
-            if let Some(q) = &find {
-                let lower = text.to_lowercase();
-                if lower.len() == text.len() {
-                    for (bi, _) in lower.match_indices(q.as_str()) {
-                        let ca = text[..bi].chars().count() as u32;
-                        let cb = ca + q.chars().count() as u32;
-                        let (xa, _) = hit_x(&layout, to16(ca));
-                        let (xb, _) = hit_x(&layout, to16(cb));
-                        self.gfx.fill_round(R::new(x0 + xa, y + 1.0, xb - xa, line_h - 2.0), 3.0, t.search_result);
-                    }
+            // Usages of the identifier at the caret, then search matches.
+            for (marks, color) in [(&usages, (t.selection_inactive & 0xffff_ff00) | 0x90), (&find_marks, t.search_result)] {
+                for &(a, b) in marks.iter().filter(|m| m.0 < le.max(ls + 1) && m.1 > ls) {
+                    let ca = (a.max(ls) - ls) as u32;
+                    let cb = (b.min(le) - ls) as u32;
+                    let (xa, _) = hit_x(&layout, to16(ca));
+                    let (xb, _) = hit_x(&layout, to16(cb));
+                    self.gfx.fill_round(R::new(x0 + xa, y + 1.0, (xb - xa).max(2.0), line_h - 2.0), 3.0, color);
                 }
             }
             for extra in &d.extra {
@@ -840,7 +834,7 @@ impl App {
         // Gutter border.
         self.gfx.fill(R::new(body.x + gutter, body.y, 1.0, body.h), t.indent_guide);
         self.gfx.unclip();
-        if !secondary {self.paint_code_popups(body, caret_xy);}
+        if !secondary {self.refactor.caret_xy = caret_xy; self.paint_code_popups(body, caret_xy);}
         let content = (lines as f32 + view_lines - 1.0) * line_h;
         self.hit(body, Hit::EditorText);
         self.vscroll(body, content, scroll * line_h, Some(Hit::EditorVScroll));
@@ -930,6 +924,7 @@ impl App {
         }
         self.console_scroll = self.console_scroll.clamp(0.0, max_scroll);
         self.gfx.clip(body);
+        let mut links = Vec::new();
         let first = (self.console_scroll / lh) as usize;
         let n = (body.h / lh) as usize + 2;
         for i in first..(first + n).min(total) {
@@ -943,6 +938,16 @@ impl App {
                     Stream::System => t.fg_muted,
                 };
                 self.gfx.text(text, r, Font::Code, c, Align::Left);
+                if let Some(l) = crate::model::nav::links::find(text, self.project.as_deref())
+                    && self.console_links.len() < u16::MAX as usize
+                {
+                    let xa = self.gfx.measure(&text[..l.start], Font::Code);
+                    let xb = self.gfx.measure(&text[..l.end], Font::Code);
+                    let lr = R::new(r.x + xa, y, xb - xa, lh);
+                    self.gfx.text(&text[l.start..l.end], R::new(lr.x, y, lr.w + 40.0, lh), Font::Code, t.link, Align::Left);
+                    self.gfx.fill(R::new(lr.x, y + lh - 3.0, lr.w, 1.0), t.link);
+                    links.push((lr, (l.path, l.line)));
+                }
             } else if let Some(inp) = input {
                 let prompt = format!("> {inp}");
                 self.gfx.text(&prompt, r, Font::Code, t.fg_strong, Align::Left);
@@ -954,6 +959,15 @@ impl App {
         }
         self.gfx.unclip();
         self.hit(body, if input.is_some() { Hit::ConsoleInput } else { Hit::Console });
+        // Links register after the body so they win the hit test; indices stay valid until the next paint.
+        for (lr, target) in links {
+            let i = self.console_links.len() as u16;
+            self.console_links.push(target);
+            let (top, bot) = (lr.y.max(body.y), lr.b().min(body.b()));
+            if bot > top {
+                self.hit(R::new(lr.x, top, lr.w.min(body.r() - lr.x).max(0.0), bot - top), Hit::ConsoleLink(i));
+            }
+        }
         self.vscroll(body, content, self.console_scroll, None);
     }
 
@@ -1402,4 +1416,9 @@ impl App {
             ax += lw + 16.0;
         }
     }
+}
+
+/// Python/JS keywords are not highlighted as usages.
+fn is_keyword(w: &str) -> bool {
+    matches!(w, "self" | "def" | "class" | "return" | "if" | "else" | "elif" | "for" | "in" | "import" | "from" | "and" | "or" | "not" | "is" | "None" | "True" | "False" | "pass" | "with" | "as" | "try" | "except" | "finally" | "while" | "fn" | "let" | "pub" | "const" | "var" | "function" | "this" | "new" | "use" | "mut")
 }

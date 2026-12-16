@@ -999,7 +999,7 @@ fn sqlite_connection_tree_query_ddl() {
     let path = dir.join("test.db");
     std::fs::File::create(&path).unwrap();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    rt.block_on(async {
+    rt.block_on(Box::pin(async {
         let db = DbManager::new(
             dir.clone(),
             dir.join("pw"),
@@ -1059,7 +1059,7 @@ fn sqlite_connection_tree_query_ddl() {
         for _ in 0..110{output.record("test","failed",None);}
         assert_eq!(output.lines.len(),100);assert_eq!(Arc::strong_count(&data),1);
         db.disconnect_source(id).await;
-    });
+    }));
     drop(rt);
     let _ = std::fs::remove_dir_all(dir);
 }

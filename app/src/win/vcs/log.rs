@@ -53,6 +53,40 @@ pub struct LogView {
     filescroll: usize,
     split: f32,
     rx: Option<mpsc::Receiver<Res<Answer>>>,
+    /// Commit the context menu was opened on.
+    menu_rev: Option<(String, String)>,
+}
+
+const COPY_HASH: u32 = 10;
+const NEW_BRANCH: u32 = 11;
+const NEW_TAG: u32 = 12;
+const RESET_HARD: u32 = 13;
+
+/// IDEA's commit context menu in the Log: everything runs `git` in the terminal stream.
+fn commit_menu(hash: &str) -> Vec<crate::win::menu::MenuItem> {
+    use crate::win::menu::{Action, MenuItem};
+    let item = |label: &str, action: Action| MenuItem::new(label, action);
+    let g = |args: &[&str]| Action::Git(args.iter().map(|s| s.to_string()).collect());
+    let p = |id| Action::Panel(Tool::Git, id);
+    vec![
+        item("Copy Revision Number", p(COPY_HASH)),
+        MenuItem::sep(),
+        item("Checkout Revision", g(&["checkout", hash])),
+        item("New Branch…", p(NEW_BRANCH)),
+        item("New Tag…", p(NEW_TAG)),
+        MenuItem::sep(),
+        item("Cherry-Pick", g(&["cherry-pick", hash])),
+        item("Revert Commit", g(&["revert", "--no-edit", hash])),
+        MenuItem::sub(
+            "Reset Current Branch to Here",
+            vec![
+                item("Soft (keep changes staged)", g(&["reset", "--soft", hash])),
+                item("Mixed (keep changes in working tree)", g(&["reset", "--mixed", hash])),
+                item("Keep (keep local changes)", g(&["reset", "--keep", hash])),
+                item("Hard (discard all changes)…", p(RESET_HARD)),
+            ],
+        ),
+    ]
 }
 
 struct Lane{node:usize,enter:bool,through:Vec<usize>,parents:Vec<usize>}
@@ -78,6 +112,16 @@ fn lanes(rows:&[String])->Vec<Lane>{
         graph.push(Lane{node,enter:existing.is_some(),through,parents});
     }
     graph
+}
+#[test]
+fn commit_menu_runs_git_on_the_row() {
+    use crate::win::menu::Action;
+    let items = commit_menu("abc123");
+    let flat: Vec<_> = items.iter().flat_map(|i| std::iter::once(i).chain(i.children.iter())).collect();
+    assert!(flat.iter().any(|i| matches!(&i.action, Action::Git(a) if a == &["cherry-pick", "abc123"])));
+    assert!(flat.iter().any(|i| matches!(&i.action, Action::Git(a) if a == &["revert", "--no-edit", "abc123"])));
+    // Hard reset goes through a confirmation, never straight to git.
+    assert!(!flat.iter().any(|i| matches!(&i.action, Action::Git(a) if a.iter().any(|s| s == "--hard"))));
 }
 #[test]fn merge_graph(){
     let g=lanes(&["m\ta b".into(),"a\tc".into(),"b\tc".into(),"c\t".into()]);
@@ -109,8 +153,53 @@ impl Panel for LogView {
     fn actions(&self, _: &App) -> Vec<(u32, icons::Icon, &'static str)> {
         vec![(1, icons::REFRESH, "Refresh")]
     }
-    fn action(&mut self, a: &mut App, _: u32) {
-        self.refresh(a)
+    fn action(&mut self, a: &mut App, id: u32) {
+        use crate::win::dialogs::{ConfirmDialog, InputDialog};
+        let Some((hash, subject)) = self.menu_rev.clone().filter(|_| (COPY_HASH..=RESET_HARD).contains(&id)) else {
+            return self.refresh(a);
+        };
+        let short: String = hash.chars().take(8).collect();
+        match id {
+            COPY_HASH => {
+                crate::win::sys::clipboard_set(a.hwnd, &hash);
+                a.flash(format!("Copied {short}"));
+            }
+            NEW_BRANCH | NEW_TAG => {
+                let (title, label) = if id == NEW_BRANCH { ("Create New Branch", "New branch name:") } else { ("Create New Tag", "Tag name:") };
+                a.open_dialog(Box::new(InputDialog::new(title, &format!("{label} (at {short})"), "", move |app, name| {
+                    let name = name.trim().to_owned();
+                    if name.is_empty() {
+                        return;
+                    }
+                    if id == NEW_BRANCH {
+                        app.git_stream(&["checkout", "-b", &name, &hash]);
+                    } else {
+                        app.git_stream(&["tag", &name, &hash]);
+                    }
+                })));
+            }
+            _ => {
+                a.open_dialog(Box::new(ConfirmDialog::new(
+                    "Hard Reset",
+                    &format!("Reset the current branch to {short} \"{subject}\"?\n\nUncommitted changes in tracked files will be lost."),
+                    "Reset",
+                    move |app| app.git_stream(&["reset", "--hard", &hash]),
+                )));
+            }
+        }
+    }
+    fn context(&mut self, a: &mut App, id: u32, x: f32, y: f32) {
+        if !(1000..=9999).contains(&id) {
+            return;
+        }
+        let Some(line) = self.rows.get((id - 1000) as usize) else { return };
+        let mut it = line.split('\t');
+        let hash = it.next().unwrap_or_default().to_owned();
+        it.next();
+        let subject = it.next().unwrap_or_default().to_owned();
+        let items = commit_menu(&hash);
+        self.menu_rev = Some((hash, subject));
+        a.open_menu(items, x, y);
     }
     fn opened(&mut self, a: &mut App) {
         self.refresh(a)

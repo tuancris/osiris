@@ -70,6 +70,37 @@ enum Req {
 
 pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
 
+/// Breakpoint conditions by (file, 0-based line); shared by every debug session.
+static CONDITIONS: std::sync::Mutex<BTreeMap<(PathBuf, usize), String>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Sets or clears (`None`/blank) the condition of a breakpoint.
+pub fn set_condition(path: &Path, line: usize, condition: Option<&str>) {
+    let mut c = CONDITIONS.lock().unwrap_or_else(|e| e.into_inner());
+    match condition.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            c.insert((path.to_path_buf(), line), s.to_owned());
+        }
+        None => {
+            c.remove(&(path.to_path_buf(), line));
+        }
+    }
+}
+
+pub fn condition(path: &Path, line: usize) -> Option<String> {
+    CONDITIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&(path.to_path_buf(), line)).cloned()
+}
+
+/// The `setBreakpoints` entries for a file's lines, with their conditions.
+pub fn breakpoint_args(path: &Path, lines: &BTreeSet<usize>) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|&l| match condition(path, l) {
+            Some(c) => json!({ "line": l + 1, "condition": c }),
+            None => json!({ "line": l + 1 }),
+        })
+        .collect()
+}
+
 pub struct Dap {
     wire: Wire,
     parent: Option<Wire>,
@@ -763,8 +794,8 @@ impl Dap {
         } else {
             path
         };
+        let bps = breakpoint_args(&path, &lines);
         let path = self.to_debuggee(&path);
-        let bps: Vec<Value> = lines.iter().map(|l| json!({ "line": l + 1 })).collect();
         self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }, "breakpoints": bps, "sourceModified": false }), Req::Other);
     }
 
@@ -1747,4 +1778,18 @@ fn bridge_java_needs_jdk_17() {
     std::fs::write(dir.path().join("jdk/release"), "JAVA_VERSION=\"21.0.5\"\n").unwrap();
     assert_eq!(bridge_java(dir.path()), Some(java));
     crate::state::set(&key, "");
+}
+
+#[cfg(test)]
+#[test]
+fn breakpoint_conditions_are_sent_and_cleared() {
+    let path = std::env::temp_dir().join("osiris-cond-test.py");
+    let lines: BTreeSet<usize> = [2, 9].into_iter().collect();
+    set_condition(&path, 9, Some("  x > 3 "));
+    let args = breakpoint_args(&path, &lines);
+    assert_eq!(args[0], json!({ "line": 3 }));
+    assert_eq!(args[1], json!({ "line": 10, "condition": "x > 3" }));
+    set_condition(&path, 9, Some("   "));
+    assert_eq!(condition(&path, 9), None);
+    assert_eq!(breakpoint_args(&path, &lines)[1], json!({ "line": 10 }));
 }

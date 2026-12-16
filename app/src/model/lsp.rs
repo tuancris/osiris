@@ -289,6 +289,10 @@ pub enum Event {
     CallItems { token: u64, items: Vec<CallItem> },
     /// A tool-window request failed (`what` is the LSP method).
     NavError { what: &'static str, token: u64, message: String },
+    /// A WorkspaceEdit to apply (rename, formatting, server `workspace/applyEdit`).
+    Edits { label: String, files: Vec<FileEdits> },
+    /// Quick fixes and refactorings offered at a position (Alt+Enter).
+    CodeActions(Vec<CodeAction>),
     Message(String),
     Progress(Option<String>),
     Exited(String),
@@ -303,7 +307,103 @@ enum Req {
     Symbols { path: PathBuf },
     HoverDoc { path: PathBuf, pos: usize },
     Calls { token: u64, prepare: bool },
+    Edits { label: String, path: Option<PathBuf> },
+    CodeActions,
     Ignore,
+}
+
+#[derive(Clone, Debug)]
+pub struct CodeAction {
+    pub title: String,
+    pub preferred: bool,
+    pub edits: Vec<FileEdits>,
+    /// `Command` to run with `workspace/executeCommand` (after the edits, if both are set).
+    pub command: Option<Value>,
+}
+
+/// `(Command | CodeAction)[]`; disabled actions are dropped, preferred quick fixes come first.
+pub fn parse_code_actions(v: &Value) -> Vec<CodeAction> {
+    let mut out: Vec<CodeAction> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a.get("disabled").is_none())
+        .filter_map(|a| {
+            let title = a.get("title")?.as_str()?.to_owned();
+            // A bare Command has a string `command`; a CodeAction nests a Command object.
+            let command = match a.get("command") {
+                Some(Value::String(_)) => Some(a.clone()),
+                Some(c @ Value::Object(_)) => Some(c.clone()),
+                _ => None,
+            };
+            let edits = a.get("edit").map(parse_workspace_edit).unwrap_or_default();
+            if edits.is_empty() && command.is_none() {
+                return None;
+            }
+            Some(CodeAction { title, preferred: a.get("isPreferred").and_then(Value::as_bool).unwrap_or(false), edits, command })
+        })
+        .collect();
+    out.sort_by_key(|a| !a.preferred);
+    out
+}
+
+/// One LSP TextEdit, positions in (line, UTF-16 column).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEdit {
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileEdits {
+    pub path: PathBuf,
+    pub edits: Vec<TextEdit>,
+}
+
+fn parse_text_edit(v: &Value) -> Option<TextEdit> {
+    let r = v.get("range")?;
+    Some(TextEdit { start: pos_of(r.get("start")?), end: pos_of(r.get("end")?), text: v.get("newText")?.as_str()?.to_owned() })
+}
+
+/// `WorkspaceEdit` with `changes` or `documentChanges` (resource operations are skipped).
+pub fn parse_workspace_edit(v: &Value) -> Vec<FileEdits> {
+    let mut out: Vec<FileEdits> = Vec::new();
+    let mut push = |uri: &str, edits: &Value| {
+        let Some(path) = uri_to_path(uri) else { return };
+        let edits: Vec<TextEdit> = edits.as_array().into_iter().flatten().filter_map(parse_text_edit).collect();
+        if edits.is_empty() { return }
+        match out.iter_mut().find(|f| f.path == path) {
+            Some(f) => f.edits.extend(edits),
+            None => out.push(FileEdits { path, edits }),
+        }
+    };
+    if let Some(dc) = v.get("documentChanges").and_then(Value::as_array) {
+        for d in dc {
+            if let (Some(uri), Some(e)) = (d.pointer("/textDocument/uri").and_then(Value::as_str), d.get("edits")) {
+                push(uri, e);
+            }
+        }
+    } else if let Some(ch) = v.get("changes").and_then(Value::as_object) {
+        for (uri, e) in ch {
+            push(uri, e);
+        }
+    }
+    out
+}
+
+/// Applies edits to a rope back to front; returns false when a range is out of order or overlaps.
+pub fn apply_text_edits(rope: &mut Rope, edits: &[TextEdit]) -> bool {
+    let mut v: Vec<(usize, usize, &str)> = edits.iter().map(|e| (from_lsp(rope, e.start.0, e.start.1), from_lsp(rope, e.end.0, e.end.1), e.text.as_str())).collect();
+    v.sort_by_key(|e| (e.0, e.1));
+    if v.iter().any(|e| e.1 < e.0) || v.windows(2).any(|w| w[0].1 > w[1].0) {
+        return false;
+    }
+    for (a, b, t) in v.into_iter().rev() {
+        rope.remove(a..b);
+        rope.insert(a, t);
+    }
+    true
 }
 
 // ------------------------------------------------------------------ client
@@ -324,6 +424,8 @@ pub struct Lsp {
     progress: HashMap<String, String>,
     /// Server capabilities from the `initialize` response.
     pub caps: Value,
+    /// Server-initiated edits collected while answering requests.
+    applied: Vec<Event>,
 }
 
 impl Lsp {
@@ -343,6 +445,7 @@ impl Lsp {
             dead: None,
             progress: HashMap::new(),
             caps: Value::Null,
+            applied: Vec::new(),
         };
         let root_uri = path_to_uri(root);
         let folder_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -355,7 +458,7 @@ impl Lsp {
             "initializationOptions": spec.init_options,
             "capabilities": {
                 "general": { "positionEncodings": ["utf-16"] },
-                "workspace": { "configuration": true, "workspaceFolders": true, "didChangeConfiguration": { "dynamicRegistration": true } },
+                "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true }, "configuration": true, "workspaceFolders": true, "didChangeConfiguration": { "dynamicRegistration": true } },
                 "window": { "workDoneProgress": true, "showMessage": {} },
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
@@ -368,6 +471,9 @@ impl Lsp {
                     "references": {},
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "callHierarchy": { "dynamicRegistration": false },
+                    "rename": { "prepareSupport": false },
+                    "formatting": {},
+                    "codeAction": { "isPreferredSupport": true, "disabledSupport": true, "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] } } },
                     "publishDiagnostics": { "relatedInformation": false, "versionSupport": false }
                 }
             }
@@ -508,6 +614,36 @@ impl Lsp {
         self.request_raw("textDocument/prepareCallHierarchy", p, Req::Calls { token: 0, prepare: true }, false);
     }
 
+    pub fn rename(&mut self, path: &Path, rope: &Rope, pos: usize, new_name: &str) {
+        let mut p = Self::pos_params(path, rope, pos);
+        p["newName"] = json!(new_name);
+        self.request_raw("textDocument/rename", p, Req::Edits { label: format!("Rename to '{new_name}'"), path: None }, false);
+    }
+
+    pub fn format(&mut self, path: &Path, tab_size: u32, spaces: bool) {
+        let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "options": { "tabSize": tab_size, "insertSpaces": spaces, "trimTrailingWhitespace": true, "insertFinalNewline": true } });
+        self.request_raw("textDocument/formatting", p, Req::Edits { label: "Reformat Code".into(), path: Some(path.to_path_buf()) }, false);
+    }
+
+    /// `textDocument/codeAction` for the range, with the diagnostics that overlap it.
+    pub fn code_actions(&mut self, path: &Path, rope: &Rope, a: usize, b: usize, diags: &[Diag]) {
+        let (sl, sc) = to_lsp(rope, a);
+        let (el, ec) = to_lsp(rope, b);
+        let pos = |l: u32, c: u32| json!({ "line": l, "character": c });
+        let diags: Vec<Value> = diags
+            .iter()
+            .filter(|d| (d.line, d.col) <= (el, ec) && (d.end_line, d.end_col) >= (sl, sc))
+            .map(|d| json!({ "range": { "start": pos(d.line, d.col), "end": pos(d.end_line, d.end_col) }, "severity": d.severity, "message": d.message, "source": d.source }))
+            .collect();
+        let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": pos(sl, sc), "end": pos(el, ec) }, "context": { "diagnostics": diags, "triggerKind": 1 } });
+        self.request_raw("textDocument/codeAction", p, Req::CodeActions, false);
+    }
+
+    pub fn execute_command(&mut self, command: &Value) {
+        let p = json!({ "command": command.get("command").cloned().unwrap_or(Value::Null), "arguments": command.get("arguments").cloned().unwrap_or(json!([])) });
+        self.request_raw("workspace/executeCommand", p, Req::Ignore, false);
+    }
+
     pub fn incoming_calls(&mut self, item: Value, token: u64) {
         self.request_raw("callHierarchy/incomingCalls", json!({ "item": item }), Req::Calls { token, prepare: false }, false);
     }
@@ -567,6 +703,8 @@ impl Lsp {
                             Req::Workspace(_)=>{},
                             Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
+                            Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
+                            Req::CodeActions => out.push(Event::CodeActions(Vec::new())),
                             Req::Calls { token, prepare } => out.push(Event::NavError { what: if prepare { "textDocument/prepareCallHierarchy" } else { "callHierarchy/incomingCalls" }, token, message }),
                             _ => {}
                         }
@@ -577,6 +715,7 @@ impl Lsp {
                 _ => {}
             }
         }
+        out.append(&mut self.applied);
         if self.dead.is_none() && !self.wire.alive() {
             let err = self.wire.last_stderr();
             let m = if err.is_empty() { format!("{} exited", self.name) } else { format!("{} exited:\n{err}", self.name) };
@@ -597,7 +736,15 @@ impl Lsp {
             }
             "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" | "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" | "workspace/inlayHint/refresh" | "workspace/codeLens/refresh" => Value::Null,
             "window/showDocument" => json!({ "success": false }),
-            "workspace/applyEdit" => json!({ "applied": false }),
+            "workspace/applyEdit" => {
+                let files = parse_workspace_edit(params.get("edit").unwrap_or(&Value::Null));
+                if files.is_empty() {
+                    return Some(json!({ "applied": false }));
+                }
+                let label = params.get("label").and_then(Value::as_str).unwrap_or("Apply edit").to_owned();
+                self.applied.push(Event::Edits { label, files });
+                json!({ "applied": true })
+            }
             _ => return None,
         })
     }
@@ -701,6 +848,17 @@ impl Lsp {
                 let items = if prepare { arr.iter().filter_map(parse_call_item).collect() } else { arr.iter().filter_map(parse_incoming_call).collect() };
                 out.push(Event::CallItems { token, items });
             }
+            Req::Edits { label, path } => {
+                let files = match path {
+                    Some(path) => {
+                        let edits: Vec<TextEdit> = r.as_array().into_iter().flatten().filter_map(parse_text_edit).collect();
+                        vec![FileEdits { path, edits }]
+                    }
+                    None => parse_workspace_edit(&r),
+                };
+                out.push(Event::Edits { label, files });
+            }
+            Req::CodeActions => out.push(Event::CodeActions(parse_code_actions(&r))),
             Req::Ignore => {}
         }
     }

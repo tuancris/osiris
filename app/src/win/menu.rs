@@ -42,6 +42,8 @@ pub enum Action {
     PathCmd(&'static str, PathBuf),
     /// `git <args>` streamed into the terminal.
     Git(Vec<String>),
+    /// The n-th entry of the last Alt+Enter list.
+    CodeAction(usize),
 }
 
 #[derive(Clone, Debug)]

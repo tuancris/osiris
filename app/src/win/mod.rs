@@ -6,6 +6,8 @@ pub(crate) mod agents;
 mod app;
 pub(crate) mod debugtools;
 mod dialogs;
+mod find;
+mod refactor;
 mod diff;
 mod gfx;
 mod ide;
@@ -335,8 +337,7 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
         FIND => {
             with_app(|a| {
                 if !a.docs.is_empty() {
-                    a.find = Some(a.find.clone().unwrap_or_default());
-                    a.focus = Focus::Find;
+                    a.open_find(false);
                 }
             });
         }
@@ -588,7 +589,8 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (x, y) = dips(hwnd, pt.x, pt.y);
                 let cursor = with_app(|a| match a.hit_at(x, y) {
-                    Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
+                    Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::FindReplace) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
+                    Some(Hit::ConsoleLink(_)) => IDC_HAND,
                     Some(Hit::Panel(t, id)) => {
                         if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
                     }
@@ -692,7 +694,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 if msg == WM_RUN_OUTPUT {
                     with_app(|a| {
                         a.poll_ide();
-                        a.poll_annotation();a.poll_catalog();a.poll_panels();
+                        a.poll_annotation();a.poll_catalog();a.poll_panels();refactor::poll(a);
                         settings::marketplace::events(a);
                         update::poll(a);
                         debugtools::poll(a);

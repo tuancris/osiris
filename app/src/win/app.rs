@@ -107,6 +107,13 @@ pub enum Hit {
     PopupInput,
     FindBar,
     FindClose,
+    FindReplace,
+    /// A file:line reference in a console (index into `console_links`).
+    ConsoleLink(u16),
+    /// 0 Match Case, 1 Words, 2 Regex, 3 toggle the replace row.
+    FindOpt(u8),
+    /// 0 previous, 1 next, 2 Replace, 3 Replace All.
+    FindAct(u8),
     WelcomeOpen,
     StartPage(usize),
     Popup,
@@ -224,6 +231,7 @@ pub struct App {
     pub git_colors:HashMap<PathBuf,u32>,
 
     pub docs: Vec<OpenDoc>,
+    pub refactor: super::refactor::Refactor,
     pub annotation:Option<std::sync::mpsc::Receiver<(PathBuf,u64,Result<Vec<String>,String>)>>,
     pub selected_tabs:std::collections::HashMap<u64,PathBuf>,
     pub split: Option<std::collections::BTreeMap<u64,bool>>,
@@ -276,7 +284,9 @@ pub struct App {
 
     pub term_history: Vec<String>,
 
-    pub find: Option<String>,
+    pub find: Option<super::find::FindBar>,
+    pub nav: super::find::NavHistory,
+    pub console_links: Vec<(PathBuf, usize)>,
     pub popup: Option<Popup>,
     pub files: Arc<parking_lot::Mutex<Vec<PathBuf>>>,
     pub files_ready: bool,
@@ -307,7 +317,7 @@ impl App {
             tree_scroll: 0.0,
             branch: None, git_colors: HashMap::new(),
             docs: Vec::new(),
-            annotation:None,selected_tabs:Default::default(),split:None,other_rect:R::default(),
+            refactor:Default::default(),annotation:None,selected_tabs:Default::default(),split:None,other_rect:R::default(),
             active: 0,
             tab_scroll: 0.0,
             focus: Focus::Tree,
@@ -343,6 +353,8 @@ impl App {
 
             term_history: Vec::new(),
             find: None,
+            nav: Default::default(),
+            console_links: Vec::new(),
             popup: None,
             files: Arc::default(),
             files_ready: false,
@@ -572,6 +584,9 @@ impl App {
     // ---------------------------------------------------------------- files
 
     pub fn open_file(&mut self, path: &Path) {
+        if self.doc().is_some_and(|d| d.doc.path.as_deref() != Some(path)) {
+            self.nav_mark();
+        }
         if let Some(i) = self.docs.iter().position(|d| d.doc.path.as_deref() == Some(path)) {
             self.active = i;
         } else {
