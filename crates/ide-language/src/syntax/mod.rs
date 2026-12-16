@@ -20,6 +20,8 @@ mod python_mentions;
 mod rearrange;
 mod rst;
 mod selection;
+#[cfg(all(feature = "split-grammars", windows, not(test)))]
+mod split_dll;
 mod sfc;
 mod vue;
 mod web;
@@ -63,10 +65,52 @@ pub struct Syntax {
 
 pub(crate) struct Grammar {
     pub(crate) spec: &'static Spec,
-    pub(crate) language: Language,
+    pub(crate) language: LazyLanguage,
     outline: OnceLock<Option<outline::OutlineQuery>>,
     highlights: OnceLock<Option<highlight::HighlightQuery>>,
     kinds: OnceLock<folding::KindTable>,
+}
+
+/// A grammar's [`Language`], created on first use. Split-out grammars (see `grammars.rs`)
+/// map their DLL at that point and may be unavailable; [`Syntax::grammar`] only hands out
+/// grammars that are, so everything past it can deref unconditionally.
+pub(crate) struct LazyLanguage {
+    f: tree_sitter_language::LanguageFn,
+    cell: OnceLock<Option<Language>>,
+}
+
+impl LazyLanguage {
+    const fn new(f: tree_sitter_language::LanguageFn) -> Self {
+        Self { f, cell: OnceLock::new() }
+    }
+
+    fn get(&self) -> Option<&Language> {
+        self.cell
+            .get_or_init(|| {
+                // SAFETY: a grammar crate's (or the split DLL's) language function; null only
+                // when the DLL is unavailable.
+                let raw = unsafe { (self.f.into_raw())() };
+                (!raw.is_null()).then(|| Language::new(self.f))
+            })
+            .as_ref()
+    }
+
+    pub(crate) fn available(&self) -> bool {
+        self.get().is_some()
+    }
+}
+
+impl std::ops::Deref for LazyLanguage {
+    type Target = Language;
+    fn deref(&self) -> &Language {
+        self.get().expect("grammar handed out by Syntax::grammar is available")
+    }
+}
+
+/// The bundled grammar `name`'s language, if available.
+pub(crate) fn bundled_language(name: &str) -> Option<Language> {
+    let spec = SPECS.iter().find(|s| s.name == name)?;
+    LazyLanguage::new(spec.language).get().cloned()
 }
 
 impl Grammar {
@@ -116,7 +160,7 @@ impl Syntax {
             .iter()
             .map(|spec| Grammar {
                 spec,
-                language: Language::new(spec.language),
+                language: LazyLanguage::new(spec.language),
                 outline: OnceLock::new(),
                 highlights: OnceLock::new(),
                 kinds: OnceLock::new(),
@@ -392,7 +436,7 @@ impl Syntax {
     }
 
     fn grammar(&self, lang: &LanguageId) -> Option<&Grammar> {
-        self.by_lang.get(lang.as_str()).map(|&i| &self.grammars[i])
+        self.by_lang.get(lang.as_str()).map(|&i| &self.grammars[i]).filter(|g| g.language.available())
     }
 
     fn analyze<R>(

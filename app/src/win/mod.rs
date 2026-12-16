@@ -20,6 +20,7 @@ mod runconfigs;
 mod runchooser;
 mod typepicker;
 mod settings;
+mod single;
 mod sys;
 mod tools;
 mod ui;
@@ -108,6 +109,13 @@ pub fn set_dark_frame(hwnd: HWND, dark: bool) {
 }
 
 pub fn run(initial: Option<PathBuf>) {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if single::applies(&args) && single::forwardable(initial.as_deref()) {
+        let paths: Vec<PathBuf> = initial.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
+        if !single::claim(&paths) {
+            return;
+        }
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -192,6 +200,28 @@ pub fn run(initial: Option<PathBuf>) {
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// Posted to itself after WM_COPYDATA; LPARAM is a `Box<Vec<PathBuf>>`.
+const WM_OPEN_PATHS: u32 = WM_APP + 64;
+
+/// Opens dropped or forwarded paths: folders as projects, files in the current project.
+fn open_paths(hwnd: HWND, paths: Vec<PathBuf>) {
+    with_app(|a| {
+        for p in paths {
+            if p.is_dir() {
+                a.open_project(&p);
+            } else {
+                if a.project.is_none()
+                    && let Some(parent) = p.parent()
+                {
+                    a.open_project(parent);
+                }
+                a.open_file(&p);
+            }
+        }
+    });
+    invalidate(hwnd);
 }
 
 fn lparam_xy(l: LPARAM) -> (i32, i32) {
@@ -724,6 +754,18 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 invalidate(hwnd);
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
+            WM_COPYDATA => {
+                // A second launch (see single.rs) hands its file arguments to this window.
+                let Some(paths) = single::received(lp) else { return DefWindowProcW(hwnd, msg, wp, lp) };
+                // Open after returning, so the sender isn't blocked on project loading.
+                let _ = PostMessageW(Some(hwnd), WM_OPEN_PATHS, WPARAM(0), LPARAM(Box::into_raw(Box::new(paths)) as isize));
+                LRESULT(1)
+            }
+            WM_OPEN_PATHS => {
+                let paths = *Box::from_raw(lp.0 as *mut Vec<PathBuf>);
+                open_paths(hwnd, paths);
+                LRESULT(0)
+            }
             WM_DROPFILES => {
                 let drop = HDROP(wp.0 as _);
                 let n = DragQueryFileW(drop, u32::MAX, None);
@@ -734,21 +776,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
                 }
                 DragFinish(drop);
-                with_app(|a| {
-                    for p in paths {
-                        if p.is_dir() {
-                            a.open_project(&p);
-                        } else {
-                            if a.project.is_none()
-                                && let Some(parent) = p.parent()
-                            {
-                                a.open_project(parent);
-                            }
-                            a.open_file(&p);
-                        }
-                    }
-                });
-                invalidate(hwnd);
+                open_paths(hwnd, paths);
                 LRESULT(0)
             }
             WM_CLOSE => {

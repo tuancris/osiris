@@ -3,7 +3,7 @@
 
 use super::parse;
 use std::path::{Component, Path, PathBuf};
-use tree_sitter::{Language, Node};
+use tree_sitter::Node;
 
 /// `[alias, target]` pairs of the bundler configuration `text` in `dir`: every `alias`
 /// property (Vite's `resolve.alias`, esbuild's `alias`) and, when the file uses
@@ -14,7 +14,7 @@ use tree_sitter::{Language, Node};
 /// directory and working directory; relative literals stay relative. Aliases computed any
 /// other way (variables, functions, regular expressions) are skipped.
 pub fn bundler_aliases(text: &str, dir: &Path) -> Vec<(String, String)> {
-    let language = Language::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT);
+    let Some(language) = super::bundled_language("typescript") else { return Vec::new() };
     let Some(tree) = parse(&language, text, None) else { return Vec::new() };
     let rollup = text.contains("@rollup/plugin-alias");
     let cx = Cx { src: text, dir };

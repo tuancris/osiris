@@ -60,6 +60,7 @@ windows = { version = "0.62", features = [
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_Networking_WinHttp",
     "Win32_System_Threading",
@@ -79,3 +80,7 @@ objc2-app-kit = "0.3"
 [build-dependencies]
 embed-resource = "3"
 
+
+[features]
+# Windows release: large tree-sitter grammars from osiris_grammars.dll, loaded on demand.
+split-grammars = ["ide-language/split-grammars"]

@@ -163,3 +163,90 @@ opt-level = 3
 panic = "unwind"
 # Keep the symbol table: crash reports and logged backtraces name functions.
 strip = "debuginfo"
+
+# Size over speed for dependencies that never run per keystroke or per frame: the plugin
+# runtime and its compiler, database drivers, SSH, HTTP, the JS engine for config files,
+# keychain access. They are I/O-bound or run once per action; editor, rendering, text,
+# tree-sitter, Git and regex stay at opt-level 3. Saves several MB of osiris.exe.
+[profile.release.package.cranelift-assembler-x64]
+opt-level = "s"
+[profile.release.package.cranelift-bforest]
+opt-level = "s"
+[profile.release.package.cranelift-codegen]
+opt-level = "s"
+[profile.release.package.cranelift-frontend]
+opt-level = "s"
+[profile.release.package.cranelift-entity]
+opt-level = "s"
+[profile.release.package.regalloc2]
+opt-level = "s"
+[profile.release.package.gimli]
+opt-level = "s"
+[profile.release.package.object]
+opt-level = "s"
+[profile.release.package.wasmtime]
+opt-level = "s"
+[profile.release.package.wasmtime-environ]
+opt-level = "s"
+[profile.release.package.wasmtime-internal-cranelift]
+opt-level = "s"
+[profile.release.package.wasmtime-internal-unwinder]
+opt-level = "s"
+[profile.release.package.wasmtime-wasi]
+opt-level = "s"
+[profile.release.package.wasmtime-wasi-io]
+opt-level = "s"
+[profile.release.package.wasmparser]
+opt-level = "s"
+[profile.release.package.wasm-encoder]
+opt-level = "s"
+[profile.release.package.wit-parser]
+opt-level = "s"
+[profile.release.package.wit-component]
+opt-level = "s"
+[profile.release.package.pulley-interpreter]
+opt-level = "s"
+[profile.release.package.sqlx]
+opt-level = "s"
+[profile.release.package.sqlx-core]
+opt-level = "s"
+[profile.release.package.sqlx-mysql]
+opt-level = "s"
+[profile.release.package.sqlx-postgres]
+opt-level = "s"
+[profile.release.package.sqlx-sqlite]
+opt-level = "s"
+[profile.release.package.tiberius]
+opt-level = "s"
+[profile.release.package.russh]
+opt-level = "s"
+[profile.release.package.russh-sftp]
+opt-level = "s"
+[profile.release.package.ssh-key]
+opt-level = "s"
+[profile.release.package.ssh-encoding]
+opt-level = "s"
+[profile.release.package.reqwest]
+opt-level = "s"
+[profile.release.package.hyper]
+opt-level = "s"
+[profile.release.package.hyper-util]
+opt-level = "s"
+[profile.release.package.hyper-rustls]
+opt-level = "s"
+[profile.release.package.h2]
+opt-level = "s"
+[profile.release.package.rquickjs]
+opt-level = "s"
+[profile.release.package.rquickjs-core]
+opt-level = "s"
+[profile.release.package.rquickjs-sys]
+opt-level = "s"
+[profile.release.package.keyring]
+opt-level = "s"
+[profile.release.package.keyring-core]
+opt-level = "s"
+[profile.release.package.specta]
+opt-level = "s"
+[profile.release.package.specta-typescript]
+opt-level = "s"

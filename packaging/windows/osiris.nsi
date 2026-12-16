@@ -31,6 +31,8 @@ Section "Install"
   nsExec::Exec 'taskkill /F /IM osiris.exe'
   SetOutPath "$INSTDIR"
   File "${ROOT}\target\release\osiris.exe"
+  ; Large tree-sitter grammars, mapped on demand (build with --features split-grammars).
+  File "${ROOT}\target\release\osiris_grammars.dll"
   File /oname=osiris-os.ico "${ROOT}\assets\osiris.ico"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Osiris.lnk" "$INSTDIR\osiris.exe" "" "$INSTDIR\osiris-os.ico" 0
@@ -47,6 +49,7 @@ SectionEnd
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM osiris.exe'
   Delete "$INSTDIR\osiris.exe"
+  Delete "$INSTDIR\osiris_grammars.dll"
   Delete "$INSTDIR\osiris-os.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

@@ -43,12 +43,34 @@ macro_rules! outline {
     };
 }
 
+/// Grammars whose parse tables are large and seldom all needed. With the `split-grammars`
+/// feature (Windows release builds) they live in `osiris_grammars.dll` beside the executable
+/// and are mapped the first time a file of that language is parsed; otherwise they are
+/// linked in. `$sym` is the DLL export (see `crates/osiris-grammars`).
+#[cfg(not(all(feature = "split-grammars", windows, not(test))))]
+macro_rules! split {
+    ($lang:path, $sym:literal) => {
+        $lang
+    };
+}
+#[cfg(all(feature = "split-grammars", windows, not(test)))]
+macro_rules! split {
+    ($lang:path, $sym:literal) => {{
+        unsafe extern "C" fn load() -> *const () {
+            super::split_dll::symbol(concat!($sym, "\0").as_bytes())
+        }
+        // SAFETY: `load` returns the grammar's `TSLanguage` or null (DLL missing), which
+        // `LazyLanguage` checks before any use.
+        unsafe { LanguageFn::from_raw(load) }
+    }};
+}
+
 const NONE: &[&str] = &[];
 
 pub(crate) static SPECS: &[Spec] = &[
     Spec {
         name: "rust",
-        language: tree_sitter_rust::LANGUAGE,
+        language: split!(tree_sitter_rust::LANGUAGE, "osiris_ts_rust"),
         outline: outline!("rust"),
         highlights: Some(Highlights { query: tree_sitter_rust::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: NONE,
@@ -58,7 +80,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "typescript",
-        language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+        language: split!(tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "osiris_ts_typescript"),
         outline: outline!("typescript"),
         highlights: Some(Highlights { query: tree_sitter_javascript::HIGHLIGHT_QUERY, first_wins: true }),
         fold_nodes: &["template_string"],
@@ -68,7 +90,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "tsx",
-        language: tree_sitter_typescript::LANGUAGE_TSX,
+        language: split!(tree_sitter_typescript::LANGUAGE_TSX, "osiris_ts_tsx"),
         outline: outline!("typescript"),
         highlights: Some(Highlights { query: tree_sitter_javascript::HIGHLIGHT_QUERY, first_wins: true }),
         fold_nodes: &["template_string", "jsx_element"],
@@ -118,7 +140,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "kotlin",
-        language: tree_sitter_kotlin_ng::LANGUAGE,
+        language: split!(tree_sitter_kotlin_ng::LANGUAGE, "osiris_ts_kotlin"),
         outline: outline!("kotlin"),
         highlights: Some(Highlights { query: highlights!("kotlin"), first_wins: false }),
         fold_nodes: &["string_literal"],
@@ -128,7 +150,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "scala",
-        language: tree_sitter_scala::LANGUAGE,
+        language: split!(tree_sitter_scala::LANGUAGE, "osiris_ts_scala"),
         outline: outline!("scala"),
         highlights: Some(Highlights { query: tree_sitter_scala::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: &["string"],
@@ -148,7 +170,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "cpp",
-        language: tree_sitter_cpp::LANGUAGE,
+        language: split!(tree_sitter_cpp::LANGUAGE, "osiris_ts_cpp"),
         outline: outline!("cpp"),
         highlights: Some(Highlights { query: tree_sitter_cpp::HIGHLIGHT_QUERY, first_wins: true }),
         fold_nodes: &["preproc_if", "preproc_ifdef", "preproc_function_def", "raw_string_literal"],
@@ -158,7 +180,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "objc",
-        language: tree_sitter_objc::LANGUAGE,
+        language: split!(tree_sitter_objc::LANGUAGE, "osiris_ts_objc"),
         outline: outline!("objc"),
         highlights: Some(Highlights { query: tree_sitter_objc::HIGHLIGHTS_QUERY, first_wins: true }),
         // `@interface` / `@implementation` / `@protocol` ... `@end` have no brackets.
@@ -176,7 +198,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "csharp",
-        language: tree_sitter_c_sharp::LANGUAGE,
+        language: split!(tree_sitter_c_sharp::LANGUAGE, "osiris_ts_c_sharp"),
         outline: outline!("csharp"),
         highlights: Some(Highlights { query: tree_sitter_c_sharp::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: &["preproc_region", "raw_string_literal", "verbatim_string_literal"],
@@ -186,7 +208,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "swift",
-        language: tree_sitter_swift::LANGUAGE,
+        language: split!(tree_sitter_swift::LANGUAGE, "osiris_ts_swift"),
         outline: outline!("swift"),
         highlights: Some(Highlights { query: tree_sitter_swift::HIGHLIGHTS_QUERY, first_wins: true }),
         // Control-flow statements hold `{ statements }` without a block node of their own.
@@ -206,7 +228,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "ruby",
-        language: tree_sitter_ruby::LANGUAGE,
+        language: split!(tree_sitter_ruby::LANGUAGE, "osiris_ts_ruby"),
         outline: outline!("ruby"),
         highlights: Some(Highlights { query: tree_sitter_ruby::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: &[
@@ -232,7 +254,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "php",
-        language: tree_sitter_php::LANGUAGE_PHP,
+        language: split!(tree_sitter_php::LANGUAGE_PHP, "osiris_ts_php"),
         outline: outline!("php"),
         highlights: Some(Highlights { query: tree_sitter_php::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: &["heredoc", "nowdoc"],
@@ -261,7 +283,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "dart",
-        language: tree_sitter_dart::LANGUAGE,
+        language: split!(tree_sitter_dart::LANGUAGE, "osiris_ts_dart"),
         outline: outline!("dart"),
         highlights: Some(Highlights { query: tree_sitter_dart::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: NONE,
@@ -271,7 +293,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "zig",
-        language: tree_sitter_zig::LANGUAGE,
+        language: split!(tree_sitter_zig::LANGUAGE, "osiris_ts_zig"),
         outline: outline!("zig"),
         highlights: Some(Highlights { query: tree_sitter_zig::HIGHLIGHTS_QUERY, first_wins: false }),
         fold_nodes: NONE,
@@ -281,7 +303,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "odin",
-        language: tree_sitter_odin::LANGUAGE,
+        language: split!(tree_sitter_odin::LANGUAGE, "osiris_ts_odin"),
         outline: outline!("odin"),
         highlights: Some(Highlights { query: tree_sitter_odin::HIGHLIGHTS_QUERY, first_wins: false }),
         fold_nodes: NONE,
@@ -291,7 +313,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "elixir",
-        language: tree_sitter_elixir::LANGUAGE,
+        language: split!(tree_sitter_elixir::LANGUAGE, "osiris_ts_elixir"),
         outline: outline!("elixir"),
         highlights: Some(Highlights { query: tree_sitter_elixir::HIGHLIGHTS_QUERY, first_wins: false }),
         fold_nodes: &["do_block", "anonymous_function", "string", "sigil"],
@@ -301,7 +323,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "haskell",
-        language: tree_sitter_haskell::LANGUAGE,
+        language: split!(tree_sitter_haskell::LANGUAGE, "osiris_ts_haskell"),
         outline: outline!("haskell"),
         highlights: Some(Highlights { query: tree_sitter_haskell::HIGHLIGHTS_QUERY, first_wins: true }),
         // `bind`: equations without arguments (`main = do …`).
@@ -312,7 +334,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "ocaml",
-        language: tree_sitter_ocaml::LANGUAGE_OCAML,
+        language: split!(tree_sitter_ocaml::LANGUAGE_OCAML, "osiris_ts_ocaml"),
         outline: outline!("ocaml"),
         highlights: Some(Highlights { query: tree_sitter_ocaml::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: &[
@@ -330,7 +352,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "ocaml_interface",
-        language: tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE,
+        language: split!(tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE, "osiris_ts_ocaml_interface"),
         outline: outline!("ocaml_interface"),
         highlights: Some(Highlights { query: tree_sitter_ocaml::HIGHLIGHTS_QUERY, first_wins: true }),
         fold_nodes: &["module_definition", "module_type_definition", "signature", "type_definition"],
@@ -340,7 +362,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "fsharp",
-        language: tree_sitter_fsharp::LANGUAGE_FSHARP,
+        language: split!(tree_sitter_fsharp::LANGUAGE_FSHARP, "osiris_ts_fsharp"),
         outline: outline!("fsharp"),
         highlights: Some(Highlights { query: tree_sitter_fsharp::HIGHLIGHTS_QUERY, first_wins: false }),
         // Layout blocks have no brackets: fold the declarations and multi-line expressions.
@@ -364,7 +386,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "fsharp_signature",
-        language: tree_sitter_fsharp::LANGUAGE_SIGNATURE,
+        language: split!(tree_sitter_fsharp::LANGUAGE_SIGNATURE, "osiris_ts_fsharp_signature"),
         outline: outline!("fsharp_signature"),
         highlights: Some(Highlights { query: highlights!("fsharp_signature"), first_wins: false }),
         fold_nodes: &["module_defn", "type_definition", "value_definition"],
@@ -374,7 +396,7 @@ pub(crate) static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bash",
-        language: tree_sitter_bash::LANGUAGE,
+        language: split!(tree_sitter_bash::LANGUAGE, "osiris_ts_bash"),
         outline: outline!("bash"),
         highlights: Some(Highlights { query: highlights!("bash"), first_wins: false }),
         fold_nodes: &["do_group", "if_statement", "case_statement", "heredoc_body"],

@@ -59,10 +59,16 @@ nguyên vẹn. Việc còn lại là nối từng tính năng vào giao diện n
 Cần Rust (bản stable mới nhất) và, trên Windows, Windows SDK (để nhúng icon và manifest).
 
 ```bash
+# Windows: exe gọn, 21 bộ ngữ pháp lớn (Rust, TypeScript, C++, C#, F#, OCaml...) nằm trong
+# osiris_grammars.dll và chỉ được nạp khi mở file của ngôn ngữ đó. Để DLL cạnh osiris.exe.
+cargo build --release -p osiris -p osiris-grammars --features osiris/split-grammars
+
+# Một file duy nhất, mọi bộ ngữ pháp nhúng trong exe (macOS dùng cách này):
 cargo build --release -p osiris
 ```
 
-File chạy: `target/release/osiris.exe` (Windows) hoặc `target/release/osiris` (macOS).
+File chạy: `target/release/osiris.exe` (+ `osiris_grammars.dll`) trên Windows hoặc `target/release/osiris` trên macOS.
+Thiếu DLL thì Osiris vẫn chạy, chỉ các ngôn ngữ đó mất tô màu cú pháp, outline và folding.
 
 ```bash
 osiris.exe                 # mở lại project gần nhất
