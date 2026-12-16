@@ -199,7 +199,7 @@ pub fn parse_line_col(s: &str) -> Option<(usize, usize)> {
         Some(c) if !c.trim().is_empty() => c.trim().parse().ok()?,
         _ => 1,
     };
-    (line >= 1).then_some((line - 1, col.max(1) - 1))
+    (line >= 1).then(|| (line - 1, col.max(1) - 1))
 }
 
 #[cfg(test)]

@@ -80,6 +80,7 @@ pub const REMOVE: Icon = icon!("expui/general/remove");
 pub const DELETE: Icon = icon!("expui/general/delete");
 pub const EDIT: Icon = icon!("expui/general/edit");
 pub const REFRESH: Icon = icon!("expui/general/refresh");
+pub const INFO: Icon = icon!("expui/status/info");
 pub const FILTER: Icon = icon!("expui/general/filter");
 pub const COPY: Icon = icon!("expui/general/copy");
 pub const CHECKMARK: Icon = icon!("expui/general/greenCheckmark");

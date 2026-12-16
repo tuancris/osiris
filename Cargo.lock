@@ -6589,6 +6589,7 @@ dependencies = [
  "ide-terminal",
  "ide-tools",
  "ide-vcs",
+ "ide-workspace",
  "ignore",
  "memchr",
  "objc2",

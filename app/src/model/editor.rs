@@ -808,6 +808,9 @@ fn detect_indent(text: &str) -> String {
         }
     }
     let spaces: usize = widths.iter().sum();
+    if tabs == 0 && spaces == 0 {
+        return if cfg!(test) { "    ".into() } else { crate::state::default_indent() };
+    }
     if tabs > spaces {
         return "\t".into();
     }

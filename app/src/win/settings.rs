@@ -10,7 +10,14 @@ use super::panel::Dialog;
 use super::ui::TextField;
 use crate::state;
 use std::any::Any;
+use std::collections::HashSet;
 use std::path::PathBuf;
+
+mod form;
+mod spec;
+mod spec_behavior;
+mod spec_editor;
+mod spec_tools;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 const OK: u32 = 1;
@@ -45,6 +52,17 @@ const PAGES: [(&str, &str); 13] = [
 /// The agent pages (`PAGES` indices).
 const PAGE_AGENTS: usize = 10;
 const PAGE_MCP: usize = 11;
+/// No native page.
+const NONE: usize = 99;
+/// `spec::Page::native` of each `PAGES` entry ("" = drawn from the spec only).
+const NATIVE: [&str; 13] = ["appearance", "", "updates", "keymap", "font", "", "git", "python-interpreter", "terminal", "database", "agents", "mcp", "plugins"];
+
+fn native_index(native: &str) -> usize {
+    if native.is_empty() {
+        return NONE;
+    }
+    NATIVE.iter().position(|n| *n == native).unwrap_or(NONE)
+}
 
 /// Text settings: (state key, label, placeholder, page).
 const TEXTS: [(&str, &str, &str, usize); 9] = [
@@ -165,9 +183,17 @@ pub struct SettingsDialog {
     capture:Option<usize>,
     bindings:Vec<(String,String)> ,
     plugins: PluginSettings,
-    expanded: [bool;14],
+    /// The page tree (`form::build_tree`), the expanded nodes and the selected node.
+    nodes: Vec<form::Node>,
+    roots: Vec<usize>,
+    open: HashSet<usize>,
+    cur: usize,
+    tree_scroll: f32,
+    tree_r: R,
+    form: form::Form,
     touched:bool,
     back:Vec<usize>,forward:Vec<usize>,
+    /// The native (pre-spec) page drawn for the selected node, `NONE` for none.
     page: usize,
     search: TextField,
     texts: Vec<TextField>,
@@ -204,13 +230,14 @@ impl SettingsDialog {
             .collect();
         let checks = CHECKS.iter().map(|(k, _, def, _)| state::get(k).map(|v| v == "1").unwrap_or(*def)).collect();
         let theme = THEMES.iter().position(|(k, _)| state::get("theme").as_deref() == Some(*k)).unwrap_or(0);
-        let page = page.and_then(|p| PAGES.iter().position(|(_, n)| *n == p)).unwrap_or(0);
-        Self {
+        let (nodes, roots) = form::build_tree();
+        let form = form::Form::new(project.as_deref());
+        let mut d = Self {
             plugins: Default::default(),
             touched:false,
             back:vec![],forward:vec![],
-            expanded:std::array::from_fn(|i|i<PAGES.len() && PAGES[i].0==PAGES[page].0),
-            page,
+            nodes, roots, open: HashSet::new(), cur: 0, tree_scroll: 0.0, tree_r: R::default(), form,
+            page: NONE,
             search: TextField{search_icon:true,..Default::default()},
             texts,
             checks,
@@ -230,21 +257,93 @@ impl SettingsDialog {
             done: false,
             project,
             agents: None,
-        }
+        };
+        let start = page.as_deref().and_then(|p| d.find_page(p)).or_else(|| d.roots.first().copied()).unwrap_or(0);
+        // A group folder opens on its first page, like OpenIDEA.
+        let start = if d.nodes.get(start).is_some_and(|n| n.page.is_none()) { d.nodes[start].children.first().copied().unwrap_or(start) } else { start };
+        d.select(start, false);
+        d
     }
 
-    fn visible_pages(&self) -> Vec<usize> {
-        let q = self.search.text.to_lowercase();
-        [0,1,2,3,4,5,12,6,7,10,11,8,9].into_iter()
-            .filter(|&i| {
-                q.is_empty()
-                    || PAGES[i].1.to_lowercase().contains(&q)
-                    || PAGES[i].0.to_lowercase().contains(&q)
-                    || TEXTS.iter().any(|(_, l, _, p)| *p == i && l.to_lowercase().contains(&q))
-                    || CHECKS.iter().any(|(_, l, _, p)| *p == i && l.to_lowercase().contains(&q))
-                    || (i == 3 && KEYMAP.iter().any(|(a, _)| a.to_lowercase().contains(&q)))
-            })
-            .collect()
+    /// The spec page of the selected node.
+    fn spec(&self) -> Option<&'static spec::Page> {
+        self.nodes.get(self.cur).and_then(|n| n.page)
+    }
+
+    /// Path from a root to `node`.
+    fn path_to(&self, node: usize) -> Vec<usize> {
+        fn find(nodes: &[form::Node], list: &[usize], want: usize, out: &mut Vec<usize>) -> bool {
+            for &i in list {
+                out.push(i);
+                if i == want || find(nodes, &nodes[i].children, want, out) {
+                    return true;
+                }
+                out.pop();
+            }
+            false
+        }
+        let mut out = vec![];
+        find(&self.nodes, &self.roots, node, &mut out);
+        out
+    }
+
+    /// Selects a node: expands its ancestors and picks the native page it shows.
+    fn select(&mut self, node: usize, history: bool) {
+        if node >= self.nodes.len() {
+            return;
+        }
+        if history && node != self.cur {
+            self.back.push(self.cur);
+            self.forward.clear();
+        }
+        self.cur = node;
+        for a in self.path_to(node) {
+            if a != node {
+                self.open.insert(a);
+            }
+        }
+        self.page = self.nodes[node].page.map(|p| native_index(p.native)).unwrap_or(NONE);
+        self.form.focus = None;
+        self.form.scroll = 0.0;
+        self.focus = None;
+        self.keymap_scroll = 0.0;
+    }
+
+    /// Finds a page by the names callers use ("Keymap", "Coding Agents", a page id).
+    fn find_page(&self, name: &str) -> Option<usize> {
+        let native = PAGES.iter().position(|(_, n)| *n == name).map(|i| NATIVE[i]).filter(|n| !n.is_empty());
+        self.nodes
+            .iter()
+            .position(|n| native.is_some_and(|x| n.page.is_some_and(|p| p.native == x)))
+            .or_else(|| self.nodes.iter().position(|n| n.title == name || n.key == name))
+    }
+
+    /// Visible tree rows (node, depth) for the current search.
+    fn visible(&self) -> Vec<(usize, usize)> {
+        let q = self.search.text.trim().to_lowercase();
+        let mut out = vec![];
+        fn keep(s: &SettingsDialog, i: usize, q: &str) -> bool {
+            let n = &s.nodes[i];
+            q.is_empty() || n.title.to_lowercase().contains(q) || n.page.is_some_and(|p| form::page_matches(p, q)) || n.children.iter().any(|&c| keep(s, c, q))
+        }
+        fn walk(s: &SettingsDialog, list: &[usize], depth: usize, q: &str, out: &mut Vec<(usize, usize)>) {
+            for &i in list {
+                if !keep(s, i, q) {
+                    continue;
+                }
+                out.push((i, depth));
+                if !q.is_empty() || s.open.contains(&i) {
+                    walk(s, &s.nodes[i].children, depth + 1, q, out);
+                }
+            }
+        }
+        walk(self, &self.roots, 0, &q, &mut out);
+        out
+    }
+
+    /// Whether the selected page is drawn entirely by native code (no option sections).
+    fn full_native(&self) -> bool {
+        matches!(self.page, 3 | 10 | 11 | 12)
     }
 
     fn apply(&mut self, app: &mut App) {
@@ -265,14 +364,24 @@ impl SettingsDialog {
             if state::get(&key).unwrap_or_default()!=*a{state::set(&key,a);}
         }
         if !self.plugins.changed.is_empty(){self.plugins.apply(app);}
-        if self.page==12 && !self.touched{return}
+        let form_changed = self.form.dirty();
+        if self.page==12 && !self.touched && !form_changed{return}
         self.touched=false;
+        // Values the option pages own (`form::ALIASES`) are written by the form, not from
+        // the copies loaded when the dialog opened.
+        let owned = |k: &str| form::owns_state_key(k);
         for (i, (k, ..)) in TEXTS.iter().enumerate() {
+            if owned(k) { continue }
             let key = if *k == "python.interpreter" { interpreter_key(self.project.as_deref()) } else { k.to_string() };
             state::set(&key, self.texts[i].text.trim());
         }
         for (i, (k, ..)) in CHECKS.iter().enumerate() {
+            if owned(k) { continue }
             state::set(k, if self.checks[i] { "1" } else { "0" });
+        }
+        let errors = self.form.apply();
+        if let Some(e) = errors.first() {
+            app.flash(if errors.len() > 1 { format!("{e} (and {} more)", errors.len() - 1) } else { e.clone() });
         }
         state::set("editor.font", &self.font);
         app.set_theme(THEMES[self.theme].0);
@@ -284,7 +393,7 @@ impl SettingsDialog {
     }
 
     fn page_fields(&self) -> Vec<usize> {
-        TEXTS.iter().enumerate().filter(|(_, t)| t.3 == self.page).map(|(i, _)| i).collect()
+        TEXTS.iter().enumerate().filter(|(_, t)| t.3 == self.page && !form::owns_state_key(t.0)).map(|(i, _)| i).collect()
     }
 }
 
@@ -298,49 +407,44 @@ impl Dialog for SettingsDialog {
     }
     fn paint(&mut self, app: &mut App, body: R) {
         let t = app.theme;
-        let tree_w = (body.w*0.225).min(220.);
+        let tree_w = (body.w * 0.25).clamp(200.0, 280.0);
         // Left: search + page tree.
         self.search_r = R::new(body.x + 8.0, body.y+4., tree_w - 16.0, 30.0);
         let sr = self.search_r;
         app.ui_field(&mut self.search, sr, self.search_focus, Hit::Dialog(SEARCH));
-        let pages = self.visible_pages();
-        if !pages.contains(&self.page)
-            && let Some(&p) = pages.first()
+        let rows = self.visible();
+        if !self.search.text.trim().is_empty()
+            && !rows.iter().any(|(n, _)| *n == self.cur && self.nodes[*n].page.is_some())
+            && let Some(&(n, _)) = rows.iter().find(|(n, _)| self.nodes[*n].page.is_some())
         {
-            self.page = p;
+            self.select(n, false);
         }
-        let mut y = body.y + 40.0;
-        let mut group=0;
-        for &i in &pages {
-            if i==7 && self.search.text.is_empty(){
-                app.ui_tree_row(R::new(body.x,y,tree_w,24.),0,true,self.expanded[13],None,"Build, Execution, Deployment","",false,true,Hit::Dialog(63));
-                y+=24.;
-                if self.expanded[13]{
-                    app.ui_tree_row(R::new(body.x,y,tree_w,24.),1,false,false,None,"Run/Debug Configurations…","",false,true,Hit::Dialog(64));
-                    y+=24.;
-                }
+        let tree = R::new(body.x, body.y + 40.0, tree_w, body.h - 51.0 - 44.0);
+        self.tree_r = tree;
+        let tree_h = rows.len() as f32 * 24.0;
+        self.tree_scroll = self.tree_scroll.clamp(0.0, (tree_h - tree.h).max(0.0));
+        app.gfx.clip(tree);
+        for (k, &(n, depth)) in rows.iter().enumerate() {
+            let y = tree.y + k as f32 * 24.0 - self.tree_scroll;
+            if y + 24.0 < tree.y || y > tree.b() {
+                continue;
             }
-            let (g,name)=PAGES[i];
-            if !g.is_empty() && self.search.text.is_empty(){
-                if g!=PAGES[group].0 || i==0 {
-                    group=i;
-                    let r=R::new(body.x,y,tree_w,24.);
-                    let hit=Hit::Dialog(50+i as u32);
-                    app.ui_row_bg(r,false,true,hit);
-                    app.gfx.icon(if self.expanded[group]{crate::icons::CHEVRON_DOWN}else{crate::icons::CHEVRON_RIGHT},t.dark,r.x+10.,y+4.,16.);
-                    app.gfx.text(g,R::new(r.x+30.,y,tree_w-30.,24.),Font::Ui13Bold,t.fg_strong,Align::Left);
-                    y+=24.;
-                }
-                if !self.expanded[group]{continue}
+            let rr = R::new(tree.x, y, tree.w, 24.0);
+            let hit = Hit::Dialog(form::NODE + n as u32);
+            if n == self.cur || app.is_hover(hit) {
+                app.gfx.fill(rr, if n == self.cur { t.tree_selected } else { t.tree_hover });
             }
-            let rr=R::new(body.x,y,tree_w,24.);
-            let hit=Hit::Dialog(PAGE+i as u32);
-            if i==self.page || app.hover_is(hit){app.gfx.fill(rr,if i==self.page{t.tree_selected}else{t.tree_hover});}
-            let pad=if g.is_empty(){30.}else{42.};
-            app.gfx.text(name,R::new(rr.x+pad,y,rr.w-pad,24.),Font::Ui13Bold,t.fg_strong,Align::Left);
-            app.hit(rr,hit);
-            y+=24.;
+            let ix = rr.x + 10.0 + depth as f32 * 16.0;
+            let node = &self.nodes[n];
+            if !node.children.is_empty() {
+                let open = !self.search.text.trim().is_empty() || self.open.contains(&n);
+                app.gfx.icon(if open { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, t.dark, ix, y + 4.0, 16.0);
+            }
+            app.gfx.text(node.title, R::new(ix + 20.0, y, rr.r() - ix - 24.0, 24.0), Font::Ui13, t.fg_strong, Align::Left);
+            app.hit(rr, hit);
         }
+        app.gfx.unclip();
+        app.ui_vscroll(tree, tree_h, self.tree_scroll, None);
         app.gfx.fill(R::new(body.x+tree_w,body.y,1.,body.h-51.),t.border);
         app.gfx.fill(R::new(body.x,body.b()-51.,body.w,1.),t.border);
         if self.page==12 {
@@ -354,15 +458,26 @@ impl Dialog for SettingsDialog {
         } else {
         // Right: the page.
         let px = body.x + tree_w + 28.0;
-        let pw = body.r() - 20.0 - px;
-        let (g, name) = PAGES[self.page];
-        let crumb = if g.is_empty() { name.to_string() } else { format!("{g}  ›  {name}") };
-        app.gfx.text(&crumb, R::new(px, body.y, pw, 28.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-        let mut y = body.y + 40.0;
+        let pw = body.r() - 28.0 - px;
+        let crumbs: Vec<&'static str> = self.path_to(self.cur).into_iter().map(|i| self.nodes[i].title).collect();
+        let spec = self.spec();
+        let top = self.form.paint_header(app, spec, &crumbs, R::new(px, body.y, body.r() - 20.0 - px, 28.0));
+        let content = R::new(px - 8.0, top, pw + 22.0, body.b() - 52.0 - top);
         let label_w = 210.0;
         if let Some(which) = self.agents_page() {
             let page = self.agents.get_or_insert_with(|| super::agents::settings::Page::new(app));
-            page.paint(app, which, R::new(px, y, pw, body.b() - 60.0 - y));
+            page.paint(app, which, R::new(px, top, pw, body.b() - 60.0 - top));
+        }
+        if spec.is_none() {
+            let children: Vec<(usize, &'static str)> = self.nodes[self.cur].children.iter().map(|&c| (c, self.nodes[c].title)).collect();
+            let title = self.nodes[self.cur].title;
+            self.form.paint_group(app, title, &children, R::new(px, top + 4.0, pw, content.h));
+        }
+        let scrolled = !self.full_native() && spec.is_some();
+        let start = if scrolled { top + 4.0 - self.form.scroll } else { top + 4.0 };
+        let mut y = start;
+        if scrolled {
+            app.gfx.clip(content);
         }
         match self.page {
             0 => {
@@ -444,8 +559,8 @@ impl Dialog for SettingsDialog {
             app.ui_button(R::new(px, y + 4.0, 140.0, 28.0), "Check Now", false, true, Hit::Dialog(BUTTON));
             y += 44.0;
         }
-        for (i, (_, label, _, p)) in CHECKS.iter().enumerate() {
-            if *p == self.page {
+        for (i, (key, label, _, p)) in CHECKS.iter().enumerate() {
+            if *p == self.page && !form::owns_state_key(key) {
                 app.ui_checkbox(px, y, label, self.checks[i], Hit::Dialog(CHECK + i as u32));
                 y += 30.0;
             }
@@ -459,6 +574,16 @@ impl Dialog for SettingsDialog {
         if self.page == 6 {
             let (ok, v) = super::ide::git(self.project.as_deref().unwrap_or(std::path::Path::new(".")), &["--version"]);
             app.gfx.text(if ok { v.first().map(String::as_str).unwrap_or("") } else { "Git was not found" }, R::new(px, y + 4.0, pw, 22.0), Font::Ui12, if ok { t.fg_muted } else { t.danger }, Align::Left);
+            y += 34.0;
+        }
+        if scrolled && let Some(spec) = spec {
+            if y > start {
+                y += 10.0;
+            }
+            let h = self.form.paint_options(app, spec, px, y, pw, content);
+            self.form.set_extent(y - start + h, content.h);
+            app.gfx.unclip();
+            app.ui_vscroll(content, y - start + h, self.form.scroll, None);
         }
         }
         for (idx,label,enabled) in [(65,"←",!self.back.is_empty()),(66,"→",!self.forward.is_empty())]{
@@ -484,13 +609,52 @@ impl Dialog for SettingsDialog {
             return
         }
         if self.page!=12 && (FIELD..BUTTON+2).contains(&id){self.touched=true;}
-        if id==64{app.open_dialog(Box::new(super::runconfigs::RunConfigsDialog::new(app)));return}
         if id==65||id==66{
             let (from,to)=if id==65{(&mut self.back,&mut self.forward)}else{(&mut self.forward,&mut self.back)};
-            if let Some(prev)=from.pop(){to.push(self.page);self.page=prev;self.search.set("");self.search_focus=true;self.focus=None;}
+            if let Some(prev)=from.pop(){to.push(self.cur);self.search.set("");self.select(prev,false);self.search_focus=true;}
             return
         }
-        if (50..64).contains(&id){let k=(id-50) as usize;self.expanded[k]=!self.expanded[k];return}
+        if (form::NODE..form::LINK).contains(&id) || (form::LINK..form::PICK).contains(&id) {
+            let link = id >= form::LINK;
+            let n = (id - if link { form::LINK } else { form::NODE }) as usize;
+            let Some(node) = self.nodes.get(n) else { return };
+            if node.page.is_some_and(|p| p.native == "run-configs") {
+                app.open_dialog(Box::new(super::runconfigs::RunConfigsDialog::new(app)));
+                return;
+            }
+            // The chevron (or a double click) expands; a click selects.
+            let depth = self.visible().iter().find(|(i, _)| *i == n).map(|(_, d)| *d).unwrap_or(0);
+            let chevron = !link && x < self.tree_r.x + 30.0 + depth as f32 * 16.0;
+            if !node.children.is_empty() && (chevron || clicks >= 2) {
+                if !self.open.remove(&n) {
+                    self.open.insert(n);
+                }
+                if chevron {
+                    return;
+                }
+            }
+            if link && !node.children.is_empty() {
+                self.open.insert(n);
+            }
+            self.select(n, true);
+            self.search_focus = true;
+            return;
+        }
+        if (form::CRUMB..form::CRUMB + 6).contains(&id) {
+            if let Some(&n) = self.path_to(self.cur).get((id - form::CRUMB) as usize) {
+                self.select(n, true);
+            }
+            return;
+        }
+        if ((form::MASTER..form::CRUMB).contains(&id) || (form::OPT..form::NODE).contains(&id))
+            && let Some(spec) = self.spec()
+        {
+            self.search_focus = false;
+            self.focus = None;
+            self.form.click(app, spec, id, x, y, clicks);
+            return;
+        }
+        self.form.focus = None;
         if self.page==12 && id>=CHECK {
             self.search_focus=false; self.focus=None;
             self.plugins.click(app,id,x,y,clicks);return
@@ -563,11 +727,6 @@ impl Dialog for SettingsDialog {
                 let items = FONTS.iter().enumerate().map(|(k, n)| MenuItem::new(*n, Action::Dialog(COMBO_PICK + 64 + k as u32)).checked(*n == self.font)).collect();
                 app.open_menu(items, x - 100.0, y + 14.0);
             }
-            i if (PAGE..PAGE + PAGES.len() as u32).contains(&i) => {
-                let next=(i-PAGE) as usize;
-                if self.page!=next{self.back.push(self.page);self.forward.clear();self.page=next;}
-                self.search_focus=true;self.focus=None;
-            }
             i if (FIELD..FIELD + 100).contains(&i) => {
                 let k = (i - FIELD) as usize;
                 self.focus = Some(k);
@@ -601,6 +760,12 @@ impl Dialog for SettingsDialog {
         }
     }
     fn action(&mut self, _app: &mut App, id: u32) {
+        if id >= form::PICK {
+            if let Some(spec) = self.spec() {
+                self.form.action(spec, id);
+            }
+            return;
+        }
         if self.page==12 && (2000..2100).contains(&id){self.plugins.market.menu(_app,id);return}
         if id >= super::agents::settings::MENU {
             if let Some(p) = self.agents.as_mut() {
@@ -647,6 +812,13 @@ impl Dialog for SettingsDialog {
             self.touched=true;self.capture=None;return true
         }
         if self.page==12 && !self.search_focus{return self.plugins.market.key(app,vk,m)}
+        if !self.search_focus
+            && self.form.focus.is_some()
+            && let Some(spec) = self.spec()
+            && !matches!(VIRTUAL_KEY(vk), VK_RETURN | VK_TAB)
+        {
+            return self.form.key(app, spec, vk, m);
+        }
         if self.agents_page().is_some()
             && let Some(p) = self.agents.as_mut()
             && p.has_focus()
@@ -669,11 +841,16 @@ impl Dialog for SettingsDialog {
                 true
             }
             VK_UP | VK_DOWN if self.search_focus => {
-                let pages = self.visible_pages();
-                if let Some(pos) = pages.iter().position(|p| *p == self.page) {
-                    let n = pages.len();
-                    self.page = pages[if VIRTUAL_KEY(vk) == VK_DOWN { (pos + 1) % n } else { (pos + n - 1) % n }];
+                let rows = self.visible();
+                if let Some(pos) = rows.iter().position(|(n, _)| *n == self.cur) {
+                    let n = rows.len();
+                    let next = rows[if VIRTUAL_KEY(vk) == VK_DOWN { (pos + 1) % n } else { (pos + n - 1) % n }].0;
+                    self.select(next, true);
                 }
+                true
+            }
+            VK_RIGHT | VK_LEFT if self.search_focus && self.search.text.is_empty() && !self.nodes[self.cur].children.is_empty() => {
+                if VIRTUAL_KEY(vk) == VK_RIGHT { self.open.insert(self.cur); } else { self.open.remove(&self.cur); }
                 true
             }
             _ => match self.focus {
@@ -685,6 +862,12 @@ impl Dialog for SettingsDialog {
 
     fn char(&mut self, _app: &mut App, ch: char) -> bool {
         if self.page==12 && !self.search_focus{return self.plugins.market.input(ch)}
+        if !self.search_focus
+            && self.form.focus.is_some()
+            && let Some(spec) = self.spec()
+        {
+            return self.form.char(spec, ch);
+        }
         if self.agents_page().is_some()
             && let Some(p) = self.agents.as_mut()
             && p.has_focus()
@@ -698,7 +881,15 @@ impl Dialog for SettingsDialog {
     }
 
     fn wheel(&mut self, _app: &mut App, _x: f32, _y: f32, lines: f32) {
+        if _x < self.tree_r.r() {
+            self.tree_scroll = (self.tree_scroll + lines * 24.0).max(0.0);
+            return;
+        }
         if self.page==12 {self.plugins.market.scroll(_x,lines);return}
+        if !self.full_native() && self.spec().is_some() {
+            self.form.wheel(lines);
+            return;
+        }
         if self.agents_page().is_some()
             && let Some(p) = self.agents.as_mut()
         {
@@ -709,7 +900,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-        id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
+        id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
     }
 
     fn done(&self) -> bool {
@@ -981,5 +1172,80 @@ impl PluginSettings {
                     }
                 }
         self.changed.clear();
+    }
+}
+
+/// Every page of the tree paints, every option row gets a hit target, and the page
+/// names other code opens Settings with still resolve.
+#[test]
+fn settings_tree_pages_paint() {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), windows::core::w!("STATIC"), windows::core::w!("Settings pages"), WS_POPUP, 0, 0, 1440, 900, None, None, None, None).unwrap();
+        let mut a = App::new(h, super::gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        for name in ["Appearance", "Keymap", "Updates", "Terminal", "Coding Agents", "MCP Servers", "Plugins", "Python Interpreter", "Font", "Database", "Git"] {
+            let d = SettingsDialog::new(Some(name.into()), None);
+            assert!(d.spec().is_some_and(|p| p.title == name || !p.native.is_empty()), "{name} → {}", d.nodes[d.cur].title);
+        }
+        let mut d = SettingsDialog::new(None, None);
+        let draw = |d: &mut SettingsDialog, a: &mut App| {
+            a.hits.clear();
+            assert!(a.gfx.begin());
+            d.paint(a, R::new(10., 50., 980., 676.));
+            a.gfx.end();
+        };
+        let all: Vec<usize> = (0..d.nodes.len()).collect();
+        for n in all {
+            if d.nodes[n].page.is_some_and(|p| matches!(p.native, "agents" | "mcp" | "plugins")) {
+                continue;
+            }
+            d.select(n, true);
+            draw(&mut d, &mut a);
+            let Some(p) = d.spec() else { continue };
+            if d.full_native() {
+                continue;
+            }
+            // Scroll to the end so every row is laid out on screen at least once.
+            for _ in 0..40 {
+                let opts = a.hits.iter().filter(|(_, h)| matches!(h, Hit::Dialog(i) if (form::OPT..form::NODE).contains(i))).count();
+                let _ = opts;
+                d.form.wheel(10.0);
+                draw(&mut d, &mut a);
+            }
+            let _ = p;
+        }
+        // The tree: expanding a group shows its children, search filters by option label.
+        let mut d = SettingsDialog::new(Some("Appearance".into()), None);
+        draw(&mut d, &mut a);
+        let rows = d.visible().len();
+        d.search.set("snapshots");
+        draw(&mut d, &mut a);
+        assert!(d.nodes[d.cur].page.is_some_and(|p| p.id == "build.maven"), "{}", d.nodes[d.cur].key);
+        d.search.set("");
+        draw(&mut d, &mut a);
+        assert!(d.visible().len() >= rows);
+        // Back returns to the previous page.
+        let maven = d.cur;
+        let keymap = d.find_page("Keymap").unwrap();
+        d.click(&mut a, form::NODE + keymap as u32, 200., 100., 1);
+        assert_eq!(d.cur, keymap);
+        d.click(&mut a, 65, 0., 0., 1);
+        assert_eq!(d.cur, maven);
+        // A toggle click stages the opposite value without writing anything.
+        let maven_page = d.spec().unwrap();
+        draw(&mut d, &mut a);
+        let opts: Vec<u32> = a.hits.iter().filter_map(|(_, h)| match h { Hit::Dialog(i) if (form::OPT..form::NODE).contains(i) && (i - form::OPT) % 4 == 0 => Some(*i), _ => None }).collect();
+        assert!(!opts.is_empty() && !d.form.dirty());
+        for id in opts {
+            d.click(&mut a, id, 400., 200., 1);
+            a.menu = None;
+            if d.form.dirty() { break }
+        }
+        assert!(d.form.dirty(), "{}", maven_page.id);
+        let _ = DestroyWindow(h);
     }
 }

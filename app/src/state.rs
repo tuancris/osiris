@@ -76,3 +76,30 @@ pub fn window_rect() -> Option<(i32, i32, i32, i32)> {
     let v: Vec<i32> = get("window")?.split_whitespace().filter_map(|s| s.parse().ok()).collect();
     (v.len() == 4 && v[2] >= 400 && v[3] >= 300).then(|| (v[0], v[1], v[2], v[3]))
 }
+
+/// The indent unit for a file that has no indentation yet: Settings › Editor ›
+/// Code Style (`editor.tabSize`, `editor.insertSpaces` in the global settings.toml).
+pub fn default_indent() -> String {
+    static CACHE: Mutex<Option<String>> = Mutex::new(None);
+    let mut c = CACHE.lock();
+    if c.is_none() || take_settings_changed() {
+        let s = dir().map(|d| ide_workspace::settings::SettingsStore::load(&d, None).effective());
+        *c = Some(match s {
+            Some(s) if !s.editor.insert_spaces => "\t".into(),
+            Some(s) => " ".repeat(s.editor.tab_size.clamp(1, 16) as usize),
+            None => "    ".into(),
+        });
+    }
+    c.clone().unwrap_or_default()
+}
+
+static SETTINGS_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called after Settings writes settings.toml, so cached values are read again.
+pub fn settings_changed() {
+    SETTINGS_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn take_settings_changed() -> bool {
+    SETTINGS_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
