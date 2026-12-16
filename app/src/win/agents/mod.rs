@@ -5,6 +5,7 @@
 //! which `ide-agent` drives over their native protocol or ACP — nothing heavy runs in Osiris
 //! itself, and nothing at all until an agent page is opened.
 
+mod complete;
 pub mod hub;
 pub mod mcp;
 pub mod md;
@@ -116,6 +117,9 @@ enum Target {
     Row(String),
     ListNew,
     Retry,
+    Complete(usize),
+    CompleteArea,
+    Rollback(Option<String>),
 }
 
 /// Menu items the panel opened: `Action::Panel(Tool::Agents, MENU + i)`.
@@ -160,7 +164,29 @@ struct Session {
     expanded: HashSet<usize>,
     /// Entry rectangles of the last paint (for right-click copy and links).
     rects: Vec<(usize, R, f32)>,
+    rollback: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
+
+/// The open `@`/`/` completion list of the focused composer.
+struct Comp {
+    page: String,
+    trig: char,
+    start: usize,
+    items: Vec<CompItem>,
+    sel: usize,
+    top: usize,
+    loading: bool,
+}
+
+struct CompItem {
+    label: String,
+    detail: String,
+    insert: String,
+    path: Option<std::path::PathBuf>,
+}
+
+type CmdResult = (String, Result<Vec<ide_agent::AgentCommand>, String>);
+type DiffResult = (String, std::path::PathBuf, Result<Option<String>, String>);
 
 pub struct Agents {
     hub: Option<Arc<Hub>>,
@@ -187,6 +213,16 @@ pub struct Agents {
     /// Where the agent page was last painted.
     page_r: R,
     seen: u64,
+    comp: Option<Comp>,
+    /// The composer box the completion list is attached to.
+    comp_anchor: R,
+    /// `@` mentions inserted: (relative path, file); sent when still in the text.
+    mentions: Vec<(String, std::path::PathBuf)>,
+    /// Slash commands by `provider\u{1}task`.
+    commands: HashMap<String, Vec<ide_agent::AgentCommand>>,
+    cmd_loading: HashSet<String>,
+    cmd_chan: (std::sync::mpsc::Sender<CmdResult>, std::sync::mpsc::Receiver<CmdResult>),
+    diff_chan: (std::sync::mpsc::Sender<DiffResult>, std::sync::mpsc::Receiver<DiffResult>),
 }
 
 impl Default for Agents {
@@ -212,6 +248,13 @@ impl Default for Agents {
             field_r: R::default(),
             page_r: R::default(),
             seen: 0,
+            comp: None,
+            comp_anchor: R::default(),
+            mentions: Vec::new(),
+            commands: HashMap::new(),
+            cmd_loading: HashSet::new(),
+            cmd_chan: std::sync::mpsc::channel(),
+            diff_chan: std::sync::mpsc::channel(),
         }
     }
 }
@@ -343,6 +386,7 @@ impl Agents {
         // The composer box.
         let focused = self.field.as_deref() == Some(HOME) && app.focus == Focus::Panel(Tool::Agents);
         let bx = R::new(x, y, w, box_h);
+        self.comp_anchor = bx;
         app.gfx.fill_round(bx, 10.0, t.island);
         app.gfx.stroke_round(
             bx,
@@ -484,6 +528,7 @@ impl Agents {
                 ry += 26.0;
             }
         }
+        self.paint_comp(app);
     }
 
     fn chip(&mut self, app: &mut App, x: f32, y: f32, ic: Option<Icon>, label: &str, h: Hit) -> f32 {
@@ -641,20 +686,36 @@ impl Agents {
                 Ok(files)=>{
                     let page=((stream.h-30.)/25.).max(0.) as usize;
                     s.file_scroll=s.file_scroll.clamp(0.,files.len().saturating_sub(page) as f32);
-                    app.gfx.text(&format!("Working tree · {} files · click Changes to return",files.len()),R::new(x,stream.y,w,28.),Font::Ui12,t.fg_muted,Align::Left);
-                    for (i,f) in files.iter().skip(s.file_scroll as usize).take(page).enumerate(){
+                    let files=files.clone();
+                    let rolling=s.rollback.is_some();
+                    let skip=s.file_scroll as usize;
+                    app.gfx.text(&format!("{} files changed since the task started · click a file for its diff",files.len()),R::new(x,stream.y,w-120.,28.),Font::Ui12,t.fg_muted,Align::Left);
+                    if !rolling && !busy(tv.task.status){
+                        let all=self.target(Target::Rollback(None));
+                        let lw=app.gfx.measure("Rollback All",Font::Ui12);
+                        self.link(app,x+w-lw,stream.y+4.,"Rollback All",all);
+                    }
+                    for (i,f) in files.iter().skip(skip).take(page).enumerate(){
                         let row=R::new(x,stream.y+30.+25.*i as f32,w,25.);
-                        let h=hit(DYN+self.targets.len() as u32);
-                        self.targets.push(Target::ChangeFile(f.path.0.clone()));
+                        let h=self.target(Target::ChangeFile(f.path.0.clone()));
                         app.button_bg(row,h,4.);
-                        app.gfx.text(&f.rel_path,R::new(x,row.y,w-106.,25.),Font::Ui13,t.fg_strong,Align::Left);
-                        app.gfx.text(&format!("+{}  −{}",f.added,f.removed),row,Font::Ui12,t.fg_muted,Align::Right);
+                        app.gfx.icon(icons::for_file(&f.rel_path),t.dark,x+4.,row.y+4.5,16.);
+                        app.gfx.text(&f.rel_path,R::new(x+26.,row.y,w-200.,25.),Font::Ui13,t.fg_strong,Align::Left);
+                        let stat=format!("+{}  −{}",f.added,f.removed);
+                        let sw=app.gfx.measure(&stat,Font::Ui12);
+                        app.gfx.text(&stat,R::new(x+w-sw-4.,row.y,sw+2.,25.),Font::Ui12,t.fg_muted,Align::Left);
                         app.hit(row,h);
+                        if !rolling && !busy(tv.task.status){
+                            let rb=self.target(Target::Rollback(Some(f.rel_path.clone())));
+                            let lw=app.gfx.measure("Rollback",Font::Ui12);
+                            self.link(app,x+w-sw-lw-20.,row.y+3.,"Rollback",rb);
+                        }
                     }
                 }
             }
         }else{self.paint_stream(app,&tv,stream,x,w);}
         let focused = self.field.as_deref() == Some(id) && app.focus == Focus::Panel(Tool::Agents);
+        self.comp_anchor = comp;
         app.gfx.fill_round(comp, 10.0, t.island);
         app.gfx.stroke_round(
             comp,
@@ -696,6 +757,7 @@ impl Agents {
             let h = self.target(Target::Send);
             self.send_button(app, R::new(comp.r() - 36.0, ty + 1.0, 28.0, 28.0), can_send, false, h);
         }
+        self.paint_comp(app);
     }
 
     fn paint_stream(&mut self, app: &mut App, tv: &TaskView, r: R, x: f32, w: f32) {
@@ -960,13 +1022,14 @@ impl Agents {
                     }
                     for d in diffs {
                         let p = d.path.0.display().to_string();
-                        app.gfx.text(
-                            &format!("{p}   +{} −{}", d.added, d.removed),
-                            R::new(r.x + 22.0, y, r.w - 22.0, 20.0),
-                            Font::Ui12,
-                            t.fg_muted,
-                            Align::Left,
-                        );
+                        let label = format!("{p}   +{} −{}", d.added, d.removed);
+                        let dr = R::new(r.x + 22.0, y, app.gfx.measure(&label, Font::Ui12).min(r.w - 22.0), 20.0);
+                        let h = self.target(Target::ChangeFile(d.path.0.clone()));
+                        app.gfx.text(&label, dr, Font::Ui12, t.link, Align::Left);
+                        if app.hover_is(h) {
+                            app.gfx.fill(R::new(dr.x, dr.y + 16.0, dr.w, 1.0), t.link);
+                        }
+                        app.push_hit(dr, h);
                         y += 20.0;
                     }
                     let _ = locations;
@@ -1108,8 +1171,8 @@ impl Agents {
         crate::state::set("agents.provider", &self.provider);
         let req = NewAgentTask {
             prompt: ide_agent::AgentPrompt {
+                files: self.take_files(&text).into_iter().map(ide_core::IpcPath).collect(),
                 text,
-                files: self.attachments.drain(..).map(ide_core::IpcPath).collect(),
                 ..Default::default()
             },
             provider: self.provider.clone(),
@@ -1128,7 +1191,8 @@ impl Agents {
         if text.is_empty() {
             return;
         }
-        let files: Vec<_> = self.attachments.drain(..).collect();
+        let files = self.take_files(&text);
+        self.comp = None;
         self.session(id).follow = true;
         hub.prompt(id, text, files);
     }
@@ -1267,6 +1331,311 @@ impl Agents {
                     self.field = Some(id);
                 }
                 Err(e) => self.error = Some(e),
+            }
+        }
+    }
+}
+
+// ------------------------------------------------- @ mentions, / commands, agent changes
+
+impl Agents {
+    fn task_of(app: &App) -> Option<String> {
+        app.agent_page().filter(|p| p != HOME && p.starts_with("agent:")).map(|p| p.trim_start_matches("agent:").to_string())
+    }
+
+    fn field_mut(&mut self, task: &Option<String>) -> &mut TextField {
+        match task {
+            Some(t) => &mut self.session(t).input,
+            None => &mut self.home,
+        }
+    }
+
+    /// Opens, filters or closes the completion list for the caret's token.
+    fn update_comp(&mut self, app: &mut App) {
+        let Some(page) = app.agent_page() else {
+            self.comp = None;
+            return;
+        };
+        let task = Self::task_of(app);
+        let (text, caret) = {
+            let f = self.field_mut(&task);
+            (f.text.clone(), f.caret)
+        };
+        let Some((trig, start)) = complete::token_at(&text, caret) else {
+            self.comp = None;
+            return;
+        };
+        let query = &text[start + trig.len_utf8()..caret];
+        let mut loading = false;
+        let items: Vec<CompItem> = if trig == '@' {
+            let Some(root) = app.project.clone() else {
+                self.comp = None;
+                return;
+            };
+            loading = !app.files_ready;
+            let files = app.files.lock();
+            complete::match_files(&files, &root, query, 60)
+                .into_iter()
+                .map(|(rel, path)| {
+                    let (dir, name) = rel.rsplit_once('/').map(|(d, n)| (d.to_string(), n.to_string())).unwrap_or((String::new(), rel.clone()));
+                    CompItem { label: name, detail: dir, insert: format!("@{rel} "), path: Some(path) }
+                })
+                .collect()
+        } else {
+            let provider = match &task {
+                Some(t) => self.hub.as_ref().and_then(|h| h.store.lock().task(t).map(|v| v.task.provider.clone())),
+                None => Some(self.provider.clone()),
+            }
+            .unwrap_or_default();
+            let key = format!("{provider}\u{1}{}", task.clone().unwrap_or_default());
+            match self.commands.get(&key) {
+                Some(cmds) => complete::match_commands(cmds, query)
+                    .into_iter()
+                    .take(60)
+                    .map(|c| CompItem {
+                        label: format!("/{}", c.name),
+                        detail: c.hint.clone().filter(|h| !h.is_empty()).map(|h| format!("{h}   {}", c.description)).unwrap_or(c.description.clone()),
+                        insert: format!("/{} ", c.name),
+                        path: None,
+                    })
+                    .collect(),
+                None => {
+                    loading = true;
+                    self.fetch_commands(app, provider, task.clone(), key);
+                    Vec::new()
+                }
+            }
+        };
+        let (sel, top) = match &self.comp {
+            Some(c) if c.page == page && c.trig == trig && c.start == start => (c.sel, c.top),
+            _ => (0, 0),
+        };
+        let sel = sel.min(items.len().saturating_sub(1));
+        self.comp = Some(Comp { page, trig, start, items, sel, top, loading });
+    }
+
+    fn fetch_commands(&mut self, app: &mut App, provider: String, task: Option<String>, key: String) {
+        if !self.cmd_loading.insert(key.clone()) {
+            return;
+        }
+        let Some(hub) = self.hub(app) else { return };
+        let tx = self.cmd_chan.0.clone();
+        let notify = app.notify();
+        let mgr = hub.mgr.clone();
+        hub.rt.spawn(async move {
+            let r = mgr.commands(&provider, task.as_deref()).await.map_err(|e| e.to_string());
+            let _ = tx.send((key, r));
+            notify();
+        });
+    }
+
+    fn accept_comp(&mut self, app: &mut App, i: usize) {
+        let Some(c) = self.comp.take() else { return };
+        let Some(it) = c.items.into_iter().nth(i) else { return };
+        let task = Self::task_of(app);
+        let f = self.field_mut(&task);
+        f.caret = complete::apply(&mut f.text, f.caret, c.start, it.insert.trim_end());
+        f.anchor = f.caret;
+        if let Some(path) = it.path {
+            let rel = it.insert.trim_start_matches('@').trim_end().to_string();
+            if !self.mentions.iter().any(|(r, _)| *r == rel) {
+                self.mentions.push((rel, path));
+            }
+        }
+    }
+
+    /// Attachments plus the `@` files still mentioned in `text`, without duplicates.
+    fn files_for(&self, text: &str) -> Vec<std::path::PathBuf> {
+        let mut v: Vec<std::path::PathBuf> = self.attachments.clone();
+        for (rel, p) in &self.mentions {
+            if complete::mentioned(text, rel) && !v.contains(p) {
+                v.push(p.clone());
+            }
+        }
+        v
+    }
+
+    fn take_files(&mut self, text: &str) -> Vec<std::path::PathBuf> {
+        let v = self.files_for(text);
+        self.attachments.clear();
+        self.mentions.clear();
+        v
+    }
+
+    fn paint_comp(&mut self, app: &mut App) {
+        let page = app.agent_page();
+        let Some(c) = self.comp.as_mut() else { return };
+        if page.as_deref() != Some(c.page.as_str()) || app.focus != Focus::Panel(Tool::Agents) {
+            return;
+        }
+        let t = app.theme;
+        let anchor = self.comp_anchor;
+        let row_h = 26.0;
+        let visible = c.items.len().clamp(1, 8);
+        let h = visible as f32 * row_h + 8.0;
+        let above = anchor.y - h - 4.0 >= self.page_r.y;
+        let r = R::new(anchor.x, if above { anchor.y - h - 4.0 } else { anchor.b() + 4.0 }, anchor.w, h);
+        if c.sel < c.top {
+            c.top = c.sel;
+        } else if c.sel >= c.top + visible {
+            c.top = c.sel + 1 - visible;
+        }
+        c.top = c.top.min(c.items.len().saturating_sub(visible));
+        let (top, sel, trig, loading) = (c.top, c.sel, c.trig, c.loading);
+        let rows: Vec<(String, String, bool)> =
+            c.items.iter().skip(top).take(visible).map(|i| (i.label.clone(), i.detail.clone(), i.path.is_some())).collect();
+        app.gfx.fill_round(r, 8.0, t.elev);
+        app.gfx.stroke_round(r, 8.0, t.border_popup, 1.0);
+        let area = self.target(Target::CompleteArea);
+        app.push_hit(r, area);
+        if rows.is_empty() {
+            let msg = match (trig, loading) {
+                ('@', true) => "Indexing project files…",
+                ('@', false) => "No matching files",
+                (_, true) => "Loading commands…",
+                _ => "No matching commands",
+            };
+            app.gfx.text(msg, R::new(r.x + 12.0, r.y + 4.0, r.w - 24.0, row_h), Font::Ui13, t.fg_muted, Align::Left);
+            return;
+        }
+        for (k, (label, detail, file)) in rows.into_iter().enumerate() {
+            let i = top + k;
+            let row = R::new(r.x + 4.0, r.y + 4.0 + k as f32 * row_h, r.w - 8.0, row_h);
+            let h = self.target(Target::Complete(i));
+            if i == sel {
+                app.gfx.fill_round(row, 4.0, t.tree_selected);
+            } else if app.hover_is(h) {
+                app.gfx.fill_round(row, 4.0, t.tree_hover);
+            }
+            let mut x = row.x + 8.0;
+            if file {
+                app.gfx.icon(icons::for_file(&label), t.dark, x, row.y + 5.0, 16.0);
+                x += 22.0;
+            }
+            let font = if file { Font::Ui13 } else { Font::Code12 };
+            let lw = app.gfx.measure(&label, font).min(row.w * 0.5);
+            app.gfx.text(&label, R::new(x, row.y, lw + 2.0, row_h), font, t.fg_strong, Align::Left);
+            app.gfx.text(&detail, R::new(x + lw + 12.0, row.y, row.r() - x - lw - 20.0, row_h), Font::Ui12, t.fg_muted, Align::Left);
+            app.push_hit(row, h);
+        }
+    }
+
+    /// Lists the files the task changed (the Changes view).
+    fn load_changes(&mut self, app: &mut App, id: &str) {
+        let Some(hub) = self.hub.clone() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = self.session(id);
+        s.changes = Some(rx);
+        s.files = None;
+        let mgr = hub.mgr.clone();
+        let notify = app.notify();
+        let id = id.to_string();
+        hub.rt.spawn(async move {
+            let _ = tx.send(mgr.changes(&id).await.map_err(|e| e.to_string()));
+            notify();
+        });
+    }
+
+    /// Diff of a file the agent changed: as it was when the task started ↔ now.
+    fn open_change_diff(&mut self, app: &mut App, id: &str, path: std::path::PathBuf) {
+        let Some(hub) = self.hub.clone() else { return };
+        let tx = self.diff_chan.0.clone();
+        let mgr = hub.mgr.clone();
+        let notify = app.notify();
+        let id = id.to_string();
+        hub.rt.spawn(async move {
+            let r = mgr.base_text(&id, path.clone(), ide_agent::AgentChangesView::SinceStart).await.map_err(|e| e.to_string());
+            let _ = tx.send((id, path, r));
+            notify();
+        });
+    }
+
+    /// Puts `rel` (or every changed file) back as it was when the task started, after asking.
+    fn rollback(&mut self, app: &mut App, id: &str, rel: Option<String>) {
+        let Some(hub) = self.hub.clone() else { return };
+        let what = rel.clone().map(|r| format!("\"{r}\"")).unwrap_or_else(|| "every file this task changed".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.session(id).rollback = Some(rx);
+        let id = id.to_string();
+        let notify = app.notify();
+        app.open_dialog(Box::new(super::dialogs::ConfirmDialog::new(
+            "Rollback Agent Changes",
+            &format!("Put {what} back as it was when the task started?\n\nEdits made since then, also yours, are lost."),
+            "Rollback",
+            move |_app| {
+                let mgr = hub.mgr.clone();
+                hub.rt.spawn(async move {
+                    let r = mgr
+                        .rollback_changes(&id, rel.map(|r| vec![r]), ide_agent::AgentChangesView::SinceStart)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(r);
+                    notify();
+                });
+            },
+        )));
+    }
+
+    /// Results of background work that needs the app: commands, diffs, rollbacks.
+    fn drain(&mut self, app: &mut App) {
+        let mut refresh = false;
+        while let Ok((key, r)) = self.cmd_chan.1.try_recv() {
+            self.cmd_loading.remove(&key);
+            match r {
+                Ok(c) => {
+                    self.commands.insert(key, c);
+                }
+                Err(e) => {
+                    self.commands.insert(key, Vec::new());
+                    app.flash(format!("Commands unavailable: {}", first_line(&e)));
+                }
+            }
+            refresh = true;
+        }
+        if refresh && self.comp.as_ref().is_some_and(|c| c.trig == '/') {
+            self.update_comp(app);
+        }
+        while let Ok((_id, path, r)) = self.diff_chan.1.try_recv() {
+            match r {
+                Err(e) => app.flash(format!("Diff unavailable: {}", first_line(&e))),
+                Ok(before) => {
+                    let now = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    let rel = app.project.as_ref().map(|r| complete::rel(r, &path)).unwrap_or_else(|| path.display().to_string());
+                    let file = super::diff::DiffRequest {
+                        path: path.clone(),
+                        left: super::diff::DiffSide { title: "Before the task".into(), text: before.unwrap_or_default() },
+                        right: super::diff::DiffSide { title: "Now".into(), text: now },
+                        right_editable: path.is_file(),
+                    };
+                    super::diff::open_diff(app, super::diff::DiffSet { title: format!("Agent changes · {rel}"), files: vec![file], selected: 0 });
+                }
+            }
+        }
+        let done: Vec<(String, Result<(), String>)> = self
+            .sessions
+            .iter_mut()
+            .filter_map(|(id, s)| match s.rollback.as_ref().map(|rx| rx.try_recv()) {
+                Some(Ok(r)) => {
+                    s.rollback = None;
+                    Some((id.clone(), r))
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    s.rollback = None;
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, r) in done {
+            match r {
+                Ok(()) => {
+                    app.reload_all();
+                    app.flash("Agent changes rolled back");
+                    if self.sessions.get(&id).is_some_and(|s| s.files.is_some()) {
+                        self.load_changes(app, &id);
+                    }
+                }
+                Err(e) => app.notice("Rollback", e, 2, vec![]),
             }
         }
     }
@@ -1455,28 +1824,33 @@ impl Panel for Agents {
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         let Some(tg) = self.target_of(id) else { return };
         app.focus = Focus::Panel(Tool::Agents);
+        if !matches!(tg, Target::Complete(_) | Target::CompleteArea) {
+            self.comp = None;
+        }
         let page = app.agent_page();
         let task = page.as_deref().filter(|p| *p != HOME).map(|p| p.trim_start_matches("agent:").to_string());
         match tg {
             Target::Changes=>{
-                if let (Some(id),Some(hub))=(task,self.hub.clone()){
+                if let Some(id)=task{
                     let s=self.session(&id);
                     if s.files.take().is_some() || s.changes.take().is_some(){return}
-                    let (tx,rx)=std::sync::mpsc::channel();
-                    s.changes=Some(rx);s.file_scroll=0.;
-                    let mgr=hub.mgr.clone();
-                    let notify=app.notify();
-                    hub.rt.spawn(async move{
-                        let _=tx.send(mgr.changes(&id).await.map_err(|e|e.to_string()));
-                        notify();
-                    });
+                    s.file_scroll=0.;
+                    self.load_changes(app,&id);
                 }
             }
-            Target::ChangeFile(path)=>if path.is_file(){app.open_file(&path);}else{app.flash("File no longer exists")},
+            Target::ChangeFile(path)=>{
+                if let Some(id)=task{
+                    if clicks>=2 && path.is_file(){app.open_file(&path);}else{self.open_change_diff(app,&id,path);}
+                }
+            }
+            Target::Rollback(rel)=>if let Some(id)=task{self.rollback(app,&id,rel)},
+            Target::Complete(i)=>{self.accept_comp(app,i);return}
+            Target::CompleteArea=>return,
             Target::HomeInput => {
                 self.field = Some(HOME.into());
                 let r = self.field_r;
                 self.home.click(app, r, x, y, super::input::mods().shift, clicks);
+                self.update_comp(app);
             }
             Target::SessionInput => {
                 if let Some(t) = task {
@@ -1485,6 +1859,7 @@ impl Panel for Agents {
                     let mut f = std::mem::take(&mut self.session(&t).input);
                     f.click(app, r, x, y, super::input::mods().shift, clicks);
                     self.session(&t).input = f;
+                    self.update_comp(app);
                 }
             }
             Target::Send => match task {
@@ -1631,7 +2006,7 @@ impl Panel for Agents {
                 if self.home.text.trim().is_empty(){app.flash("Enter a task first");return}
                 if let Some(h)=self.hub(app){
                     let req=NewAgentTask{
-                        prompt:ide_agent::AgentPrompt{text:self.home.text.clone(),files:self.attachments.iter().cloned().map(ide_core::IpcPath).collect(),..Default::default()},
+                        prompt:ide_agent::AgentPrompt{text:self.home.text.clone(),files:self.files_for(&self.home.text).into_iter().map(ide_core::IpcPath).collect(),..Default::default()},
                         provider:self.provider.clone(),config:self.config.clone(),isolation:self.isolation,
                         skill_overrides:self.skills.clone(),memory_overrides:Some(self.memory.clone()),..Default::default()
                     };
@@ -1713,6 +2088,37 @@ impl Panel for Agents {
         let Some(page) = page else { return false };
         let task = (page != HOME).then(|| page.trim_start_matches("agent:").to_string());
         let key = VIRTUAL_KEY(vk);
+        if let Some(c) = self.comp.as_mut().filter(|c| c.page == page) {
+            let n = c.items.len();
+            match key {
+                VK_UP if n > 0 => {
+                    c.sel = (c.sel + n - 1) % n;
+                    return true;
+                }
+                VK_DOWN if n > 0 => {
+                    c.sel = (c.sel + 1) % n;
+                    return true;
+                }
+                VK_PRIOR if n > 0 => {
+                    c.sel = c.sel.saturating_sub(8);
+                    return true;
+                }
+                VK_NEXT if n > 0 => {
+                    c.sel = (c.sel + 8).min(n - 1);
+                    return true;
+                }
+                VK_RETURN | VK_TAB if n > 0 && !m.ctrl && !m.alt => {
+                    let i = c.sel;
+                    self.accept_comp(app, i);
+                    return true;
+                }
+                VK_ESCAPE => {
+                    self.comp = None;
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if key == VK_RETURN && !m.shift && !m.ctrl && !m.alt {
             match &task {
                 Some(t) => self.send(app, t),
@@ -1736,13 +2142,17 @@ impl Panel for Agents {
             return true;
         }
         let hwnd = app.hwnd;
-        match &task {
+        let used = match &task {
             Some(t) => {
                 let s = self.session(t);
                 s.input.key(vk, m, hwnd)
             }
             None => self.home.key(vk, m, hwnd),
+        };
+        if used {
+            self.update_comp(app);
         }
+        used
     }
 
     fn char(&mut self, app: &mut App, ch: char) -> bool {
@@ -1750,12 +2160,16 @@ impl Panel for Agents {
         if ch == '\r' || ch == '\n' {
             return true;
         }
-        if page == HOME {
+        let used = if page == HOME {
             self.home.char(ch)
         } else {
             let t = page.trim_start_matches("agent:").to_string();
             self.session(&t).input.char(ch)
+        };
+        if used {
+            self.update_comp(app);
         }
+        used
     }
 
     fn wheel(&mut self, app: &mut App, _x: f32, _y: f32, lines: f32) {
@@ -1773,6 +2187,7 @@ impl Panel for Agents {
     }
 
     fn poll(&mut self, app: &mut App) {
+        self.drain(app);
         let Some(h) = self.hub.clone() else { return };
         let v = h.version.load(Ordering::Relaxed);
         if v != self.seen {
