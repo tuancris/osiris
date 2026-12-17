@@ -217,7 +217,12 @@ impl App {
             let available=self.height-8.-m.padding()*2.-(m.items.len() as f32-rows)*SEP;
             m.row_h=(available/rows.max(1.)).floor().clamp(16.,24.);
             (label_w+49.).max(if depth==0{198.}else{216.})
-        }else{w};
+        }else{
+            let rows=m.items.iter().filter(|i|!i.separator).count() as f32;
+            let available=self.height-8.-m.padding()*2.-(m.items.len() as f32-rows)*SEP;
+            m.row_h=(available/rows.max(1.)).floor().clamp(15.,ROW);
+            w
+        };
         let h = m.height();
         let mut x = m.x;
         let mut y = m.y;

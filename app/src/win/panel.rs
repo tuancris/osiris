@@ -145,6 +145,8 @@ impl App {
 
     fn close_dialog_focus(&mut self) {
         if self.dialog.is_none() {
+            self.poll_project_job();
+            if self.dialog.is_some(){return}
             self.focus = self.focus_before_dialog.take().filter(|f| *f != Focus::Dialog).unwrap_or(Focus::Editor);
         }
     }

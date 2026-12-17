@@ -1704,6 +1704,16 @@ fn skill_names(root: &std::path::Path) -> Vec<String> {
     cached.map(|(v, _)| v).unwrap_or_default()
 }
 
+pub fn attach_project(app:&mut App, paths:Vec<std::path::PathBuf>){
+    new_task(app);
+    app.panel::<Agents,_>(Tool::Agents,|p,_| {
+        for path in paths {
+            if path.is_dir() {
+                p.home.text.push_str(&format!(" @{} ",path.display()));
+            } else if !p.attachments.contains(&path) { p.attachments.push(path); }
+        }
+    });
+}
 pub fn new_task(app: &mut App) {
     if app.project.is_none() {
         app.flash("Open a project to start an agent task");

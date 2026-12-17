@@ -265,9 +265,10 @@ pub struct App {
     pub full_screen: bool,
     pub last_ctrl: Option<Instant>,
     /// Project view Cut/Copy: (path, is_cut).
-    pub tree_clipboard: Option<(PathBuf, bool)>,
+    pub tree_clipboard: Option<(Vec<PathBuf>, bool)>,
+    pub project_menu_state: super::actions::ProjectMenuState,
     /// Folder chosen with "Find in Files" on a Project view row.
-    pub find_scope: Option<PathBuf>,
+    pub find_scope: Option<Vec<PathBuf>>,
 
     pub hits: Vec<(R, Hit)>,
     pub hover: Option<Hit>,
@@ -299,6 +300,7 @@ pub struct App {
 
     pub caret_on: bool,
     pub last_input: Option<std::time::Instant>,
+    manual_reload:bool,
     disk_updates: Option<std::sync::mpsc::Receiver<(u64,Option<(std::time::SystemTime,u64)>,Document)>>,
     pub last_click: (Instant, f32, f32, u32),
     pub last_shift: Option<Instant>,
@@ -349,6 +351,7 @@ impl App {
             full_screen: false,
             last_ctrl: None,
             tree_clipboard: None,
+            project_menu_state: Default::default(),
             find_scope: None,
             hits: Vec::new(),
             hover: None,
@@ -368,7 +371,7 @@ impl App {
             popup: None,
             files: Arc::default(),
             files_ready: false,
-            caret_on: true, last_input: None, disk_updates: None,
+            caret_on: true, last_input: None, manual_reload:false, disk_updates: None,
             last_click: (Instant::now(), -100.0, -100.0, 0),
             last_shift: None,
             editor_rect: R::default(),
@@ -441,6 +444,8 @@ impl App {
             super::agents::hub::shutdown();
         }
         self.project = Some(dir.clone());
+        self.tree_clipboard=None;
+        self.load_tree_marks();
         crate::state::load_options(Some(&dir));
         self.apply_editor_font();
         self.find_scope = None;
@@ -678,6 +683,10 @@ impl App {
     pub fn check_external_files(&mut self) {
         self.disk_updates = None;
         if !crate::state::options().files.sync_on_focus {return;}
+        self.reload_tree_files();self.manual_reload=false;
+    }
+    pub fn reload_tree_files(&mut self){
+        self.manual_reload=true; self.disk_updates=None;
         let files: Vec<_> = self.docs.iter().filter(|d| !d.doc.dirty()).filter_map(|d|
             Some((d.doc.path.clone()?,d.doc.version,d.doc.disk_stamp))
         ).collect();
@@ -699,8 +708,9 @@ impl App {
     }
 
     pub fn poll_disk(&mut self) {
+        self.poll_project_job();
         while let Some((version,stamp,mut fresh)) = self.disk_updates.as_ref().and_then(|r|r.try_recv().ok()) {
-            if !crate::state::options().files.sync_on_focus {continue;}
+            if !self.manual_reload && !crate::state::options().files.sync_on_focus {continue;}
             if let Some(d) = self.docs.iter_mut().find(|d| d.doc.path==fresh.path)
                 && d.doc.version==version && d.doc.disk_stamp==stamp && !d.doc.dirty()
             {
@@ -899,6 +909,24 @@ impl App {
             self.past_runs.insert(0,(title,Arc::new(tail)));
             self.past_runs.truncate(3);
         }
+    }
+    pub fn directory_history(&mut self, paths: Vec<PathBuf>){
+        use super::diff::*;
+        let mut files=Vec::new();
+        for path in paths {
+            let current=self.docs.iter().find(|d|d.doc.path.as_ref()==Some(&path));
+            let memory=current.and_then(|d|d.snapshots.front()).or_else(||self.closed_history.iter().find(|(p,_)|p==&path)?.1.front());
+            let Some((stamp,old))=memory else{continue};
+            if old.len_bytes()>512*1024 {continue}
+            let text=if let Some(d)=current{d.doc.rope.to_string()}else{
+                if !path.metadata().is_ok_and(|m|m.len()<=512*1024){continue}
+                let Ok(s)=std::fs::read_to_string(&path)else{continue};s
+            };
+            if old==text.as_str(){continue}
+            files.push(DiffRequest{path,left:DiffSide{title:stamp.clone(),text:old.to_string()},right:DiffSide{title:"Current".into(),text},right_editable:false});
+            if files.len()==32{break}
+        }
+        open_diff(self,DiffSet{title:"Local History · session · F7 next".into(),files,selected:0});
     }
     pub fn show_history(&mut self){
         use super::diff::{DiffRequest,DiffSide,DiffSet,open_diff};

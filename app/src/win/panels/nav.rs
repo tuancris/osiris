@@ -101,7 +101,7 @@ pub(crate) struct Nav {
     fields: [TextField; 2],
     field: usize,
     options: [bool; 3],
-    scope: Option<PathBuf>,
+    scope: Option<Vec<PathBuf>>,
     results: Option<search::Session>,
     todos: Option<todo::Scan>,
     analysis: Option<Analysis>,
@@ -159,7 +159,7 @@ impl Nav {
                 let mut q = search::Query::literal(&self.fields[0].text);
                 [q.case_sensitive, q.whole_word, q.regex] = self.options;
                 q.mask = self.fields[1].text.clone();
-                q.dir = self.scope.clone();
+                q.files = self.scope.clone(); q.excluded=a.excluded_dirs();
                 match search::Session::start(&root, q, buffers(a), a.notify()) {
                     Ok(s) => self.results = Some(s),
                     Err(e) => self.status = e,
@@ -229,6 +229,14 @@ impl Nav {
         let Some(r) = self.rows.get(i) else { return };
         self.selected = i;
         if r.path.as_os_str().is_empty() {
+            return;
+        }
+        if self.tool == Some(Tool::Bookmarks) && r.path.is_dir() {
+            if let Some(t)=a.tree.as_mut(){t.reveal(&r.path);}
+            a.refresh_rows();
+            if let Some(i)=a.rows.iter().position(|item|item.path==r.path){
+                a.select_tree_row(i,false); a.show_tool(Tool::Project); a.scroll_tree_to_sel();
+            }
             return;
         }
         a.goto(&r.path, r.line, if r.utf16 { 0 } else { r.col });
@@ -318,7 +326,7 @@ impl Panel for Nav {
             return format!(
                 "{}  {}",
                 s.summary(),
-                self.scope.as_deref().map(|p| p.display().to_string()).unwrap_or_default()
+                self.scope.as_deref().map(|ps| ps.iter().map(|p|p.display().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
             );
         }
         if self.rows.is_empty() { String::new() } else { self.rows.len().to_string() }

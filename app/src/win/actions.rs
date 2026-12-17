@@ -1,6 +1,8 @@
 //! Menus of the title bar, stripes and context menus, and the code that runs
 //! a menu [`Action`]. Menu contents follow the original workbench.
 
+pub(crate) mod project_menu;
+pub use project_menu::ProjectMenuState;
 use super::app::{App, Focus, Hit, Tool};
 use super::dialogs::{ConfirmDialog, InputDialog, RunAnythingDialog};
 use super::menu::{Action, MenuItem};
@@ -397,46 +399,6 @@ impl App {
         })));
     }
 
-    pub fn tree_context_menu(&self, path: &Path, is_dir: bool) -> Vec<MenuItem> {
-        let dir = if is_dir { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() };
-        let p = path.to_path_buf();
-        let runnable = !is_dir && self.project.as_ref().is_some_and(|proj| crate::model::run::command_for(proj, path).is_some());
-        let mut v = vec![
-            MenuItem::sub(
-                "New",
-                vec![
-                    m("File", Action::PathCmd("tree.newfile", dir.clone())),
-                    m("Directory", Action::PathCmd("tree.newdir", dir.clone())),
-                    m("Python File", Action::PathCmd("tree.newpy", dir.clone())),
-                    m("Python Package", Action::PathCmd("tree.newpkg", dir.clone())),
-                ],
-            ),
-            MenuItem::sep(),
-            m("File Nesting",Action::Cmd("tree.nest")).checked(crate::state::get("tree.nest").as_deref()==Some("1")),
-            m("Cut", Action::PathCmd("tree.cut", p.clone())).key("Ctrl+X"),
-            m("Copy", Action::PathCmd("tree.copy", p.clone())).key("Ctrl+C"),
-            m("Copy Path", Action::PathCmd("tree.copypath", p.clone())).key("Ctrl+Shift+C"),
-            m("Copy Relative Path", Action::PathCmd("tree.copyrel", p.clone())),
-            m("Paste", Action::PathCmd("tree.paste", dir.clone())).key("Ctrl+V").enabled(self.tree_clipboard.is_some()),
-            MenuItem::sep(),
-            m("Find in Files…", Action::PathCmd("tree.find", dir.clone())).key("Ctrl+Shift+F"),
-            MenuItem::sep(),
-            m("Rename…", Action::PathCmd("tree.rename", p.clone())).key("Shift+F6"),
-            m("Delete…", Action::PathCmd("tree.delete", p.clone())).key("Delete"),
-        ];
-        if runnable {
-            v.push(MenuItem::sep());
-            v.push(m(&format!("Run '{}'", path.file_name().unwrap_or_default().to_string_lossy()), Action::PathCmd("tree.run", p.clone())).icon(icons::RUN).key("Ctrl+Shift+F10"));
-            v.push(m(&format!("Debug '{}'", path.file_name().unwrap_or_default().to_string_lossy()), Action::PathCmd("tree.debug", p.clone())).icon(icons::DEBUG));
-        }
-        v.push(MenuItem::sep());
-        v.push(m("Open in Explorer", Action::PathCmd("tree.reveal", p.clone())));
-        v.push(m("Open in Terminal", Action::PathCmd("tree.terminal", dir)));
-        v.push(MenuItem::sep());
-        v.push(m("Reload from Disk", Action::Cmd("tree.refresh")));
-        v
-    }
-
     /// Right click on a stripe button.
     pub fn stripe_context_menu(&self, t: Tool) -> Vec<MenuItem> {
         let mut v = vec![m(if self.is_tool_open(t) { "Hide" } else { "Show" }, Action::Tool(t))];
@@ -490,10 +452,7 @@ impl App {
                 self.focus = Focus::Tree;
                 if let Some(r) = self.rows.get(i) {
                     let (p, d) = (r.path.clone(), r.is_dir);
-                    let items = if self.tree_range().count()>1 {
-                        vec![m("Copy Paths",Action::PathCmd("tree.copypath",p.clone())).key("Ctrl+C"),
-                             m("Delete...",Action::PathCmd("tree.delete",p)).key("Delete")]
-                    } else { self.tree_context_menu(&p, d) };
+                    let items = self.tree_context_menu(&p,d);
                     self.open_menu(items, x, y);
                 }
             }
@@ -803,6 +762,10 @@ fn reveal(p: &Path) {
 }
 
 fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
+    if c.starts_with("project.") {
+        super::with_app(|a| a.project_command(c,p));
+        return;
+    }
     match c {
         "tree.newfile" | "tree.newpy" | "tree.newdir" | "tree.newpkg" => {
             let (title, label) = match c {
@@ -817,10 +780,11 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
                     if name.is_empty() {
                         return;
                     }
+                    if !project_menu::valid_name(name) { app.flash("Invalid name"); return; }
                     let target = p.join(name);
                     let r = match c {
                         "tree.newdir" => std::fs::create_dir_all(&target),
-                        "tree.newpkg" => std::fs::create_dir_all(&target).and_then(|_| std::fs::write(target.join("__init__.py"), "")),
+                        "tree.newpkg" => std::fs::create_dir(&target).and_then(|_| std::fs::File::create_new(target.join("__init__.py")).map(drop)),
                         _ => {
                             let target = if c == "tree.newpy" && !name.ends_with(".py") { p.join(format!("{name}.py")) } else { target.clone() };
                             if target.exists() {
@@ -829,7 +793,7 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
                                 if let Some(parent) = target.parent() {
                                     let _ = std::fs::create_dir_all(parent);
                                 }
-                                std::fs::write(&target, "").map(|_| {
+                                std::fs::File::create_new(&target).map(|_| {
                                     app.refresh_tree_keep();
                                     app.open_file(&target);
                                 })
@@ -852,7 +816,9 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
                     if new.is_empty() || new == name {
                         return;
                     }
+                    if !project_menu::valid_name(new) { app.flash("Invalid name"); return; }
                     let target = p.with_file_name(new);
+                    if target.exists() { app.flash("Name already exists"); return; }
                     app.save_all();
                     match std::fs::rename(&p, &target) {
                         Ok(()) => {
@@ -881,47 +847,6 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
                 app.flash("Path copied");
             });
         }
-        "tree.copyrel" => {
-            super::with_app(|app| {
-                let rel = app.project.as_ref().and_then(|pr| p.strip_prefix(pr).ok()).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
-                super::sys::clipboard_set(app.hwnd, &rel);
-                app.flash("Relative path copied");
-            });
-        }
-        "tree.cut" | "tree.copy" => {
-            super::with_app(|app| {
-                app.tree_clipboard = Some((p.clone(), c == "tree.cut"));
-                app.flash(if c == "tree.cut" { "Cut" } else { "Copied" });
-            });
-        }
-        "tree.paste" => {
-            super::with_app(|app| {
-                let Some((src, cut)) = app.tree_clipboard.clone() else { return };
-                let Some(name) = src.file_name() else { return };
-                let mut dst = p.join(name);
-                if dst == src {
-                    let stem = src.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                    dst = p.join(format!("{stem}_copy{ext}"));
-                }
-                let r = if cut { std::fs::rename(&src, &dst) } else { copy_recursive(&src, &dst) };
-                match r {
-                    Ok(()) => {
-                        if cut {
-                            app.tree_clipboard = None;
-                        }
-                        app.refresh_tree_keep();
-                    }
-                    Err(e) => app.notice("Cannot paste", format!("{}: {e}", dst.display()), 2, vec![]),
-                }
-            });
-        }
-        "tree.find" => {
-            super::with_app(|app| {
-                app.find_scope = Some(p.clone());
-                app.show_tool(Tool::Find);
-            });
-        }
         "tree.run" | "tree.debug" => {
             super::with_app(|app| {
                 app.open_file(&p);
@@ -936,19 +861,6 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
             });
         }
         _ => {}
-    }
-}
-
-fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if src.is_dir() {
-        std::fs::create_dir_all(dst)?;
-        for e in std::fs::read_dir(src)? {
-            let e = e?;
-            copy_recursive(&e.path(), &dst.join(e.file_name()))?;
-        }
-        Ok(())
-    } else {
-        std::fs::copy(src, dst).map(|_| ())
     }
 }
 

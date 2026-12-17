@@ -651,9 +651,29 @@ impl App {
             }
             return (Command::Repaint, true);
         }
+        if self.focus==Focus::Tree && self.popup.is_none() && m.alt && m.ctrl && !m.shift && matches!(key,VK_L|VK_Y) && let Some(r)=self.rows.get(self.tree_sel){
+            return (Command::Action(Action::PathCmd(if key==VK_L{"project.format"}else{"project.reload"},r.path.clone())),true);
+        }
         if self.focus == Focus::Tree && self.popup.is_none() && !m.alt && !self.rows.is_empty() {
             if key == VK_DELETE { self.confirm_tree_delete(); return (Command::Repaint,true); }
-            if key == VK_C && m.ctrl { self.copy_tree_paths(); return (Command::Repaint,true); }
+            if let Some(r)=self.rows.get(self.tree_sel) {
+                let c=match (key,m.ctrl,m.shift) {
+                    (VK_C,true,true)=>"tree.copypath",
+                    (VK_C,true,false)=>"project.copy",
+                    (VK_X,true,false)=>"project.cut",
+                    (VK_V,true,false)=>"project.paste",
+                    (VK_F,true,true)=>"project.find",
+                    (VK_R,true,true)=>"project.replace",
+                    (VK_D,true,false)=>"project.compare",
+                    (VK_F6,false,true) if self.tree_range().count()==1 && r.depth>0=>"tree.rename",
+                    _=>""
+                };
+                if !c.is_empty(){
+                    let mut p=r.path.clone();
+                    if c=="project.paste" && !r.is_dir { p.pop(); }
+                    return (Command::Action(Action::PathCmd(c,p)),true);
+                }
+            }
             if matches!(key,VK_UP|VK_DOWN|VK_HOME|VK_END|VK_PRIOR|VK_NEXT) {
                 self.key_tree(key,&m);
                 return (Command::Repaint,true);
@@ -1293,6 +1313,22 @@ fn project_range_and_python_dialog() {
         a.paint();
         let start=a.rows.iter().position(|r|r.path.ends_with("alpha")).unwrap();
         a.select_tree_row(start,false);
+        let single=a.tree_context_menu(&root.join("alpha"),true);
+        for label in ["Rename…","Local History","Compare With…","Build Module","File Color"]{
+            assert!(single.iter().any(|i|i.label==label),"missing {label}");
+        }
+        let file=root.join("alpha/file.txt");
+        let preview=||super::diff::DiffSet{files:vec![super::diff::DiffRequest{
+            path:file.clone(),left:super::diff::DiffSide{text:"text".into(),..Default::default()},
+            right:super::diff::DiffSide{text:"đã sửa".into(),..Default::default()},..Default::default()
+        }],..Default::default()};
+        super::diff::open_preview(&mut a,preview());
+        a.with_dialog(|d,app|d.click(app,5,0.,0.,1));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(),"đã sửa");
+        std::fs::write(&file,"changed").unwrap();
+        super::diff::open_preview(&mut a,preview());
+        a.with_dialog(|d,app|d.click(app,5,0.,0.,1));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(),"changed");
         let shift=Mods{ctrl:false,alt:false,shift:true};
         for key in [VK_DOWN,VK_DOWN,VK_UP] {assert!(a.key_tree(key,&shift));}
         assert_eq!(a.tree_range(),start..=start+1);
@@ -1300,7 +1336,17 @@ fn project_range_and_python_dialog() {
         let r=a.hit_rect(Hit::TreeRow(start));
         assert!(r.w>0.);
         a.on_right_click(r.x+40.,r.y+10.);
-        assert!(a.menu.take().is_some());
+        a.paint();
+        let menu=a.menu.take().unwrap();
+        for label in ["New","Cut","Copy","Copy Path/Reference…","Paste","Find in Files…","Replace in Files…","Refactor","Delete…","Reformat Code","Add Bookmark","Send to Agent","Open In","Git","Reload from Disk","Compare Directories","Mark Directory as"]{
+            assert!(menu.items.iter().any(|i|i.label==label),"missing {label}");
+        }
+        assert!(!menu.items.iter().any(|i|i.label=="Rename…"||i.label=="Local History"||i.label=="File Color"));
+        assert!(menu.rect.b()<=a.height);
+        a.project_command("project.copy",root.join("alpha"));
+        assert_eq!(a.tree_clipboard.as_ref().unwrap().0.len(),2);
+        a.project_command("project.relative",root.join("alpha"));
+        assert_eq!(sys::clipboard_get(h).unwrap(),"alpha\nbeta");
         assert_eq!(a.tree_range(),start..=start+1);
         a.copy_tree_paths();
         assert_eq!(sys::clipboard_get(h).unwrap().lines().count(),2);

@@ -43,12 +43,16 @@ use super::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 pub fn open_diff(app: &mut App, set: DiffSet) {
+    open_view(app,set,false)
+}
+pub fn open_preview(app:&mut App,set:DiffSet){open_view(app,set,true)}
+fn open_view(app:&mut App,set:DiffSet,preview:bool){
     if set.selected >= set.files.len() {
         app.flash("No differences");
         return;
     }
     let mut v = Viewer {
-        set,
+        set, preview,
         offsets: Default::default(),
         rows: vec![],
         changes: vec![],
@@ -63,6 +67,7 @@ pub fn open_diff(app: &mut App, set: DiffSet) {
 }
 type Row = (Option<usize>, Option<usize>, bool);
 struct Viewer {
+    preview:bool,
     set: DiffSet,
     offsets: [Vec<std::ops::Range<usize>>; 2],
     rows: Vec<Row>,
@@ -161,6 +166,9 @@ impl Dialog for Viewer {
             Align::Left,
         );
 
+        if self.preview {
+            a.ui_button(R::new(b.r()-120.,b.y,110.,26.),"Apply All",true,true,Hit::Dialog(5));
+        }
         for (j, title) in [&f.left.title, &f.right.title].into_iter().enumerate() {
             a.gfx.text(
                 title,
@@ -199,8 +207,13 @@ impl Dialog for Viewer {
         }
         a.gfx.unclip()
     }
-    fn click(&mut self, _: &mut App, id: u32, _: f32, _: f32, _: u32) {
+    fn click(&mut self, app: &mut App, id: u32, _: f32, _: f32, _: u32) {
         match id {
+            5 if self.preview => {
+                super::actions::project_menu::apply_preview(app,&self.set);
+                self.done=true;
+                return;
+            }
             1 => self.unified = !self.unified,
             2 => self.policy = (self.policy + 1) % 4,
             3 | 4 => return self.jump(id == 3),

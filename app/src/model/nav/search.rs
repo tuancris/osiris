@@ -28,6 +28,7 @@ pub struct Query {
     pub mask: String,
     /// Search only under this folder (Directory scope).
     pub dir: Option<PathBuf>,
+    pub excluded: Vec<PathBuf>,
     /// Search only these files (Open Files / Recently Viewed scopes).
     pub files: Option<Vec<PathBuf>>,
     /// 0 all, 1 production only, 2 tests only.
@@ -409,6 +410,7 @@ fn run(
     let total = AtomicUsize::new(0);
     let last_notify = parking_lot::Mutex::new(std::time::Instant::now());
     let one = |path: &Path, rel: &str| {
+        if q.excluded.iter().any(|d|path.starts_with(d)){return}
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -456,7 +458,7 @@ fn run(
     match &q.files {
         Some(files) => {
             for p in files {
-                one(p, &rel_path(root, p));
+                if p.is_dir(){walk(root,p,cancel,&one);}else{one(p,&rel_path(root,p));}
             }
         }
         None => {

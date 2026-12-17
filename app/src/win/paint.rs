@@ -430,6 +430,7 @@ impl App {
             let y = body.y + 4.0 + i as f32 * ROW_H - self.tree_scroll;
             let row_r = R::new(r.x + 6.0, y, r.w - 12.0, ROW_H);
             let row = &self.rows[i];
+            if let Some(color)=self.tree_tint(&row.path){self.gfx.fill_round(row_r,4.,color);}
             if self.tree_range().contains(&i) {
                 let c = if self.focus == Focus::Tree && self.active_window { t.tree_selected } else { t.tree_selected_inactive };
                 self.gfx.fill_round(row_r, 4.0, c);

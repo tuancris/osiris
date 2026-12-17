@@ -413,7 +413,7 @@ fn rewrite_file(f: &FileEdits) -> Result<bool, String> {
 }
 
 /// ruff, then black: project virtualenv first, then PATH.
-fn python_format(project: Option<&Path>, path: &Path, text: &str) -> Result<String, String> {
+pub(crate) fn python_format(project: Option<&Path>, path: &Path, text: &str) -> Result<String, String> {
     use std::io::Write;
     let mut candidates: Vec<(PathBuf, Vec<String>)> = Vec::new();
     let file = path.to_string_lossy().into_owned();
