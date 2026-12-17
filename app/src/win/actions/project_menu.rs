@@ -32,7 +32,7 @@ fn top(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 fn key(root: &Path) -> String {
-    format!("project.marks.{}", root.display().to_string().replace('%', "%25").replace('=', "%3D"))
+    crate::model::runconfig::marks_key(root)
 }
 fn mark_color(s: &str) -> Option<u32> {
     Some(match s {

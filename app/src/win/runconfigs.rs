@@ -80,6 +80,38 @@ struct Input {
     field: TextField,
     r: R,
 }
+const RUN_MENU: u32 = 14;
+const CHIP: u32 = 900;
+/// Python's Modify options, in PyCharm's order: (key, menu label, chip label).
+/// Flags are `"true"` when on, except `$hide` whose chip shows while it is absent.
+const PY_OPTIONS: [(&str, &str); 9] = [
+    ("$hide", "Open run/debug tool window when started"),
+    ("$contentRoots", "Add content roots to PYTHONPATH"),
+    ("$sourceRoots", "Add source roots to PYTHONPATH"),
+    ("runnerArgs", "Interpreter options"),
+    ("$stdin", "Redirect input from"),
+    ("$output", "Save console output to file"),
+    ("$target", "Run on Docker / WSL"),
+    ("$adapter", "Debug adapter"),
+    ("$library", "Debug library code"),
+];
+const PY_FLAGS: [&str; 4] = ["$hide", "$contentRoots", "$sourceRoots", "$library"];
+fn py_flag(c: &RunConfig, key: &str) -> bool {
+    let set = c.values.get(key).is_some_and(|v| v == "true");
+    if key == "$hide" { !c.values.contains_key(key) } else { set }
+}
+const LABELS: [(&str, &str); 10] = [
+    ("$name", "Name:"),
+    ("command", "Command:"),
+    ("$cwd", "Working directory:"),
+    ("$env", "Environment variables:"),
+    ("$envFiles", "Paths to \".env\" files:"),
+    ("runnerArgs", "Interpreter options:"),
+    ("$stdin", "Redirect input from:"),
+    ("$output", "Save output to file:"),
+    ("$target", "Run on:"),
+    ("$adapter", "Debug adapter:"),
+];
 const OPTIONS: [(&str, &str); 4] = [
     ("$stdin", "Redirect input from"),
     ("$envFiles", "Paths to .env files"),
@@ -112,6 +144,10 @@ pub struct RunConfigsDialog {
     reveal: bool,
     row_count: usize,
     picker: Option<super::typepicker::TypePicker>,
+    /// Python options switched on from Modify options whose field is still empty.
+    extra: std::collections::HashSet<&'static str>,
+    /// Whether Run / Debug were available at the last paint (for the Run ▾ menu).
+    can: (bool, bool),
 }
 impl Drop for RunConfigsDialog {
     fn drop(&mut self) {
@@ -125,6 +161,7 @@ impl RunConfigsDialog {
     pub(super) fn select_key(&mut self,key:&str){
         if let Some(i)=self.configs.iter().position(|c|super::runchooser::key_of(c)==key){
             self.sel=i;
+            self.extra.clear();
             self.load_fields();
         }
     }
@@ -154,6 +191,12 @@ impl RunConfigsDialog {
                 if crate::model::runtypes::debug_only(&c.kind) {
                     return c.check_required().map(|_| String::new());
                 }
+                if c.kind == "python" && c.values.get("$target").is_none_or(|t| t.is_empty() || t == "local") {
+                    let choice = interpreter_choice(&c.values);
+                    if !choice.is_empty() && choice != CUSTOM_INTERPRETER && !std::path::Path::new(&choice).is_file() {
+                        return Err("Please select a valid Python interpreter".into());
+                    }
+                }
                 if self.checked.get(i) == Some(c)
                     && let Some(Ok(line)) = self.previews.get(i)
                 {
@@ -173,7 +216,18 @@ impl RunConfigsDialog {
             if c.id.is_empty() {
                 c.id = runconfig::fresh_id()
             }
-            c.upgrade()
+            c.upgrade();
+            // PyCharm lists an interpreter by path; a Custom command that is just a python.exe is one.
+            if c.kind == "python"
+                && interpreter_choice(&c.values) == CUSTOM_INTERPRETER
+                && let Some(cmd) = c.values.get("command").cloned()
+                && std::path::Path::new(&cmd).is_absolute()
+                && std::path::Path::new(&cmd).file_stem().is_some_and(|n| n.eq_ignore_ascii_case("python"))
+                && std::path::Path::new(&cmd).is_file()
+                && c.values.get("runnerArgs").is_none_or(|v| v.trim().is_empty())
+            {
+                c.values = choose_interpreter(&cmd, &c.values);
+            }
         }
         let mut d = Self {
             parent: None,
@@ -195,6 +249,8 @@ impl RunConfigsDialog {
             reveal: true,
             row_count: 0,
             picker: None,
+            extra: Default::default(),
+            can: (false, false),
             configs,
             sel: 0,
             fields: vec![],
@@ -324,11 +380,21 @@ impl RunConfigsDialog {
             push("$env", "Environment variables", Control::Text, None, c.env.clone(), "KEY=value; OTHER=value");
         }
         if c.kind=="python" {
+            let extra=&self.extra;
+            let filled=|k:&str|c.values.get(k).is_some_and(|v|!v.trim().is_empty());
+            self.fields.retain(|f| match f.key {
+                "runnerArgs"|"$target" => filled(f.key) || extra.contains(f.key),
+                // debugpy is what Auto picks for Python, so only another adapter needs the row.
+                "$adapter" => !matches!(c.values.get("$adapter").map(|v|v.trim()),None|Some(""|"debugpy")) || extra.contains(f.key),
+                "$library" => false,
+                _ => true,
+            });
             let order=["$name","interpreter","command","mode","script","module","args","$cwd","$env","$envFiles","runnerArgs","$target","$destination","$adapter","$adapterExe","$library"];
             self.fields.sort_by_key(|f|order.iter().position(|k|*k==f.key).unwrap_or(order.len()));
             for f in &mut self.fields {
                 match f.key {
                     "args"=> f.field.placeholder="Script parameters".into(),
+                    "$envFiles"=> f.browse=Some(Browse::File),
                     "script"=> f.field.placeholder="Script path".into(),
                     "module"=> f.field.placeholder="Module name".into(),
                     "command"=> f.browse=Some(Browse::File),
@@ -381,6 +447,7 @@ impl RunConfigsDialog {
             n += 1
         }
         self.sel = self.configs.len();
+        self.extra.clear();
         self.configs.push(c);
         self.left = self.sel.saturating_sub(5);
         self.load_fields()
@@ -430,6 +497,185 @@ impl RunConfigsDialog {
     }
 }
 impl RunConfigsDialog {
+    /// Switches Python option `i` of [`PY_OPTIONS`] (from Modify options or a chip's ×).
+    fn toggle_py_option(&mut self, i: usize) {
+        self.store();
+        let Some(&(key, _)) = PY_OPTIONS.get(i) else { return };
+        let Some(c) = self.configs.get_mut(self.sel) else { return };
+        if PY_FLAGS.contains(&key) {
+            let on = py_flag(c, key);
+            if key == "$hide" {
+                if on { c.values.insert(key.into(), "true".into()); } else { c.values.remove(key); }
+            } else if on {
+                c.values.remove(key);
+            } else {
+                c.values.insert(key.into(), "true".into());
+            }
+        } else if matches!(key, "$stdin" | "$output") {
+            if c.values.remove(key).is_none() {
+                c.values.insert(key.into(), String::new());
+            }
+        } else if c.values.get(key).is_some_and(|v| !v.trim().is_empty() && !(key == "$adapter" && v == "debugpy")) || self.extra.contains(key) {
+            self.extra.remove(key);
+            c.values.remove(key);
+            match key {
+                "$target" => { c.values.remove("$destination"); }
+                "$adapter" => { c.values.remove("$adapterExe"); }
+                _ => {}
+            }
+        } else {
+            self.extra.insert(key);
+        }
+        self.load_fields();
+        if let Some(f) = self.fields.iter().position(|f| f.key == key) {
+            self.focus = f;
+        }
+    }
+
+    /// PyCharm's Python layout: interpreter, `script ▾ | path`, parameters, then labelled rows
+    /// and the enabled options as removable chips.
+    fn paint_python(&mut self, app: &mut App, x: f32, w: f32, body: R) {
+        let t = app.theme;
+        let lw = 172f32.min(w * 0.4);
+        const RH: f32 = 38.;
+        let top = body.y + 84.;
+        let bottom = body.b() - 84.;
+        // Layout pass: field rects at scroll 0, then chips.
+        let mut rects = vec![R::default(); self.fields.len()];
+        let mut labels = vec![None; self.fields.len()];
+        let mut y = top;
+        let mut hint = None;
+        for (i, f) in self.fields.iter().enumerate().skip(1) {
+            let browse = if f.browse.is_some() { 36. } else { 0. };
+            match f.key {
+                "mode" => {
+                    rects[i] = R::new(x, y, 112., 30.);
+                    continue;
+                }
+                "script" | "module" => rects[i] = R::new(x + 120., y, w - 120. - browse, 30.),
+                "interpreter" | "args" => rects[i] = R::new(x, y, w - browse, 30.),
+                _ => {
+                    rects[i] = R::new(x + lw, y, w - lw - browse, 30.);
+                    labels[i] = Some(LABELS.iter().find(|l| l.0 == f.key).map_or_else(|| format!("{}:", f.label), |l| l.1.to_string()));
+                }
+            }
+            y += RH;
+            if f.key == "$env" {
+                hint = Some(y - 6.);
+                y += 18.;
+            }
+        }
+        let c = &self.configs[self.sel];
+        let mut chips = vec![];
+        let mut cx = x;
+        y += 8.;
+        for (j, (k, l)) in PY_OPTIONS.iter().enumerate() {
+            if !PY_FLAGS.contains(k) || !py_flag(c, k) {
+                continue;
+            }
+            let cw = app.gfx.measure(l, Font::Ui13) + 46.;
+            if cx > x && cx + cw > x + w {
+                cx = x;
+                y += 38.;
+            }
+            chips.push((j, *l, R::new(cx, y, cw, 30.)));
+            cx += cw + 10.;
+        }
+        let end = if chips.is_empty() { y } else { y + 30. };
+        let max = ((end - bottom) / RH).ceil().max(0.) as usize;
+        self.offset = self.offset.min(max);
+        let shift = self.offset as f32 * RH;
+        let shown = |r: R| r.y - shift >= top - 1. && r.y - shift + r.h <= bottom + 1.;
+        // Name row
+        let name_r = R::new(x + 68., body.y + 11., (w - 68.).min(380.), 28.);
+        app.ui_label(R::new(x, body.y + 11., 62., 28.), "Name:");
+        self.fields[0].r = name_r;
+        app.ui_field(&mut self.fields[0].field, name_r, self.focus == 0, Hit::Dialog(FIELD));
+        for i in 1..self.fields.len() {
+            let mut r = rects[i];
+            r.y -= shift;
+            self.fields[i].r = r;
+            if !shown(rects[i]) {
+                continue;
+            }
+            let id = Hit::Dialog(FIELD + i as u32);
+            if let Some(l) = &labels[i] {
+                app.ui_label(R::new(x, r.y, lw - 6., 30.), l);
+            }
+            let f = &mut self.fields[i];
+            let v = f.field.text.clone();
+            match (f.control, f.key) {
+                (_, "mode") => app.ui_combo(r, if v == "module" { "module" } else { "script" }, id),
+                (Control::Interpreter, _) => {
+                    app.ui_combo(r, "", id);
+                    let (head, path) = match v.as_str() {
+                        "" => ("Project default interpreter".to_string(), String::new()),
+                        CUSTOM_INTERPRETER => ("Custom command".to_string(), String::new()),
+                        p => (format!("Python ({})", env_name(p)), p.to_string()),
+                    };
+                    let hw = app.gfx.measure(&head, Font::Ui13);
+                    app.gfx.clip(R::new(r.x + 2., r.y, r.w - 30., r.h));
+                    app.gfx.text(&head, R::new(r.x + 10., r.y, hw + 4., r.h), Font::Ui13, t.fg_strong, Align::Left);
+                    let missing = !path.is_empty() && !std::path::Path::new(&path).is_file();
+                    app.gfx.text(&path, R::new(r.x + 22. + hw, r.y, r.w, r.h), Font::Ui13, if missing { 0xe57878ff } else { t.fg_muted }, Align::Left);
+                    app.gfx.unclip();
+                }
+                (Control::Select(opts), _) => {
+                    let label = opts.iter().find(|o| o.0 == v).map_or(v.as_str(), |o| o.1);
+                    app.ui_combo(r, label, id);
+                }
+                (Control::Checkbox, _) => {
+                    app.ui_checkbox(r.x, r.y + 3., f.label, v == "true", id);
+                }
+                _ => app.ui_field(&mut f.field, r, self.focus == i, id),
+            }
+            if f.browse.is_some() {
+                app.ui_icon_button(r.r() + 8., r.y + 3., icons::FOLDER, Hit::Dialog(PICK + i as u32), true);
+            }
+        }
+        if let Some(hy) = hint.filter(|hy| *hy - shift >= top && *hy - shift + 18. <= bottom) {
+            app.gfx.text(
+                "Separate variables with semicolon: VAR=value; VAR1=value1",
+                R::new(x + lw, hy - shift, w - lw, 18.),
+                Font::Ui12,
+                t.fg_muted,
+                Align::Left,
+            );
+        }
+        for (j, label, mut r) in chips {
+            if !shown(r) {
+                continue;
+            }
+            r.y -= shift;
+            app.gfx.fill_round(r, 15., t.button_bg);
+            app.gfx.stroke_round(r, 15., t.border_popup, 1.);
+            app.gfx.text(label, R::new(r.x + 14., r.y, r.w - 40., r.h), Font::Ui13, t.fg_strong, Align::Left);
+            let close = R::new(r.r() - 28., r.y + 3., 24., 24.);
+            if app.hover_is(Hit::Dialog(CHIP + j as u32)) {
+                app.gfx.fill_round(close, 12., t.toolbar_hover);
+            }
+            app.gfx.icon(icons::CLOSE, t.dark, close.x + 5., close.y + 5., 14.);
+            app.hit(close, Hit::Dialog(CHIP + j as u32));
+        }
+    }
+}
+
+/// `odoo17` for `C:\Dev\odoo17\.venv\Scripts\python.exe`: the virtualenv's project, else its folder.
+fn env_name(python: &str) -> String {
+    let p = std::path::Path::new(python);
+    let Some(env) = p.parent().and_then(|b| if b.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Scripts") || n == "bin") { b.parent() } else { Some(b) }) else {
+        return String::new();
+    };
+    let name = |d: &std::path::Path| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let own = name(env);
+    if matches!(own.to_ascii_lowercase().as_str(), ".venv" | "venv" | "env" | ".env") {
+        env.parent().map(name).unwrap_or(own)
+    } else {
+        own
+    }
+}
+
+impl RunConfigsDialog {
     /// A new configuration of type `t` (from the project's template when one is saved).
     fn add_type(&mut self, app: &mut App, t: &RunType) {
         if let Some(mut template) =
@@ -446,6 +692,10 @@ impl RunConfigsDialog {
             {
                 values.insert("script".into(), p.to_string_lossy().into_owned());
             }
+        }
+        if t.id == "python" {
+            values.insert("$contentRoots".into(), "true".into());
+            values.insert("$sourceRoots".into(), "true".into());
         }
         self.append(RunConfig { name: "Unnamed".into(), kind: t.id.into(), env: if t.id=="python" {"PYTHONUNBUFFERED=1".into()} else {String::new()}, values, ..Default::default() })
     }
@@ -615,8 +865,11 @@ impl Dialog for RunConfigsDialog {
         if has {
             app.gfx.fill(R::new(x, body.y + 48., w, 1.), t.border);
             if selected && let Some(ty) = by_id(&self.configs[self.sel].kind).filter(|t| t.id != "compound") {
-                let opt = R::new(x + w - 142., body.y + 55., 142., 24.);
-                app.gfx.text("Modify options  ▾", opt, Font::Ui13Bold, 0x589df6ff, Align::Left);
+                let label_w = app.gfx.measure("Modify options", Font::Ui13);
+                let opt = R::new(x + w - label_w - 72., body.y + 55., label_w + 22., 24.);
+                app.gfx.text("Modify options", opt, Font::Ui13, 0x589df6ff, Align::Left);
+                app.gfx.icon(icons::CHEVRON_DOWN, t.dark, opt.x + label_w + 4., opt.y + 4., 16.);
+                app.gfx.text("Alt+M", R::new(opt.r() + 10., opt.y, 44., 24.), Font::Ui12, t.fg_faint, Align::Left);
                 app.hit(opt, Hit::Dialog(13));
                 app.gfx.text(
                     if ty.id=="python" {"Run"} else {ty.label},
@@ -653,7 +906,12 @@ impl Dialog for RunConfigsDialog {
         } else {
             self.offset = self.offset.min(self.fields.len().saturating_sub(cap+usize::from(mode.is_some())));
         }
+        let pycharm = python && !templates;
+        if pycharm {
+            self.paint_python(app, x, w, body);
+        }
         for (i, f) in self.fields.iter_mut().enumerate() {
+            if pycharm {break;}
             let row=i-usize::from(mode.is_some_and(|m|i>m));
             if i!=0 && (row<=self.offset || row>=self.offset+cap) {continue;}
             if templates && i == 0 {
@@ -719,13 +977,14 @@ impl Dialog for RunConfigsDialog {
                     .find_map(|(i, r)| r.as_ref().err().map(|e| format!("{}: {e}", self.configs[i].name)));
             }
             if selected
+                && !pycharm
                 && let Some(Ok(cmd)) = self.previews.get(self.sel)
                 && !cmd.is_empty()
             {
                 let top = body.y + 100. + self.fields.len().saturating_sub(1 + self.offset + usize::from(mode.is_some())) as f32 * 36.;
-                if top + 58. <= body.b() - 52. {
+                if top + 58. <= body.b() - 84. {
                     let width = w - 20.;
-                    let wrap = app.gfx.measure(cmd, Font::Code12) > width && top + 72. <= body.b() - 52.;
+                    let wrap = app.gfx.measure(cmd, Font::Code12) > width && top + 72. <= body.b() - 84.;
                     app.gfx.fill_round(R::new(x, top, w, if wrap { 72. } else { 58. }), 4., t.elev);
                     app.gfx.text(
                         "Command line",
@@ -757,38 +1016,56 @@ impl Dialog for RunConfigsDialog {
         let valid = error.is_none();
         let y = body.b() - 40.;
         if let Some(msg) = error {
-            app.gfx.text(
-                &msg,
-                R::new(body.x + 204., y, (body.w - 480.).max(0.), 28.),
-                Font::Ui12,
-                0xe57878ff,
-                Align::Left,
-            );
+            // PyCharm's validation line above the buttons: a red (!) then "Error: message".
+            let ey = body.b() - 74.;
+            let dot = R::new(x, ey + 6., 16., 16.);
+            app.gfx.fill_round(dot, 8., 0xdb5c5cff);
+            app.gfx.text("!", dot, Font::Ui13Bold, 0xffffffff, Align::Center);
+            let head = app.gfx.measure("Error:", Font::Ui13Bold);
+            app.gfx.text("Error:", R::new(x + 24., ey, head + 4., 28.), Font::Ui13Bold, t.fg_strong, Align::Left);
+            app.gfx.clip(R::new(x + 30. + head, ey, (w - 30. - head).max(0.), 28.));
+            app.gfx.text(&msg, R::new(x + 30. + head, ey, w + 400., 28.), Font::Ui13, t.fg_strong, Align::Left);
+            app.gfx.unclip();
+        }
+        let debug_only = self.configs.get(self.sel).is_some_and(|c| crate::model::runtypes::debug_only(&c.kind));
+        self.can = (
+            selected && valid && !debug_only,
+            selected && valid && self.configs.get(self.sel).is_some_and(debuggable),
+        );
+        if !templates {
+            // Run ▾ split button: the face runs (or debugs an attach-only configuration),
+            // the arrow offers Run and Debug.
+            let face = if debug_only { "Debug" } else { "Run" };
+            let main_ok = if debug_only { self.can.1 } else { self.can.0 };
+            let fw = app.gfx.measure(face, Font::Ui13);
+            let r = R::new(body.x + 16., y, fw + 76., 28.);
+            let split = r.r() - 30.;
+            let hot = |app: &App, id| app.hover_is(Hit::Dialog(id));
+            app.gfx.fill_round(r, 4., t.button_bg);
+            if main_ok && hot(app, if debug_only { DEBUG } else { RUN }) {
+                app.gfx.fill_round(R::new(r.x, r.y, split - r.x, r.h), 4., t.toolbar_hover);
+            }
+            if (self.can.0 || self.can.1) && hot(app, RUN_MENU) {
+                app.gfx.fill_round(R::new(split, r.y, 30., r.h), 4., t.toolbar_hover);
+            }
+            app.gfx.stroke_round(r, 4., t.border_popup, 1.);
+            app.gfx.icon(if debug_only { icons::DEBUG } else { icons::RUN }, t.dark, r.x + 10., y + 6., 16.);
+            app.gfx.text(face, R::new(r.x + 32., y, fw + 4., 28.), Font::Ui13, if main_ok { t.fg_strong } else { t.fg_faint }, Align::Left);
+            app.gfx.fill(R::new(split, y + 6., 1., 16.), t.border_popup);
+            app.gfx.icon(icons::CHEVRON_DOWN, t.dark, split + 7., y + 6., 16.);
+            if main_ok {
+                app.hit(R::new(r.x, y, split - r.x, 28.), Hit::Dialog(if debug_only { DEBUG } else { RUN }));
+            }
+            if self.can.0 || self.can.1 {
+                app.hit(R::new(split, y, 30., 28.), Hit::Dialog(RUN_MENU));
+            }
         }
         for (id, label, bx, bw, enabled) in [
-            (RUN, "     Run", body.x + 16., 76., selected && valid && !self.configs.get(self.sel).is_some_and(|c| crate::model::runtypes::debug_only(&c.kind))),
-            (
-                DEBUG,
-                "     Debug",
-                body.x + 100.,
-                92.,
-                selected && valid && self.configs.get(self.sel).is_some_and(debuggable),
-            ),
             (OK, "OK", body.r() - 260., 72., valid),
             (CANCEL, "Cancel", body.r() - 176., 76., true),
             (APPLY, "Apply", body.r() - 88., 72., valid && self.configs != self.baseline),
         ] {
-            if templates && matches!(id, RUN | DEBUG) {
-                continue;
-            }
-            let rect = R::new(bx, y, bw, 28.);
-            app.ui_button(rect, label, id == OK, enabled, Hit::Dialog(id));
-            if id == RUN || id == DEBUG {
-                app.gfx.icon(if id == RUN { icons::RUN } else { icons::DEBUG }, t.dark, bx + 12., y + 6., 16.);
-                if !enabled {
-                    app.gfx.fill(rect.inset(2., 2.), (t.island & 0xffffff00) | 0x85);
-                }
-            }
+            app.ui_button(R::new(bx, y, bw, 28.), label, id == OK, enabled, Hit::Dialog(id));
         }
         app.hit(R::new(body.r() - 5., body.y, 8., body.h), Hit::Dialog(RIGHT));
         app.hit(R::new(body.x, body.b() - 5., body.w, 8.), Hit::Dialog(BOTTOM));
@@ -851,6 +1128,27 @@ impl Dialog for RunConfigsDialog {
                 let old = std::mem::replace(self, d);
                 self.parent = Some(Box::new(old));
             }
+            13 if self.configs.get(self.sel).is_some_and(|c| c.kind == "python") && self.parent.is_none() => {
+                let c = &self.configs[self.sel];
+                let on = |k: &str| {
+                    if PY_FLAGS.contains(&k) {
+                        py_flag(c, k)
+                    } else {
+                        c.values.get(k).is_some_and(|v| !v.trim().is_empty() && !(k == "$adapter" && v == "debugpy"))
+                            || self.extra.contains(k)
+                            || (matches!(k, "$stdin" | "$output") && c.values.contains_key(k))
+                    }
+                };
+                let mut items = vec![];
+                for (i, (k, l)) in PY_OPTIONS.iter().enumerate() {
+                    if matches!(i, 3 | 6) {
+                        items.push(MenuItem::sep());
+                    }
+                    items.push(MenuItem::new(*l, Action::Dialog(320 + i as u32)).checked(on(k)));
+                }
+                let r = app.hit_rect(Hit::Dialog(13));
+                app.open_menu(items, if r.w > 0. { r.x } else { x }, if r.w > 0. { r.b() + 2. } else { y });
+            }
             13 => {
                 if let Some(c) = self.configs.get(self.sel) {
                     app.open_menu(
@@ -867,6 +1165,18 @@ impl Dialog for RunConfigsDialog {
                     );
                 }
             }
+            RUN_MENU => {
+                let r = app.hit_rect(Hit::Dialog(RUN_MENU));
+                app.open_menu(
+                    vec![
+                        MenuItem::new("Run", Action::Dialog(470)).icon(icons::RUN).enabled(self.can.0),
+                        MenuItem::new("Debug", Action::Dialog(471)).icon(icons::DEBUG).enabled(self.can.1),
+                    ],
+                    r.x - 60.,
+                    r.b() + 2.,
+                );
+            }
+            i if (CHIP..CHIP + PY_OPTIONS.len() as u32).contains(&i) => self.toggle_py_option((i - CHIP) as usize),
             MOVE | RIGHT | BOTTOM | CORNER | SPLIT => self.gesture = Some((id, x, y, self.frame)),
             UP | DOWN => {
                 if let Some(j) = neighbor(&self.configs, self.sel, id == UP) {
@@ -934,6 +1244,7 @@ impl Dialog for RunConfigsDialog {
             }
             i if i >= ROW => {
                 self.sel = (i - ROW) as usize;
+                self.extra.clear();
                 self.load_fields()
             }
             i if i >= PICK => {
@@ -1001,6 +1312,14 @@ impl Dialog for RunConfigsDialog {
             return;
         }
         self.store();
+        if id == 470 || id == 471 {
+            self.save(app, if id == 470 { RUN } else { DEBUG });
+            return;
+        }
+        if (320..320 + PY_OPTIONS.len() as u32).contains(&id) {
+            self.toggle_py_option((id - 320) as usize);
+            return;
+        }
         if id==490 {
             if let Some(path)=super::sys::pick(app.hwnd,false) {
                 let c=&mut self.configs[self.sel];
@@ -1397,5 +1716,42 @@ pub(super) fn check_python_dialog(app:&mut App) {
         assert_eq!(d.configs[d.sel].values["script"],path);
     });
     app.menu=None;
+    // PyCharm layout: interpreter combo on top at full width, `script ▾ | path` below it,
+    // advanced options hidden until switched on, enabled flags as chips.
+    app.paint();
+    let field=|app:&mut App,key:&str|app.with_dialog(|d,_|{
+        let d=d.as_any().downcast_mut::<RunConfigsDialog>().unwrap();
+        d.fields.iter().position(|f|f.key==key).map(|i|FIELD+i as u32)
+    }).flatten();
+    let interp={let id=field(app,"interpreter").unwrap(); app.hit_rect(Hit::Dialog(id))};
+    let mode={let id=field(app,"mode").unwrap(); app.hit_rect(Hit::Dialog(id))};
+    let args={let id=field(app,"args").unwrap(); app.hit_rect(Hit::Dialog(id))};
+    assert!(interp.y<mode.y && mode.y<args.y && interp.x==mode.x && interp.w>args.w*0.9, "{interp:?} {mode:?} {args:?}");
+    assert!(field(app,"runnerArgs").is_none() && field(app,"$adapter").is_none() && field(app,"$target").is_none());
+    assert!(app.hit_rect(Hit::Dialog(RUN_MENU)).w>0.);
+    for j in 0..3 { assert!(app.hit_rect(Hit::Dialog(CHIP+j)).w>0., "chip {j}"); }
+    let chip=app.hit_rect(Hit::Dialog(CHIP));
+    app.on_mouse_down(chip.x+5.,chip.y+5.);
+    app.on_mouse_up(chip.x+5.,chip.y+5.);
+    app.with_dialog(|d,_|{
+        let d=d.as_any().downcast_mut::<RunConfigsDialog>().unwrap();
+        assert_eq!(d.configs[d.sel].values.get("$hide").map(String::as_str),Some("true"));
+        d.toggle_py_option(3);
+        assert!(d.fields.iter().any(|f|f.key=="runnerArgs"));
+        d.toggle_py_option(3);
+        assert!(!d.fields.iter().any(|f|f.key=="runnerArgs"));
+        d.toggle_py_option(0);
+        assert!(!d.configs[d.sel].values.contains_key("$hide"));
+        // A missing interpreter is reported like PyCharm.
+        let c=&mut d.configs[d.sel];
+        c.values=choose_interpreter(r"C:\nowhere\.venv\Scripts\python.exe",&c.values);
+    });
+    app.paint();
+    app.with_dialog(|d,_|{
+        let d=d.as_any().downcast_mut::<RunConfigsDialog>().unwrap();
+        assert_eq!(d.previews[d.sel].as_ref().unwrap_err(),"Please select a valid Python interpreter");
+        assert!(!d.can.0);
+    });
+    assert_eq!(env_name(r"C:\Dev\odoo17\.venv\Scripts\python.exe"),"odoo17");
     app.close_dialog();
 }

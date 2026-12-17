@@ -184,6 +184,9 @@ impl RunConfig {
             vars.extend(env);
             env = vars.into_iter().collect();
         }
+        if launch && self.kind == "python" {
+            add_python_roots(&self.values, project, &mut env);
+        }
         let get = |k: &str| self.values.get(k).map(String::as_str).unwrap_or("").trim();
         let mode = get("$target");
         if mode.is_empty() || mode == "local" {
@@ -630,4 +633,68 @@ fn run_redirect_and_env() {
     }
     assert_eq!(std::fs::read_to_string(dir.join("log")).unwrap().trim(), "test 1 3");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Key under which the Project view stores "Mark Directory as" marks for `root`.
+pub(crate) fn marks_key(root: &Path) -> String {
+    format!("project.marks.{}", root.display().to_string().replace('%', "%25").replace('=', "%3D"))
+}
+
+/// Directories marked as (test) sources roots in the Project view.
+pub fn source_roots(root: &Path) -> Vec<PathBuf> {
+    crate::state::get(&marks_key(root))
+        .and_then(|s| serde_json::from_str::<std::collections::BTreeMap<PathBuf, (String, String)>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(p, (kind, _))| kind.ends_with("Sources Root") && p.is_dir())
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// PyCharm's "Add content/source roots to PYTHONPATH": prepends them to the run's `PYTHONPATH`.
+fn add_python_roots(values: &super::runtypes::Params, project: &Path, env: &mut Vec<(String, String)>) {
+    let on = |k: &str| values.get(k).is_some_and(|v| v == "true");
+    let mut roots = vec![];
+    if on("$contentRoots") {
+        roots.push(project.to_path_buf());
+    }
+    if on("$sourceRoots") {
+        for p in source_roots(project) {
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    if roots.is_empty() {
+        return;
+    }
+    let at = env.iter().position(|(k, _)| k.eq_ignore_ascii_case("PYTHONPATH"));
+    let old = at.map(|i| env[i].1.clone()).or_else(|| std::env::var("PYTHONPATH").ok()).unwrap_or_default();
+    for p in std::env::split_paths(&old) {
+        if !p.as_os_str().is_empty() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    let Ok(joined) = std::env::join_paths(&roots) else { return };
+    let value = joined.to_string_lossy().into_owned();
+    match at {
+        Some(i) => env[i].1 = value,
+        None => env.push(("PYTHONPATH".into(), value)),
+    }
+}
+
+#[test]
+fn python_roots_prepend_to_pythonpath() {
+    let dir = std::env::temp_dir().join(format!("osiris-roots-{}", fresh_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = super::runtypes::Params::new();
+    let mut env = vec![("PYTHONPATH".to_string(), r"C:\lib".to_string())];
+    add_python_roots(&v, &dir, &mut env);
+    assert_eq!(env[0].1, r"C:\lib");
+    v.insert("$contentRoots".into(), "true".into());
+    add_python_roots(&v, &dir, &mut env);
+    assert_eq!(env[0].1, format!("{};C:\\lib", dir.display()));
+    add_python_roots(&v, &dir, &mut env);
+    assert_eq!(env[0].1, format!("{};C:\\lib", dir.display()), "no duplicates");
+    std::fs::remove_dir_all(&dir).ok();
 }
