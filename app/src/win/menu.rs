@@ -12,6 +12,8 @@ use std::path::PathBuf;
 /// later from the window procedure (some actions open system dialogs).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    SinglePath(&'static str,PathBuf),
+    CopyText(String),
     Thread(i64),
     None,
     /// A command of the main menu (ids in `win/mod.rs`).

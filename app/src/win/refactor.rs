@@ -414,7 +414,6 @@ fn rewrite_file(f: &FileEdits) -> Result<bool, String> {
 
 /// ruff, then black: project virtualenv first, then PATH.
 pub(crate) fn python_format(project: Option<&Path>, path: &Path, text: &str) -> Result<String, String> {
-    use std::io::Write;
     let mut candidates: Vec<(PathBuf, Vec<String>)> = Vec::new();
     let file = path.to_string_lossy().into_owned();
     for (tool, args) in [("ruff", vec!["format".to_owned(), "--stdin-filename".into(), file.clone(), "-".into()]), ("black", vec!["-q".to_owned(), "--stdin-filename".into(), file.clone(), "-".into()])] {
@@ -428,6 +427,30 @@ pub(crate) fn python_format(project: Option<&Path>, path: &Path, text: &str) -> 
         }
         candidates.push((PathBuf::from(tool), args));
     }
+    run_format(project,text,candidates,"No Python formatter found (install ruff or black in the project environment)")
+}
+pub(crate) fn batch_format(project:Option<&Path>,path:&Path,text:&str)->Result<String,String>{
+    let file=path.to_string_lossy().to_string();
+    let (tool,args)=match path.extension().and_then(|e|e.to_str()){
+        Some("py"|"pyi")=>return python_format(project,path,text),
+        Some("rs")=>("rustfmt",vec!["--emit".into(),"stdout".into(),"--edition".into(),"2024".into()]),
+        Some("go")=>("gofmt",vec![]),
+        Some("c"|"cpp"|"h"|"hpp")=>("clang-format",vec![format!("--assume-filename={file}")]),
+        _=>("prettier",vec!["--stdin-filepath".into(),file]),
+    };
+    let mut candidates=vec![(PathBuf::from(tool),args.clone())];
+    if tool=="prettier" {
+        if let Some(root)=project {
+            let js=root.join("node_modules/prettier/bin/prettier.cjs");
+            if js.is_file(){candidates.insert(0,("node".into(),vec![js.display().to_string(),args[0].clone(),args[1].clone()]));}
+        }
+        candidates.push(("prettier.cmd".into(),args));
+    }
+    let out=run_format(project,text,candidates,&format!("Missing {tool} for {}",path.display()))?;
+    Ok(out.replace("\r\n","\n"))
+}
+fn run_format(project:Option<&Path>,text:&str,candidates:Vec<(PathBuf,Vec<String>)>,missing:&str)->Result<String,String>{
+    use std::io::Write;
     for (exe, args) in candidates {
         let mut cmd = std::process::Command::new(&exe);
         cmd.args(&args);
@@ -452,13 +475,24 @@ pub(crate) fn python_format(project: Option<&Path>, path: &Path, text: &str) -> 
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{name}: {}", err.lines().find(|l| !l.trim().is_empty()).unwrap_or("formatting failed")));
     }
-    Err("No Python formatter found (install ruff or black in the project environment)".into())
+    Err(missing.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires rustfmt and ruff"]
+    fn batch_format_stdin(){
+        let root=tempfile::tempdir().unwrap();
+        for (file,src,expected) in [("demo.rs","fn main(){let x=4;}","let x = 4;"),("demo.py","x=4","x = 4")]{
+            let p=root.path().join(file);
+            let out=batch_format(Some(root.path()),&p,src).unwrap();
+            assert!(out.contains(expected),"{out}");
+            assert!(!p.exists());
+        }
+    }
     fn apply(old: &str, edits: &[(usize, usize, String)]) -> String {
         let mut rope = ropey::Rope::from_str(old);
         for (a, b, t) in edits.iter().rev() {

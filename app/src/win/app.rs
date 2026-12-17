@@ -17,6 +17,7 @@ pub const WM_RUN_OUTPUT: u32 = WM_APP + 1;
 pub const WM_FILES_INDEXED: u32 = WM_APP + 2;
 
 pub struct OpenDoc {
+    pub pinned:bool,
     pub secondary:u64,
     pub snapshots:std::collections::VecDeque<(String,ropey::Rope)>,
     pub blame:Option<(u64,Vec<String>)>,
@@ -638,7 +639,7 @@ impl App {
             let mut snapshots=self.closed_history.iter().position(|(p,_)|Some(p)==doc.path.as_ref())
                 .and_then(|i|self.closed_history.remove(i)).map(|(_,s)|s).unwrap_or_default();
             if doc.rope.len_bytes()<=512*1024{snapshots.push_front((local_time(),doc.rope.clone()));snapshots.truncate(8);}
-            let od = OpenDoc { secondary:self.tab_group(),snapshots,blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
+            let od = OpenDoc { pinned:false,secondary:self.tab_group(),snapshots,blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
             // IDEA opens a new tab right after the current one.
             let tabs = &crate::state::options().editor.tabs;
             let at = if tabs.sort_alphabetically {
@@ -909,24 +910,6 @@ impl App {
             self.past_runs.insert(0,(title,Arc::new(tail)));
             self.past_runs.truncate(3);
         }
-    }
-    pub fn directory_history(&mut self, paths: Vec<PathBuf>){
-        use super::diff::*;
-        let mut files=Vec::new();
-        for path in paths {
-            let current=self.docs.iter().find(|d|d.doc.path.as_ref()==Some(&path));
-            let memory=current.and_then(|d|d.snapshots.front()).or_else(||self.closed_history.iter().find(|(p,_)|p==&path)?.1.front());
-            let Some((stamp,old))=memory else{continue};
-            if old.len_bytes()>512*1024 {continue}
-            let text=if let Some(d)=current{d.doc.rope.to_string()}else{
-                if !path.metadata().is_ok_and(|m|m.len()<=512*1024){continue}
-                let Ok(s)=std::fs::read_to_string(&path)else{continue};s
-            };
-            if old==text.as_str(){continue}
-            files.push(DiffRequest{path,left:DiffSide{title:stamp.clone(),text:old.to_string()},right:DiffSide{title:"Current".into(),text},right_editable:false});
-            if files.len()==32{break}
-        }
-        open_diff(self,DiffSet{title:"Local History · session · F7 next".into(),files,selected:0});
     }
     pub fn show_history(&mut self){
         use super::diff::{DiffRequest,DiffSide,DiffSet,open_diff};
@@ -1234,7 +1217,7 @@ pub fn dunce_canonical(p: &Path) -> PathBuf {
     }
 }
 
-fn history_label(file: &std::path::Path) -> Option<String> {
+pub(super) fn history_label(file: &std::path::Path) -> Option<String> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     #[link(name="kernel32")]
     unsafe extern "system" {
@@ -1258,13 +1241,13 @@ fn history_label(file: &std::path::Path) -> Option<String> {
         local.wDay, local.wHour, local.wMinute, local.wSecond))
 }
 
-fn history_dir(path:&std::path::Path)->Option<PathBuf>{
+pub(super) fn history_dir(path:&std::path::Path)->Option<PathBuf>{
     let name=path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if name.starts_with(".env")||name.ends_with(".pem")||name.ends_with(".key")||name.starts_with("id_"){return None}
     let key=blake3::hash(path.as_os_str().as_encoded_bytes());
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Osiris/LocalHistory").join(key.to_hex().as_str()))
 }
-fn history_files(dir:&std::path::Path)->Vec<PathBuf>{
+pub(super) fn history_files(dir:&std::path::Path)->Vec<PathBuf>{
     let mut files:Vec<_>=std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.extension().is_some_and(|ext|ext=="rev")).collect();
     files.sort_unstable_by(|a,b|b.cmp(a));files
 }

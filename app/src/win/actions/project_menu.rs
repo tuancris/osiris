@@ -15,7 +15,7 @@ pub struct ProjectMenuState {
 enum Job {
     Preview(DiffSet, bool),
     Copied,
-    History(Vec<PathBuf>),
+
 }
 
 pub(super) fn valid_name(s: &str) -> bool {
@@ -78,8 +78,8 @@ impl App {
             vec![p.into()]
         }
     }
-    pub fn tree_context_menu(&self, path: &Path, is_dir: bool) -> Vec<MenuItem> {
-        let paths = self.targets(path);
+    pub fn tree_context_menu(&self,path:&Path,is_dir:bool)->Vec<MenuItem>{self.path_menu(path,is_dir,self.targets(path))}
+    pub(super) fn path_menu(&self,path:&Path,is_dir:bool,paths:Vec<PathBuf>)->Vec<MenuItem>{
         let one = paths.len() == 1;
         let rows = self.rows.get(self.tree_range()).unwrap_or_default();
         let dirs = if one { is_dir } else { rows.iter().all(|r| r.is_dir) };
@@ -216,6 +216,10 @@ impl App {
                     item("Add", "project.stage"),
                     item("Unstage", "project.unstage"),
                     item("Show Diff", "project.diff"),
+                    item("Show Staged Changes", "project.cached"),
+                    item("Show Unstaged Changes", "project.worktree"),
+                    item("Show History with Renames", "project.follow").enabled(one && files),
+                    item("Show Changes by Commit", "project.patches"),
                     item("Show History", "project.log"),
                     item("Annotate", "project.blame").enabled(one && files),
                     sep(),
@@ -259,7 +263,7 @@ impl App {
                     .collect(),
             ));
         }
-        if one {
+        {
             v.push(sub(
                 "File Color",
                 ["Blue", "Green", "Rose", "Orange", "Violet", "Yellow", "None"]
@@ -274,7 +278,10 @@ impl App {
         v
     }
 
-    pub fn project_command(&mut self, c: &'static str, mut p: PathBuf) {
+    pub fn project_command(&mut self, c: &'static str, p: PathBuf) {
+        self.dispatch_project(c,p,false)
+    }
+    pub(super) fn dispatch_project(&mut self,c:&'static str,mut p:PathBuf,single:bool){
         let Some(root) = self.project.clone() else { return };
         let label = if matches!(c, "project.tint" | "project.mark") {
             let s = p.file_name().unwrap().to_string_lossy().into_owned();
@@ -283,7 +290,7 @@ impl App {
         } else {
             String::new()
         };
-        let paths = self.targets(&p);
+        let paths = if single {vec![p.clone()]}else{self.targets(&p)};
         let selected = top(paths.clone());
         match c {
             "project.find" => {
@@ -467,7 +474,7 @@ impl App {
                     crate::state::set(&key(&root), &s);
                 }
             }
-            "project.log" | "project.diff" | "project.stage" | "project.unstage" | "project.blame" => {
+            "project.cached" | "project.worktree" | "project.follow" | "project.patches" | "project.log" | "project.diff" | "project.stage" | "project.unstage" | "project.blame" => {
                 if self.terminal.is_running() {
                     self.flash("A terminal job is still running");
                     return;
@@ -479,6 +486,10 @@ impl App {
                     match c {
                         "project.stage" => vec!["add"],
                         "project.unstage" => vec!["restore", "--staged"],
+                        "project.cached"=>vec!["diff","--cached"],
+                        "project.worktree"=>vec!["diff"],
+                        "project.follow"=>vec!["log","--follow","--oneline","-100"],
+                        "project.patches"=>vec!["log","-10","--stat","--oneline"],
                         "project.diff" => vec!["diff", "HEAD"],
                         "project.blame" => vec!["blame"],
                         _ => vec!["log", "--oneline", "-100"],
@@ -537,7 +548,35 @@ impl App {
             }
             "project.history" => {
                 if p.is_dir() {
-                    self.project_job(move || Ok(Job::History(walk(&[p])?)));
+                    let mut memory=BTreeMap::new();
+                    for (path,h) in &self.closed_history {
+                        if path.starts_with(&p){memory.entry(path.clone()).or_insert((None,h.clone()));}
+                    }
+                    for d in &self.docs {
+                        if let Some(path)=&d.doc.path && path.starts_with(&p) {
+                            memory.insert(path.clone(),(Some(d.doc.rope.clone()),d.snapshots.clone()));
+                        }
+                    }
+                    self.project_job(move || {
+                        let mut files=Vec::new();
+                        for path in walk(&[p])? {
+                            let entry=memory.get(&path);
+                            if entry.is_none() && !super::super::app::history_dir(&path).is_some_and(|d|d.is_dir()){continue}
+                            let current=match entry.and_then(|e|e.0.as_ref()){
+                                Some(r) if r.len_bytes()<=512*1024=>r.to_string(),
+                                Some(_)=>continue,
+                                None=>match read(&path){Some(s) if s.len()<=512*1024=>s,_=>continue}
+                            };
+                            let prior=entry.and_then(|e|e.1.iter().find(|(_,r)|r.len_bytes()<=512*1024 && r!=current.as_str()))
+                                .map(|(s,r)|(s.clone(),r.to_string())).or_else(||disk_revision(&path,&current));
+                            if let Some((stamp,old))=prior {
+                                files.push(request(path,&stamp,old,"Current",current));
+                                if files.len()==32{break}
+                            }
+                        }
+                        if files.is_empty(){return Err("No previous changes found".into())}
+                        Ok(Job::Preview(DiffSet{title:"Local History · up to 32 changed files · F7 next".into(),files,selected:0},false))
+                    });
                 } else {
                     self.open_file(&p);
                     if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&p) {
@@ -603,7 +642,7 @@ impl App {
         let marks = self.project_menu_state.marks.clone();
         self.project_job(move || {
             let mut set = DiffSet {
-                title: if replace.is_some() { "Replace in Files" } else { "Reformat Python Files" }.into(),
+                title: if replace.is_some() { "Replace in Files" } else { "Reformat Files" }.into(),
                 ..Default::default()
             };
             let mut size = 0;
@@ -611,7 +650,7 @@ impl App {
                 if path.ancestors().any(|d| marks.get(d).is_some_and(|(k, _)| k == "Excluded")) {
                     continue;
                 }
-                if replace.is_none() && !path.extension().is_some_and(|s| s == "py") {
+                if replace.is_none() && !matches!(path.extension().and_then(|s|s.to_str()),Some("py"|"pyi"|"rs"|"go"|"c"|"cpp"|"h"|"hpp"|"js"|"jsx"|"ts"|"tsx"|"css"|"html"|"json"|"yaml"|"yml")) {
                     continue;
                 }
                 let Some(old) = read(&path) else { continue };
@@ -621,7 +660,7 @@ impl App {
                     }
                     old.replace(from, to)
                 } else {
-                    refactor::python_format(root.as_deref(), &path, &old)?
+                    refactor::batch_format(root.as_deref(), &path, &old)?
                 };
                 if old == new {
                     continue;
@@ -672,11 +711,19 @@ impl App {
             }
             Ok(Job::Preview(set, true)) => diff::open_preview(self, set),
             Ok(Job::Preview(set, false)) => diff::open_diff(self, set),
-            Ok(Job::History(paths)) => self.directory_history(paths),
+
         }
     }
 }
 
+fn disk_revision(path:&Path,current:&str)->Option<(String,String)>{
+    use super::super::app::{history_dir,history_files,history_label};
+    history_files(&history_dir(path)?).into_iter().take(8).find_map(|file|{
+        if !file.symlink_metadata().ok()?.is_file(){return None}
+        let old=read(&file)?;
+        (old.len()<=512*1024 && old!=current).then(||(history_label(&file).unwrap_or_else(||"Previous revision".into()),old))
+    })
+}
 fn plain(path: &Path) -> io::Result<bool> {
     use std::os::windows::fs::MetadataExt;
     let m = path.symlink_metadata()?;
@@ -828,6 +875,18 @@ pub(crate) fn apply_preview(app: &mut App, set: &DiffSet) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disk_history_skips_identical_revision(){
+        let root=tempfile::tempdir().unwrap();
+        let path=root.path().join("a.py");
+        let dir=super::super::super::app::history_dir(&path).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("1.rev"),"old\r\n").unwrap();
+        fs::write(dir.join("2.rev"),"current").unwrap();
+        assert_eq!(disk_revision(&path,"current").unwrap().1,"old\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn multi_transfer() {
         let temp = tempfile::tempdir().unwrap();

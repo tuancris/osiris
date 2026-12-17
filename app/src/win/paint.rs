@@ -648,6 +648,10 @@ impl App {
             } else if self.is_hover(Hit::Tab(i)) || self.is_hover(Hit::TabClose(i)) {
                 self.gfx.fill_round(tr, 6.0, t.toolbar_hover);
             }
+            if let Some(color)=self.docs[i].doc.path.as_deref().and_then(|p|self.tree_tint(p)){
+                self.gfx.fill_round(tr,6.,color);
+            }
+            if self.docs[i].pinned {self.gfx.ellipse(tr.x+4.,tr.y+5.,2.5,t.accent);}
             let ic = match &self.docs[i].page {
                 Some(p) => super::agents::tab_icon(p),
                 None => self.docs[i].doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),

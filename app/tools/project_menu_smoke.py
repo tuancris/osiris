@@ -30,6 +30,8 @@ def worker(exe):
         for folder in (alpha, beta):
             folder.mkdir(parents=True)
             (folder / "sample.xml").write_bytes(b"\xef\xbb\xbf<old/>\r\n")
+        probe = project / "zz_sample.py"
+        probe.write_text("print(42)\n", encoding="utf8")
         proc = subprocess.Popen([exe, project], cwd=project, creationflags=subprocess.CREATE_NO_WINDOW)
         hwnd = None
         try:
@@ -98,6 +100,19 @@ def worker(exe):
             assert actual == expected, actual
             assert (beta / "sample.xml").read_bytes() == b"\xef\xbb\xbf<old/>\r\n"
             print("Applied to alpha only, preserving UTF-8 BOM and CRLF", flush=True)
+            keys(27)
+            send(0x201, 1, alpha_row)
+            send(0x202, 0, alpha_row)
+            keys(35, 13)  # End, Enter on the root file
+            time.sleep(.35)
+            tab = round(324*dpi) | (round(60*dpi) << 16)
+            send(0x204, 0, tab)
+            keys(ord("R"), 13)
+            text("đã_đổi")
+            renamed = project / "đã_đổi.py"
+            assert renamed.read_text(encoding="utf8") == "print(42)\n", list(project.iterdir())
+            assert not probe.exists()
+            print("Tab menu renamed the selected file and preserved its contents", flush=True)
             send(0x10)
         finally:
             try:

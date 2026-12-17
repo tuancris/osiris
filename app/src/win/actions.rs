@@ -320,20 +320,120 @@ impl App {
         v
     }
 
+    fn output_menu(&self,tab:bool)->Vec<MenuItem>{
+        let mut v=vec![m("Copy All",Action::Cmd("output.copy")),
+            m("Scroll to Top",Action::Cmd("output.top")),
+            m("Scroll to End",Action::Cmd("output.end")).checked(self.console_follow),
+            m("Clear All",Action::Cmd("output.clear"))];
+        if tab{
+            v.push(MenuItem::sep());
+            v.push(m("Close",Action::Cmd("output.close")));
+            v.push(m("Close Saved Logs",Action::Cmd("output.past")).enabled(!self.past_runs.is_empty()));
+        }
+        v
+    }
+    pub fn select_run_tab(&mut self,i:usize){
+        self.run_horizontal=0.;
+        if i>0 && i<=self.sessions.len(){
+            std::mem::swap(&mut self.runner,&mut self.sessions[i-1]);self.run_tab=0;self.run_page=0;
+        }else{self.run_tab=i;}
+        self.console_follow=true;
+    }
+    pub fn output_command(&mut self,c:&str){
+        match c{
+            "output.top"=>{self.console_scroll=0.;self.console_follow=false;}
+            "output.end"=>self.console_follow=true,
+            "output.close"=>self.close_run(self.run_tab,false),
+            "output.past"=>{self.past_runs.clear();self.select_run_tab(0);}
+            "output.copy"|"output.clear"=>{
+                let clear=c=="output.clear";
+                let join=|lines:&[(crate::model::run::Stream,String)]|lines.iter().map(|(_,s)|s.as_str()).collect::<Vec<_>>().join("\r\n");
+                let text=if self.bottom_tool==Some(Tool::Run)&&self.run_tab>self.sessions.len(){
+                    let Some((_,lines))=self.past_runs.get_mut(self.run_tab-1-self.sessions.len())else{return};
+                    if clear{*lines=Default::default();String::new()}else{join(lines)}
+                }else{
+                    let console=if self.bottom_tool==Some(Tool::Debug){
+                        let Some(d)=&self.ide.dap else{return};d.console.clone()
+                    }else{self.runner.console.clone()};
+                    let mut data=console.lock();
+                    if clear{data.lines.clear();data.revision+=1;String::new()}else{join(&data.lines)}
+                };
+                if clear{self.console_follow=true;}else{super::sys::clipboard_set(self.hwnd,&text);}
+            }
+            _=>{}
+        }
+    }
+    fn file_items(&self)->Vec<MenuItem>{
+        let Some(d)=self.doc()else{return vec![]};
+        let Some(p)=&d.doc.path else{return vec![]};
+        let line=d.doc.line_col(d.doc.caret).0+1;
+        let mut v=self.path_menu(p,false,vec![p.clone()]);
+        v.retain(|i|matches!(i.label.as_str(),"File Color"|"Copy Path/Reference…"|"Git"|"Local History"|"Send to Agent"|"Open In"|"Compare With…"));
+        for item in &mut v{
+            if item.label.starts_with("Copy Path"){
+                item.children.insert(1,m("Absolute Path with line number",Action::CopyText(format!("{}:{line}",p.display()))));
+                if let Some(rel)=self.project.as_ref().and_then(|root|p.strip_prefix(root).ok()){
+                    item.children.push(m("Path with line number",Action::CopyText(format!("{}:{line}",rel.display()))));
+                }
+            }
+            for i in std::iter::once(&mut item.action).chain(item.children.iter_mut().map(|i|&mut i.action)){
+                if let Action::PathCmd("tree.copypath",path)=i{*i=Action::CopyText(path.display().to_string());}
+                if let Action::PathCmd(c,path)=i && c.starts_with("project."){*i=Action::SinglePath(c,path.clone());}
+            }
+        }
+        v.push(m("Compare with Clipboard",Action::Cmd("edit.clipdiff")));
+        v.push(m("Rename File…",Action::PathCmd("tree.rename",p.clone())));
+        v.push(m("Select in Project View",Action::Menu(id::LOCATE)));
+        v
+    }
+    fn in_group(&self,i:usize)->bool{
+        self.split.is_none()||self.docs[i].secondary==self.docs[self.active].secondary
+    }
+    pub fn tab_menu(&self)->Vec<MenuItem>{
+        let mut v=vec![m("Close",Action::Menu(id::CLOSE_TAB)).key("Ctrl+F4")];
+        for (label,c) in [("Close Other Tabs","tabs.closeothers"),("Close All Tabs","tabs.closeall"),
+            ("Close Unmodified Tabs","tabs.clean"),("Close All but Pinned","tabs.unpinned"),
+            ("Close Tabs to the Left","tabs.leftclose"),("Close Tabs to the Right","tabs.rightclose")]{
+            v.push(m(label,Action::Cmd(c)).enabled((0..self.docs.len()).any(|i|self.close_match(i,c))));
+        }
+        v.push(MenuItem::sep());
+        v.extend(self.file_items());
+        v.extend([MenuItem::sep(),m("Split Right",Action::Cmd("tabs.right")),m("Split Down",Action::Cmd("tabs.down")),
+            m("Unsplit All",Action::Cmd("tabs.unsplit")).enabled(self.split.is_some()),
+            m(if self.docs[self.active].pinned{"Unpin Tab"}else{"Pin Tab"},Action::Cmd("tabs.pin")),
+            m("Configure Editor Tabs…",Action::Settings(Some("Editor Tabs".into())))]);
+        v
+    }
+    fn close_match(&self,i:usize,c:&str)->bool{
+        let d=&self.docs[i];
+        self.in_group(i)&&(!d.pinned||c=="tabs.closeall")&&match c{
+            "tabs.closeothers"=>i!=self.active,"tabs.clean"=>!d.doc.dirty(),
+            "tabs.leftclose"=>i<self.active,"tabs.rightclose"=>i>self.active,
+            "tabs.unpinned"|"tabs.closeall"=>true,_=>false
+        }
+    }
+    pub fn close_group(&mut self,c:&str){
+        let indices:Vec<_>=(0..self.docs.len()).rev().filter(|&i|self.close_match(i,c)).collect();
+        for i in indices{self.close_tab(i);}
+        self.refresh_title();
+    }
     /// Right click in the editor.
     pub fn editor_context_menu(&self) -> Vec<MenuItem> {
         let has_sel = self.doc().is_some_and(|d| d.doc.has_selection());
         let title = self.doc().map(|d| d.doc.title()).unwrap_or_default();
-        vec![
+        let mut items=vec![
+            MenuItem::sub("Go To",vec![
             m("Go to Declaration or Usages", Action::Cmd("goto.declaration")).key("Ctrl+B"),
-            m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7"),
+            m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7")]),
             m("Quick Documentation", Action::Cmd("code.quickdoc")).key("Ctrl+Q"),
+            MenuItem::sub("Folding",vec![m("Expand",Action::Cmd("fold.expand")),m("Collapse",Action::Cmd("fold.collapse")),
+                m("Expand All",Action::Cmd("fold.expandall")),m("Collapse All",Action::Cmd("fold.collapseall"))]),
             MenuItem::sub("Refactor", vec![m("Rename…", Action::Cmd("refactor.rename")).key("Shift+F6")]),
             m("Reformat Code", Action::Cmd("code.reformat")).key("Ctrl+Alt+L"),
             m("Show Context Actions", Action::Cmd("code.actions")).key("Alt+Enter"),
             m("Annotate with Git Blame",Action::Cmd("edit.blame")),
             m("Resolve Conflicts…",Action::Cmd("edit.resolve")),
-            m("Local History",Action::Cmd("edit.history")),
+            m("Find…",Action::Menu(id::FIND)).key("Ctrl+F"),
             MenuItem::sep(),
             m("Cut", Action::Menu(id::CUT)).key("Ctrl+X").enabled(has_sel),
             m("Copy", Action::Menu(id::COPY)).key("Ctrl+C").enabled(has_sel),
@@ -347,10 +447,11 @@ impl App {
             m(&format!("Run '{title}'"), Action::Menu(id::RUN)).icon(icons::RUN).key("Ctrl+Shift+F10"),
             m(&format!("Debug '{title}'"), Action::Cmd("run.debug")).icon(icons::DEBUG),
             MenuItem::sep(),
-            m("Select in Project View", Action::Menu(id::LOCATE)).key("Alt+F1"),
-            m("Open in Explorer", Action::Cmd("edit.reveal")),
-            m("Open in Terminal", Action::Cmd("edit.terminal")),
-        ]
+            m("Select All",Action::Menu(id::SELECT_ALL)).key("Ctrl+A"),
+            m("Duplicate Line or Selection",Action::Menu(id::DUPLICATE)).key("Ctrl+D"),
+        ];
+        items.extend(self.file_items());
+        items
     }
 
     /// Right click on a Project view row.
@@ -466,21 +567,33 @@ impl App {
                 let items = self.stripe_context_menu(t);
                 self.open_menu(items, x, y);
             }
-            Some(Hit::Tab(i)) => {
-                self.active = i;
-                let items = vec![
-                    m("Close", Action::Menu(id::CLOSE_TAB)).key("Ctrl+F4"),
-                    m("Split Right",Action::Cmd("tabs.right")),
-                    m("Split Down",Action::Cmd("tabs.down")),
-                    m("Unsplit",Action::Cmd("tabs.unsplit")).enabled(self.split.is_some()),
-                    m("Close Other Tabs", Action::Cmd("tabs.closeothers")),
-                    m("Close All Tabs", Action::Cmd("tabs.closeall")),
-                    MenuItem::sep(),
-                    m("Copy Path", Action::Cmd("edit.copypath")),
-                    m("Select in Project View", Action::Menu(id::LOCATE)),
-                    m("Open in Explorer", Action::Cmd("edit.reveal")),
-                ];
-                self.open_menu(items, x, y);
+            Some(Hit::Tab(i)|Hit::TabClose(i)) if i<self.docs.len()=>{
+                self.active=i;
+                self.focus=Focus::Editor;
+                self.refresh_title();
+                self.open_menu(self.tab_menu(),x,y);
+            }
+            Some(Hit::DebugVar(i))=>{
+                if let Some(rows)=self.ide.dap.as_mut().map(|d|d.rows()) && let Some(r)=rows.get(i){
+                    let items=vec![m("Copy Name",Action::CopyText(r.name.clone())),
+                        m("Copy Value",Action::CopyText(r.value.clone())).enabled(!r.scope),
+                        m("Copy Name and Value",Action::CopyText(format!("{} = {}",r.name,r.value))).enabled(!r.scope)];
+                    self.open_menu(items,x,y);
+                }
+            }
+            Some(Hit::DebugFrame(i))=>{
+                if let Some(f)=self.ide.dap.as_ref().and_then(|d|d.frames.get(i)){
+                    let mut items=vec![m("Copy Frame Name",Action::CopyText(f.name.clone()))];
+                    if let Some(p)=&f.path{items.push(m("Copy Source Location",Action::CopyText(format!("{}:{}",p.display(),f.line))));}
+                    self.open_menu(items,x,y);
+                }
+            }
+            Some(Hit::RunTab(i)|Hit::CloseRun(i))=>{
+                self.select_run_tab(i);
+                self.open_menu(self.output_menu(true),x,y);
+            }
+            Some(Hit::Console|Hit::ConsoleLink(_)) if matches!(self.bottom_tool,Some(Tool::Run|Tool::Debug))=>{
+                self.open_menu(self.output_menu(false),x,y);
             }
             _ => {}
         }
@@ -548,6 +661,8 @@ pub fn run_action(hwnd: HWND, a: Action) {
         }
         Action::Thread(id)=>{super::with_app(|a|a.debug_cmd(|d|d.select_thread(id)));}
         Action::Cmd(c) => run_cmd(hwnd, c),
+        Action::SinglePath(c,p)=>{super::with_app(|a|a.dispatch_project(c,p,true));}
+        Action::CopyText(text)=>super::sys::clipboard_set(hwnd,&text),
         Action::PathCmd(c, p) => run_path_cmd(hwnd, c, p),
     }
 }
@@ -710,31 +825,21 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         });}
         "tabs.right"|"tabs.down" => {super::with_app(|app|app.split_editor(c=="tabs.down"));},
         "tabs.unsplit" => {super::with_app(|app|app.split=None);},
-        "tabs.closeothers" => {
-            super::with_app(|app| {
-                // A tab whose save fails stays open, so track where the kept tab moves to.
-                let mut keep = app.active;
-                for i in (0..app.docs.len()).rev() {
-                    if i != keep {
-                        let before = app.docs.len();
-                        app.close_tab(i);
-                        if app.docs.len() < before && i < keep {
-                            keep -= 1;
-                        }
-                    }
-                }
-                app.active = keep.min(app.docs.len().saturating_sub(1));
-            });
-        }
-        "tabs.closeall" => {
-            super::with_app(|app| {
-                // One pass from the end: a tab that cannot be saved stays open instead of
-                // retrying forever on the UI thread.
-                for i in (0..app.docs.len()).rev() {
-                    app.close_tab(i);
-                }
-            });
-        }
+        "tabs.pin"=>{super::with_app(|a|if let Some(d)=a.docs.get_mut(a.active){d.pinned=!d.pinned});}
+        "tabs.closeothers"|"tabs.closeall"|"tabs.leftclose"|"tabs.rightclose"|"tabs.unpinned"|"tabs.clean"=>{super::with_app(|a|a.close_group(c));}
+        _ if c.starts_with("output.")=>{super::with_app(|a|a.output_command(c));}
+        _ if c.starts_with("fold.")=>{super::with_app(|a|if let Some(d)=a.doc_mut(){match c{
+            "fold.expand"=>d.doc.expand_at_caret(),"fold.collapse"=>d.doc.collapse_at_caret(),
+            "fold.expandall"=>d.doc.expand_all(),_=>d.doc.collapse_all()
+        }});}
+        "edit.clipdiff"=>{super::with_app(|a|{
+            use super::diff::*;
+            let Some(text)=super::sys::clipboard_get(a.hwnd)else{a.flash("No text on clipboard");return};
+            let Some(d)=a.doc()else{return};
+            let Some(path)=d.doc.path.clone()else{return};
+            let file=DiffRequest{path,left:DiffSide{title:"Clipboard".into(),text},right:DiffSide{title:"Editor".into(),text:d.doc.rope.to_string()},right_editable:false};
+            open_diff(a,DiffSet{title:"Compare with Clipboard".into(),files:vec![file],selected:0});
+        });}
         "update.install" => {
             super::with_app(super::update::install);
         }

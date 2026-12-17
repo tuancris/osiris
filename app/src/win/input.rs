@@ -376,9 +376,8 @@ impl App {
         match h {
             Some(Hit::DebugConsole(value))=>{self.debug_console=value;self.console_follow=true;}
             Some(Hit::RunPage(i))=>self.run_page=i,
-            Some(Hit::RunTab(i))=>{self.run_horizontal=0.;if i>0 && i<=self.sessions.len(){
-                std::mem::swap(&mut self.runner,&mut self.sessions[i-1]);self.run_tab=0;self.run_page=0;
-            }else{self.run_tab=i;}self.console_follow=true;}
+            Some(Hit::RunTab(i))=>self.select_run_tab(i),
+
             Some(Hit::DebugButton(i))=>return Command::Action(Action::Cmd(["debug.over","debug.into","debug.out","debug.resume"][i])),
             Some(Hit::MenuItem(d, i)) => {
                 if let Some(a) = self.menu_click(d, i as usize) {
@@ -453,14 +452,7 @@ impl App {
             Some(Hit::CloseRun(i)) => self.close_run(i,false),
             Some(Hit::RunTop) => { self.console_follow=false; self.console_scroll=0.; }
             Some(Hit::RunFollow) => self.console_follow=true,
-            Some(Hit::ClearRun) => {
-                if self.run_tab == 0 {
-                    let mut c=self.runner.console.lock();
-                    c.lines.clear();
-                    c.revision+=1;
-                } else if let Some((_,lines))=self.past_runs.get_mut(self.run_tab.saturating_sub(1+self.sessions.len())) {
-                    *lines=Default::default();
-                }
+            Some(Hit::ClearRun) => {self.output_command("output.clear");
                 self.console_follow=true;
             }
             Some(Hit::Search) => self.open_popup(),
@@ -1341,7 +1333,12 @@ fn project_range_and_python_dialog() {
         for label in ["New","Cut","Copy","Copy Path/Reference…","Paste","Find in Files…","Replace in Files…","Refactor","Delete…","Reformat Code","Add Bookmark","Send to Agent","Open In","Git","Reload from Disk","Compare Directories","Mark Directory as"]{
             assert!(menu.items.iter().any(|i|i.label==label),"missing {label}");
         }
-        assert!(!menu.items.iter().any(|i|i.label=="Rename…"||i.label=="Local History"||i.label=="File Color"));
+        assert!(!menu.items.iter().any(|i|i.label=="Rename…"||i.label=="Local History"));
+        assert!(menu.items.iter().any(|i|i.label=="File Color"));
+        a.project_command("project.tint",root.join("alpha/Blue"));
+        assert!(a.tree_tint(&file).is_some());
+        assert_eq!(a.tree_tint(&file),a.tree_tint(&root.join("beta")));
+        assert!(a.tree_tint(&root.join("gamma")).is_none());
         assert!(menu.rect.b()<=a.height);
         a.project_command("project.copy",root.join("alpha"));
         assert_eq!(a.tree_clipboard.as_ref().unwrap().0.len(),2);
@@ -1359,12 +1356,40 @@ fn project_range_and_python_dialog() {
         assert!(root.join("gamma").is_dir());
         std::fs::create_dir_all(root.join(".venv/Scripts")).unwrap();
         std::fs::write(root.join(".venv/Scripts/python.exe"),"").unwrap();
+        let file=root.join("first.txt");
+        std::fs::write(&file,"first").unwrap();
+        a.open_file(&file);
+        let another=root.join("other.rs");
+        std::fs::write(&another,"fn main() {}").unwrap();
+        a.open_file(&another);
+        a.split_editor(false);
+        let third=root.join("third.txt");
+        std::fs::write(&third,"test").unwrap();
+        a.open_file(&third);
+        for label in ["Close Tabs to the Left","File Color","Git","Local History","Pin Tab","Compare with Clipboard"]{
+            assert!(a.tab_menu().iter().any(|i|i.label==label),"missing {label}");
+        }
+        assert!(a.editor_context_menu().iter().any(|i|i.label=="Folding" && i.children.len()==4));
+        let active=a.active;
+        a.docs[active].pinned=true;
+        a.close_group("tabs.unpinned");
+        assert_eq!(a.docs.len(),2);
+        assert!(a.docs.iter().any(|d|d.doc.path.as_ref()==Some(&another)));
+        a.close_group("tabs.closeall");
+        assert_eq!(a.docs.len(),1);
+        a.close_tab(0);
+        a.split=None;
         a.bottom_tool=Some(Tool::Run);
         a.runner.console.lock().title="hrm".into();
         for name in ["first","hrm (tail)","last"] {
             a.past_runs.push((name.into(),Default::default()));
         }
         a.run_tab=2;
+        a.past_runs[1].1=std::sync::Arc::new(vec![(crate::model::run::Stream::Out,"Tiếng Việt".into())]);
+        a.output_command("output.copy");
+        assert_eq!(super::sys::clipboard_get(a.hwnd).as_deref(),Some("Tiếng Việt"));
+        a.output_command("output.clear");
+        assert!(a.past_runs[1].1.is_empty());
         a.paint();
         let close=a.hit_rect(Hit::CloseRun(1));
         assert!(close.w>=16.);

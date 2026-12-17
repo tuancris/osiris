@@ -1674,7 +1674,7 @@ pub fn open_page(app: &mut App, page: String) {
         let doc = crate::model::editor::Document::from_text(None, "");
         let lang = crate::model::highlight::languages().detect(std::path::Path::new("agent.txt"), None);
         let hl = crate::model::highlight::Highlights::compute(&lang, &doc.rope, doc.version);
-        let od = OpenDoc { secondary:app.tab_group(),snapshots:Default::default(),blame:None,lang_name: String::new(), comment: String::new(), lang, doc, hl, page: Some(page) };
+        let od = OpenDoc { pinned:false,secondary:app.tab_group(),snapshots:Default::default(),blame:None,lang_name: String::new(), comment: String::new(), lang, doc, hl, page: Some(page) };
         let at = if app.docs.is_empty() { 0 } else { app.active + 1 };
         app.docs.insert(at, od);
         app.active = at;
