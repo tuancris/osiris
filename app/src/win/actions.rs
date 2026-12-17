@@ -206,7 +206,9 @@ impl App {
                     m("Step Into", Action::Cmd("debug.into")).key("F7"),
                     m("Step Out", Action::Cmd("debug.out")).key("Shift+F8"),
                     m("Resume Program", Action::Cmd("debug.resume")).key("F9"),
+                    m("Run to Cursor", Action::Cmd("debug.runtocursor")).key("Alt+F9").enabled(self.ide.dap.is_some()),
                     m("Pause Program", Action::Cmd("debug.pause")).enabled(self.ide.dap.is_some()),
+                    m("Stop Debugging", Action::Cmd("debug.stop")).enabled(self.ide.dap.is_some()),
                     MenuItem::sep(),
                     m("Evaluate Expression…", Action::Cmd("debug.evaluate")).key("Alt+F8").enabled(self.ide.dap.is_some()),
                     m("Add to Watches…", Action::Cmd("debug.watch")).enabled(self.ide.dap.is_some()),
@@ -284,7 +286,7 @@ impl App {
             MenuItem::sep(),
             m("New Branch…", Action::Cmd("git.newbranch")).icon(icons::ADD),
         ];
-        if let Some(p) = &self.project {
+        if let Some(p) = self.vcs_root.as_ref().or(self.project.as_ref()) {
             let (_, local) = super::ide::git(p, &["branch", "--format=%(refname:short)"]);
             let (_, remote) = super::ide::git(p, &["branch", "-r", "--format=%(refname:short)"]);
             let cur = self.branch.clone().unwrap_or_default();
@@ -320,8 +322,12 @@ impl App {
         v
     }
 
-    fn output_menu(&self,tab:bool)->Vec<MenuItem>{
-        let mut v=vec![m("Copy All",Action::Cmd("output.copy")),
+    pub(super) fn output_menu(&self,tab:bool)->Vec<MenuItem>{
+        let sel=if tab{None}else{self.console_selection_text()};
+        let mut v=vec![m("Copy",sel.map_or(Action::None,Action::CopyText)).key("Ctrl+C").enabled(!tab&&self.console_sel.is_some_and(|s|!s.is_empty())),
+            m("Select All",Action::Cmd("output.selectall")).key("Ctrl+A"),
+            MenuItem::sep(),
+            m("Copy All",Action::Cmd("output.copy")),
             m("Scroll to Top",Action::Cmd("output.top")),
             m("Scroll to End",Action::Cmd("output.end")).checked(self.console_follow),
             m("Clear All",Action::Cmd("output.clear"))];
@@ -343,6 +349,7 @@ impl App {
         match c{
             "output.top"=>{self.console_scroll=0.;self.console_follow=false;}
             "output.end"=>self.console_follow=true,
+            "output.selectall"=>{self.focus=super::app::Focus::Console;self.console_select_all();}
             "output.close"=>self.close_run(self.run_tab,false),
             "output.past"=>{self.past_runs.clear();self.select_run_tab(0);}
             "output.copy"|"output.clear"=>{
@@ -358,7 +365,7 @@ impl App {
                     let mut data=console.lock();
                     if clear{data.lines.clear();data.revision+=1;String::new()}else{join(&data.lines)}
                 };
-                if clear{self.console_follow=true;}else{super::sys::clipboard_set(self.hwnd,&text);}
+                if clear{self.console_follow=true;self.console_sel=None;}else{super::sys::clipboard_set(self.hwnd,&text);}
             }
             _=>{}
         }
@@ -443,6 +450,7 @@ impl App {
             m("Comment with Line Comment", Action::Menu(id::COMMENT)).key("Ctrl+/"),
             m("Toggle Bookmark", Action::Cmd("bookmark.toggle")).key("F11"),
             m("Toggle Line Breakpoint", Action::Cmd("debug.breakpoint")).key("Ctrl+F8"),
+            m("Run to Cursor", Action::Cmd("debug.runtocursor")).key("Alt+F9").enabled(self.ide.dap.as_ref().is_some_and(|d|d.state==crate::model::dap::State::Stopped)),
             MenuItem::sep(),
             m(&format!("Run '{title}'"), Action::Menu(id::RUN)).icon(icons::RUN).key("Ctrl+Shift+F10"),
             m(&format!("Debug '{title}'"), Action::Cmd("run.debug")).icon(icons::DEBUG),
@@ -575,9 +583,17 @@ impl App {
             }
             Some(Hit::DebugVar(i))=>{
                 if let Some(rows)=self.ide.dap.as_mut().map(|d|d.rows()) && let Some(r)=rows.get(i){
-                    let items=vec![m("Copy Name",Action::CopyText(r.name.clone())),
+                    let mut items=vec![m("Copy Name",Action::CopyText(r.name.clone())),
                         m("Copy Value",Action::CopyText(r.value.clone())).enabled(!r.scope),
-                        m("Copy Name and Value",Action::CopyText(format!("{} = {}",r.name,r.value))).enabled(!r.scope)];
+                        m("Copy Name and Value",Action::CopyText(format!("{} = {}",r.name,r.value))).enabled(!r.scope),
+                        MenuItem::sep()];
+                    let d=self.ide.dap.as_ref();
+                    if let Some(n)=r.key.strip_prefix("#watch").and_then(|n|n.parse::<usize>().ok()){
+                        items.push(m("Remove Watch",Action::RemoveWatch(n)));
+                    }else if let Some(e)=d.and_then(|d|d.expr_for_key(&r.key)).filter(|_|!r.scope){
+                        items.push(m("Add to Watches",Action::AddWatch(e)));
+                    }
+                    items.push(m("New Watch…",Action::Cmd("debug.watch")));
                     self.open_menu(items,x,y);
                 }
             }
@@ -655,6 +671,12 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 app.git_stream(&refs);
             });
+        }
+        Action::AddWatch(e) => {
+            super::with_app(|app| app.debug_cmd(|d| d.add_watch(e)));
+        }
+        Action::RemoveWatch(i) => {
+            super::with_app(|app| app.debug_cmd(|d| d.remove_watch(i)));
         }
         Action::CodeAction(i) => {
             super::with_app(|app| app.run_code_action(i));
@@ -760,6 +782,12 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         }
         "nav.back" | "nav.forward" => {
             super::with_app(|app| app.nav_go(c == "nav.back"));
+        }
+        "debug.runtocursor" => {
+            super::with_app(|app| app.run_to_cursor());
+        }
+        "debug.stop" => {
+            super::with_app(|app| app.stop_debug());
         }
         "debug.pause" => {
             super::with_app(|app| app.debug_cmd(|d| d.pause()));

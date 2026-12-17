@@ -8,6 +8,17 @@ use super::gfx::{Align, Font, R, wide};
 use crate::icons;
 use crate::model::run::Stream;
 
+/// Debug tool window toolbar: label and command, as in OpenIDEA's DebugToolWindow.
+pub const DEBUG_BUTTONS: [(&str, &str); 7] = [
+    ("Step Over  F8", "debug.over"),
+    ("Step Into  F7", "debug.into"),
+    ("Step Out  Shift+F8", "debug.out"),
+    ("Run to Cursor  Alt+F9", "debug.runtocursor"),
+    ("Pause", "debug.pause"),
+    ("Stop", "debug.stop"),
+    ("Resume  F9", "debug.resume"),
+];
+
 pub const TITLE_H: f32 = 40.0;
 pub const STATUS_H: f32 = 32.0;
 pub const STRIPE_W: f32 = 40.0;
@@ -145,6 +156,9 @@ impl App {
             self.paint_status();
         }
         self.paint_balloon();
+        if self.dialog.is_none() {
+            self.paint_mouse_hover();
+        }
         if self.popup.is_some() {
             self.paint_popup();
         }
@@ -729,6 +743,7 @@ impl App {
         let d_path = d.path.as_deref();
         let exec = self.ide.exec_line.as_ref().filter(|(p, _)| d.path.as_ref() == Some(p)).map(|(_, l)| *l);
         let marks = d.path.as_ref().and_then(|p| self.ide.bookmarks.get(p));
+        let inline = self.inline_debug_values().filter(|(p, _, _)| d.path.as_ref() == Some(p));
         const BOOKMARK: icons::Icon = icons::Icon {
             light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/bookmarks/bookmark.svg")),
             dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/bookmarks/bookmark_dark.svg"))),
@@ -882,6 +897,18 @@ impl App {
                 }
             }
             self.gfx.draw_layout(&layout, x0, y, t.fg_editor);
+            // Inline debug values on the lines leading to the execution point.
+            if let Some((_, ex, vals)) = &inline
+                && line <= *ex
+                && line + 40 >= *ex
+            {
+                let s = super::hover::inline_values(&text, vals);
+                if !s.is_empty() {
+                    let end = hit_x(&layout, text.encode_utf16().count() as u32).0;
+                    let x = x0 + end + self.gfx.char_w * 3.0;
+                    self.gfx.text(&s, R::new(x, y, (body.r() - x).max(0.0), line_h), Font::Code, t.fg_muted, Align::Left);
+                }
+            }
             self.gfx.unclip();
             if line == caret_line {
                 let (cx, _) = hit_x(&layout, to16(caret_col as u32));
@@ -978,10 +1005,12 @@ impl App {
                 }
                 let body=R::new(r.x,r.y+HEADER_H+bar,r.w,(r.h-HEADER_H-bar-4.).max(0.));
                 if let Some((_,lines))=self.past_runs.get(self.run_tab.wrapping_sub(1+self.sessions.len())){
-                    let lines=lines.clone();self.paint_console(body,&lines,None);
+                    let lines=lines.clone();self.paint_console(body,&lines,None,None);
                 }else{
                     let console = self.runner.console.clone();
-                    self.paint_console(body, &console.lock().lines, None);
+                    let input = self.runner.accepts_input().then(|| self.run_input.clone());
+                    let c=console.lock();
+                    self.paint_console(body, &c.lines, input.as_deref(), Some((&c.colors, c.line_id(0))));
                 }
             }
             Tool::Debug => {
@@ -1004,7 +1033,7 @@ impl App {
                     self.gfx.text(&format!("{} {}",label,i+1),tr,Font::Ui13,t.fg_strong,Align::Center);self.hit(tr,h);
                 }
                 if self.debug_console && let Some(console)=self.ide.dap.as_ref().map(|d|d.console.clone()){
-                    self.paint_console(body,&console.lock().lines,None)
+                    let c=console.lock();self.paint_console(body,&c.lines,None,Some((&c.colors,c.line_id(0))))
                 }else{self.paint_debug(body);}
             }
             Tool::Problems => {
@@ -1017,7 +1046,7 @@ impl App {
         }
     }
 
-    pub fn paint_console(&mut self, body: R, lines: &[(Stream, String)], input: Option<&str>) {
+    pub fn paint_console(&mut self, body: R, lines: &[(Stream, String)], input: Option<&str>, colors: Option<(&std::collections::HashMap<usize, Vec<crate::model::run::Span>>, usize)>) {
         let t = self.theme;
         let lh = 20.0;
         let total = lines.len() + input.is_some() as usize;
@@ -1037,17 +1066,42 @@ impl App {
             self.run_horizontal=self.run_horizontal.min((longest-body.w+32.).max(0.));
             dx=self.run_horizontal;
         }
+        self.console_view = Some(super::console_sel::ConsoleView { body, scroll: self.console_scroll, dx, lh });
+        let sel_id = self.console_sel.and_then(|_| self.console_id());
         for i in first..(first + n).min(total) {
             let y = body.y + 4.0 + i as f32 * lh - self.console_scroll;
             let r = R::new(body.x + 12.0-dx, y, body.w - 24.0+dx, lh);
             if i < lines.len() {
                 let (s, text) = &lines[i];
+                if let Some(id) = sel_id
+                    && let Some((xa, xb)) = self.console_sel_span(id, i, text)
+                {
+                    self.gfx.fill(R::new(r.x + xa, y + 1.0, xb - xa, lh - 2.0), if self.focus == Focus::Console { t.selection } else { t.selection_inactive });
+                }
                 let c = match s {
                     Stream::Out => t.fg_editor,
                     Stream::Err => t.danger,
                     Stream::System => t.fg_muted,
                 };
-                self.gfx.text(text, r, Font::Code, c, Align::Left);
+                match colors.and_then(|(m, first)| m.get(&(first + i))) {
+                    Some(spans) => {
+                        // Uncoloured gaps in the stream colour, each run in its ANSI colour.
+                        let mut at = 0;
+                        let draw = |gfx: &super::gfx::Gfx, a: usize, b: usize, col: u32| {
+                            if b > a && text.is_char_boundary(a) && text.is_char_boundary(b) && b <= text.len() {
+                                let x = gfx.measure(&text[..a], Font::Code);
+                                gfx.text(&text[a..b], R::new(r.x + x, y, (r.w - x).max(0.0), lh), Font::Code, col, Align::Left);
+                            }
+                        };
+                        for &(a, b, ac) in spans {
+                            draw(&self.gfx, at, a, c);
+                            draw(&self.gfx, a, b, super::terminal::ansi_color(ac, t.dark));
+                            at = b;
+                        }
+                        draw(&self.gfx, at, text.len(), c);
+                    }
+                    None => self.gfx.text(text, r, Font::Code, c, Align::Left),
+                }
                 if let Some(l) = crate::model::nav::links::find(text, self.project.as_deref())
                     && self.console_links.len() < u16::MAX as usize
                 {
@@ -1344,9 +1398,43 @@ impl App {
                 self.gfx.text(s, R::new(x + 10.0, y + 6.0 + k as f32 * 20.0, w - 20.0, 18.0), f, t.fg, Align::Left);
             }
         }
+        // Parameter Info above the caret: the signature with the current parameter highlighted.
+        if let Some(sig) = self.ide.signature.clone() {
+            let more = if sig.overloads.1 > 1 { format!("   {}/{}", sig.overloads.0, sig.overloads.1) } else { String::new() };
+            let lw = self.gfx.measure(&sig.label, Font::Code12) + self.gfx.measure(&more, Font::Ui12);
+            let dw = if sig.doc.is_empty() { 0.0 } else { self.gfx.measure(&sig.doc, Font::Ui12) };
+            let w = (lw.max(dw) + 24.0).clamp(160.0, (body.w - 8.0).max(160.0));
+            let h = if sig.doc.is_empty() { 28.0 } else { 48.0 };
+            let x = cx.min(body.r() - w).max(body.x);
+            let y = if cy - h - 4.0 > body.y { cy - h - 4.0 } else { cy + lh + 4.0 };
+            let pr = R::new(x, y, w, h);
+            self.gfx.fill_round(R::new(pr.x - 1.0, pr.y - 1.0, pr.w + 2.0, pr.h + 2.0), 6.0, t.border_popup);
+            self.gfx.fill_round(pr, 6.0, t.tooltip);
+            let (a, b) = sig.active.and_then(|i| sig.params.get(i).copied()).filter(|(a, b)| a <= b && *b <= sig.label.len() && sig.label.is_char_boundary(*a) && sig.label.is_char_boundary(*b)).unwrap_or((0, 0));
+            let row = R::new(x + 12.0, y + 5.0, w - 24.0, 18.0);
+            let mut px = row.x;
+            for (s, c) in [(&sig.label[..a], t.fg), (&sig.label[a..b], t.link), (&sig.label[b..], t.fg)] {
+                if s.is_empty() {
+                    continue;
+                }
+                self.gfx.text(s, R::new(px, row.y, (row.r() - px).max(0.0), 18.0), Font::Code12, c, Align::Left);
+                px += self.gfx.measure(s, Font::Code12);
+            }
+            if b > a {
+                let xa = row.x + self.gfx.measure(&sig.label[..a], Font::Code12);
+                self.gfx.fill(R::new(xa, row.y + 17.0, self.gfx.measure(&sig.label[a..b], Font::Code12), 1.0), t.link);
+            }
+            if !more.is_empty() {
+                self.gfx.text(&more, R::new(px, row.y, (row.r() - px).max(0.0), 18.0), Font::Ui12, t.fg_muted, Align::Left);
+            }
+            if !sig.doc.is_empty() {
+                self.gfx.text(&sig.doc, R::new(x + 12.0, y + 26.0, w - 24.0, 18.0), Font::Ui12, t.fg_muted, Align::Left);
+            }
+        }
     }
 
     fn paint_debug(&mut self, body: R) {
+        // Toolbar rule below: steps, Run to Cursor and Resume need a pause, Pause a running session.
         let t = self.theme;
         let Some(d) = self.ide.dap.as_mut() else {
             self.empty_state(body, "Shift+F9 to debug · Ctrl+F8 toggles a breakpoint");
@@ -1361,14 +1449,17 @@ impl App {
         let rows = d.rows();
         let fw = (body.w * 0.32).max(200.0);
         let mut x=body.x+6.;
-        for (i,label) in ["Step Over  F8","Step Into  F7","Step Out  Shift+F8","Resume  F9"].iter().enumerate(){
+        let st=d.state;let paused=st==crate::model::dap::State::Stopped;
+        for (i,(label,_)) in DEBUG_BUTTONS.iter().enumerate(){
             let w=self.gfx.measure(label,Font::Ui12)+16.;
             if x+w>body.r(){break}
             let r=R::new(x,body.y+1.,w,22.);
             let h=Hit::DebugButton(i);
-            self.button_bg(r,h,4.);
-            self.gfx.text(label,r,Font::Ui12,t.fg_strong,Align::Center);
-            self.hit(r,h);x+=w;
+            // Steps need a paused thread; Pause needs a running one. Stop always applies.
+            let on=match i{4=>st==crate::model::dap::State::Running,5=>st!=crate::model::dap::State::Ended,_=>paused};
+            if on{self.button_bg(r,h,4.);}
+            self.gfx.text(label,r,Font::Ui12,if on{t.fg_strong}else{t.fg_muted},Align::Center);
+            if on{self.hit(r,h);}x+=w;
         }
         if x<body.r(){self.gfx.text(&state,R::new(x,body.y,body.r()-x,24.),Font::Ui12,t.fg_muted,Align::Right);}
         let fr = R::new(body.x, body.y + 24.0, fw, body.h - 24.0);

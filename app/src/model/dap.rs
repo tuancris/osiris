@@ -64,6 +64,7 @@ enum Req {
     Variables(i64),
     Evaluate(usize),
     Repl,
+    Hover,
     Threads,
     Other,
 }
@@ -128,6 +129,10 @@ pub struct Dap {
     /// (real dir, the spelling the debuggee sees): Ruby on Windows mangles non-ASCII paths, so
     /// it runs from the 8.3 short name and breakpoints / frames are translated both ways.
     path_map: Option<(PathBuf, PathBuf)>,
+    /// File given a one-shot breakpoint by Run to Cursor; its real set is sent again on the next stop.
+    run_to: Option<PathBuf>,
+    /// Mouse hover over an expression while paused: (expression, value once evaluated).
+    pub hover_value: Option<(String, Option<Var>)>,
 }
 
 /// A Java project's build output for debugging a file inside it.
@@ -234,6 +239,8 @@ impl Dap {
             pending: 0,
             title,
             revision: 0,
+            pushed: 0,
+            colors: Default::default(),
         }));
         console
             .lock()
@@ -421,6 +428,8 @@ impl Dap {
             pending: 0,
             title: program.display().to_string(),
             revision: 0,
+            pushed: 0,
+            colors: Default::default(),
         }));
         console.lock().push(Stream::System, format!("{} {}", exe.display(), program.display()));
         let mut d = Self::begin(wire, launch, breakpoints, console, exe, id)?;
@@ -574,6 +583,8 @@ impl Dap {
             pending: 0,
             title: title.clone(),
             revision: 0,
+            pushed: 0,
+            colors: Default::default(),
         }));
         console.lock().push(
             Stream::System,
@@ -615,6 +626,8 @@ impl Dap {
             requested: HashSet::new(),
             expanded,
             watches: Vec::new(),
+            run_to: None,
+            hover_value: None,
             partial: String::new(),
             started_ok: false,
             adapter_python: python.to_path_buf(),
@@ -675,6 +688,19 @@ impl Dap {
         self.step("stepOut");
     }
 
+    /// Run to Cursor: a one-shot breakpoint at `line` (0-based), then continue. Any stop removes it.
+    pub fn run_to_line(&mut self, path: &Path, line: usize) {
+        if self.state != State::Stopped {
+            return;
+        }
+        let mut set = self.breakpoints.get(path).cloned().unwrap_or_default();
+        if set.insert(line) && self.configured {
+            self.send_breakpoints(path.to_path_buf(), set);
+            self.run_to = Some(path.to_path_buf());
+        }
+        self.resume();
+    }
+
     pub fn pause(&mut self) {
         if self.state == State::Running {
             let t = self.thread.or_else(|| self.threads.first().map(|t| t.0)).unwrap_or(0);
@@ -692,6 +718,7 @@ impl Dap {
 
     fn running(&mut self) {
         self.state = State::Running;
+        self.hover_value = None;
         self.pending
             .retain(|_, req| !matches!(req, Req::StackTrace | Req::Scopes | Req::Variables(_) | Req::Evaluate(_)));
         self.frames.clear();
@@ -829,6 +856,18 @@ impl Dap {
         }
     }
 
+    /// Value tooltip: evaluates `expr` in the selected frame with the "hover" context.
+    pub fn hover_eval(&mut self, expr: &str) {
+        let Some(frame) = self.frames.get(self.frame).map(|f| f.id).filter(|_| self.state == State::Stopped) else { return };
+        self.hover_value = Some((expr.to_owned(), None));
+        self.request("evaluate", json!({ "expression": expr, "frameId": frame, "context": "hover" }), Req::Hover);
+    }
+
+    /// Variables of the selected frame's first scope (Locals), when loaded.
+    pub fn locals(&self) -> &[Var] {
+        self.scopes.first().and_then(|(_, r)| self.vars.get(r)).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
     /// A line typed into the Debug console: evaluated in the selected frame.
     pub fn repl(&mut self, expr: &str) {
         self.console.lock().push(Stream::System, format!(">>> {expr}"));
@@ -841,6 +880,12 @@ impl Dap {
     }
 
     // ------------------------------------------------------------ variables
+
+    /// A Python expression for a Variables row key (`Locals/self/env` → `self.env`,
+    /// `Locals/lines/0` → `lines[0]`, a watch's children start from its expression).
+    pub fn expr_for_key(&self, key: &str) -> Option<String> {
+        key_expr(key, &self.watches)
+    }
 
     pub fn toggle(&mut self, key: &str) {
         if !self.expanded.remove(key) {
@@ -972,6 +1017,7 @@ impl Dap {
                                 }
                             }
                             Req::Repl => self.console.lock().push(Stream::Err, m),
+                            Req::Hover => self.hover_value = None,
                             Req::Variables(r) => {
                                 self.vars.insert(r, Vec::new());
                             }
@@ -1122,6 +1168,16 @@ impl Dap {
                     });
                 }
             }
+            Req::Hover => {
+                if let Some((expr, v)) = &mut self.hover_value {
+                    *v = Some(Var {
+                        name: expr.clone(),
+                        value: body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        ty: body.get("type").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
+                    });
+                }
+            }
             Req::Repl => {
                 let r = body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let mut c = self.console.lock();
@@ -1167,6 +1223,10 @@ impl Dap {
                 self.partial = rest.to_owned();
             }
             "stopped" => {
+                if let Some(p) = self.run_to.take() {
+                    let set = self.breakpoints.get(&p).cloned().unwrap_or_default();
+                    self.send_breakpoints(p, set);
+                }
                 self.state = State::Stopped;
                 self.stop_reason = body.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned();
                 if let Some(t) = body.get("threadId").and_then(Value::as_i64) {
@@ -1796,4 +1856,40 @@ fn breakpoint_conditions_are_sent_and_cleared() {
     set_condition(&path, 9, Some("   "));
     assert_eq!(condition(&path, 9), None);
     assert_eq!(breakpoint_args(&path, &lines)[1], json!({ "line": 10 }));
+}
+
+/// See `Dap::expr_for_key`.
+pub fn key_expr(key: &str, watches: &[(String, Option<Var>)]) -> Option<String> {
+    let mut parts = key.split('/');
+    let head = parts.next()?;
+    let mut out = match head.strip_prefix("#watch") {
+        Some(n) => watches.get(n.parse::<usize>().ok()?)?.0.clone(),
+        None => String::new(),
+    };
+    for p in parts {
+        // debugpy groups ("special variables", "function variables") are not attributes.
+        if p.contains(' ') && !p.starts_with(['\'', '"']) {
+            continue;
+        }
+        if out.is_empty() {
+            out = p.to_owned();
+        } else if p.parse::<i64>().is_ok() || p.starts_with(['\'', '"']) {
+            out = format!("{out}[{p}]");
+        } else {
+            out = format!("{out}.{p}");
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[test]
+fn variable_keys_become_expressions() {
+    let w = vec![("self.env".to_string(), None)];
+    assert_eq!(key_expr("Locals/self/partner_id", &w).as_deref(), Some("self.partner_id"));
+    assert_eq!(key_expr("Locals/lines/0/name", &w).as_deref(), Some("lines[0].name"));
+    assert_eq!(key_expr("Locals/vals/'đơn_giá'", &w).as_deref(), Some("vals['đơn_giá']"));
+    assert_eq!(key_expr("Locals/self/special variables/__class__", &w).as_deref(), Some("self.__class__"));
+    assert_eq!(key_expr("#watch0/user", &w).as_deref(), Some("self.env.user"));
+    assert_eq!(key_expr("Locals", &w), None);
+    assert_eq!(key_expr("#watch5/x", &w), None);
 }

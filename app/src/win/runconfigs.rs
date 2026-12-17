@@ -1153,7 +1153,7 @@ impl App {
                             return;
                         }
                     };
-                    self.note_config_started(c); self.archive_run();self.runner.configured(c.name.clone(), jobs, false, self.notify(), &configs, &project);
+                    self.note_config_started(c); self.archive_run();self.runner.configured(c.name.clone(), jobs, true, self.notify(), &configs, &project);
                     self.bottom_tool = Some(Tool::Run);
                     self.console_follow = true;
                 }
@@ -1307,7 +1307,7 @@ impl App {
         self.note_config_started(c); self.archive_run();self.runner.configured(
             c.name.clone(),
             vec![(c.name.clone(), (py, args, cwd, env))],
-            false,
+            true,
             self.notify(),
             std::slice::from_ref(c),
             &project,

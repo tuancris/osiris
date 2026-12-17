@@ -46,6 +46,9 @@ pub enum Action {
     Git(Vec<String>),
     /// The n-th entry of the last Alt+Enter list.
     CodeAction(usize),
+    /// Debugger Watches: add an expression, or remove the n-th watch.
+    AddWatch(String),
+    RemoveWatch(usize),
 }
 
 #[derive(Clone, Debug)]

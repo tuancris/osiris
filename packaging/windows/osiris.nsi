@@ -58,6 +58,7 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM osiris.exe'
+  nsExec::Exec 'schtasks /Delete /TN "Osiris Prewarm" /F'
   Delete "$INSTDIR\osiris.exe"
   Delete "$INSTDIR\osiris_grammars.dll"
   Delete "$INSTDIR\osiris-os.ico"

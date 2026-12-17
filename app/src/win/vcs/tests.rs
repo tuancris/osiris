@@ -183,3 +183,51 @@ fn selected_commit_preserves_staged_and_unicode() {
     assert_eq!(d.right.text, "two\n");
     std::fs::remove_dir_all(p).unwrap()
 }
+
+/// An Odoo-style workspace: the project folder is not a repository, the add-on folders are.
+/// Commit and Git must still reach the stripes, and Git actions must run in the nested repo.
+#[test]
+fn nested_repositories_show_commit_and_git_tools() {
+    use crate::win::app::App;
+    use crate::win::tools::Tool;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let ws = std::env::temp_dir().join(format!("osiris-vcs-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(ws.join("conf")).unwrap();
+    let addon = ws.join("hrm-sonha");
+    std::fs::create_dir_all(&addon).unwrap();
+    for args in [&["init", "-q", "-b", "tuannv"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.invalid"]] {
+        git::git(&addon, args).unwrap();
+    }
+    write(&addon, "__manifest__.py", "{}\n");
+    git::git(&addon, &["add", "."]).unwrap();
+    git::git(&addon, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]).unwrap();
+    write(&addon, "models.py", "x = 1\n");
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), windows::core::w!("STATIC"), windows::core::w!("nested"), WS_POPUP, 0, 0, 1280, 800, None, None, None, None).unwrap();
+        let mut a = App::new(h, crate::win::gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1280.;
+        a.height = 800.;
+        a.open_project(&ws);
+        // The toolbar follows the active file's repository (the temp folder itself may sit in
+        // another checkout, which then is a root too).
+        a.open_file(&addon.join("__manifest__.py"));
+        let t0 = std::time::Instant::now();
+        while a.branch.is_none() && t0.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            a.poll_panels();
+        }
+        assert_eq!(a.branch.as_deref(), Some("tuannv"));
+        assert_eq!(a.vcs_root.as_deref().map(git::norm), Some(git::norm(&addon)));
+        assert!(a.on_stripe(Tool::Commit) && a.on_stripe(Tool::Git));
+        a.paint();
+        assert!(a.hits.iter().any(|(_, h)| *h == crate::win::app::Hit::Stripe(Tool::Commit)));
+        // The branch popup lists the nested repository's branches.
+        let names: Vec<String> = a.branch_menu().iter().map(|m| m.label.clone()).collect();
+        assert!(names.iter().any(|n| n == "tuannv"), "{names:?}");
+        let _ = DestroyWindow(h);
+    }
+    let _ = std::fs::remove_dir_all(&ws);
+}

@@ -1830,10 +1830,22 @@ impl Panel for CommitView {
                                 self.stash_files_for = None;
                             }
                             self.rebuild();
-                            if let Some(r) = self.repos.get(self.primary())
-                                && !r.info.branch.is_empty()
-                            {
-                                a.branch = Some(r.info.branch.clone());
+                            // The toolbar shows the branch of the active file's repository (as IDEA
+                            // does with several roots), else the project's own repository.
+                            let active = a.docs.get(a.active).and_then(|d| d.doc.path.as_ref()).map(|p| git::norm(p));
+                            let owner = active.and_then(|f| {
+                                self.repos.iter().filter(|r| f.starts_with(&format!("{}/", git::norm(&r.root)))).max_by_key(|r| r.root.as_os_str().len())
+                            });
+                            match owner.or_else(|| self.repos.get(self.primary())) {
+                                Some(r) if !r.info.branch.is_empty() => {
+                                    a.branch = Some(r.info.branch.clone());
+                                    a.vcs_root = Some(r.root.clone());
+                                }
+                                Some(_) => {}
+                                None => {
+                                    a.branch = None;
+                                    a.vcs_root = None;
+                                }
                             }
                             a.git_colors.clear();
                             let p = pal(a.theme.dark);

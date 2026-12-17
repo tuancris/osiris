@@ -23,6 +23,8 @@ pub struct Ide {
     pub diags: HashMap<PathBuf, Vec<Diag>>,
     pub comp: Option<Comp>,
     pub hover: Option<Vec<(bool, String)>>,
+    /// Parameter Info shown above the caret while typing a call's arguments.
+    pub signature: Option<lsp::Signature>,
     pub dap: Option<Dap>,
     pub background: Vec<(Dap,Option<(PathBuf,usize)>)>,
     pub breakpoints: Breakpoints,
@@ -117,6 +119,12 @@ impl App {
         self.with_lsp(|l, p, r, c| {l.references(p, r, c);sent=true;});
         if !sent {self.flash("No language server for this file");}
         sent
+    }
+
+    /// Parameter Info (Ctrl+P), or a refresh while it is shown.
+    pub fn parameter_info(&mut self, trigger: Option<char>) {
+        self.lsp_sync();
+        self.with_lsp(|l, p, r, c| l.signature_help(p, r, c, trigger));
     }
 
     pub fn quick_doc(&mut self) {
@@ -227,6 +235,10 @@ impl App {
 
     /// Typed-character hook: refilter or trigger completion.
     pub fn on_typed(&mut self, ch: char) {
+        // Parameter Info opens on `(` and follows `,` / `)` while it is up, like IDEA's auto popup.
+        if ch == '(' && crate::state::options().editor.completion.parameter_info || self.ide.signature.is_some() && matches!(ch, ',' | ')' | '(') {
+            self.parameter_info(Some(ch));
+        }
         if !crate::state::options().editor.completion.auto_popup && self.ide.comp.is_none() {
             self.lsp_sync();
             return;
@@ -312,9 +324,7 @@ impl App {
                         self.refilter_completion();
                     }
                 }
-                lsp::Event::Hover { lines, .. } => {
-                    self.ide.hover = (!lines.is_empty()).then_some(lines);
-                }
+                lsp::Event::Hover { path, pos, lines } => self.hover_answer(&path, pos, lines),
                 lsp::Event::Locations { kind:lsp::LocKind::Definition, items } => {
                     if let Some(l)=items.first(){
                         self.goto(&l.path,l.line as usize,0);
@@ -327,6 +337,11 @@ impl App {
                 }
                 lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
                 lsp::Event::CodeActions(items) => self.show_code_actions(items),
+                lsp::Event::Signature { path, sig } => {
+                    if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&path) {
+                        self.ide.signature = sig;
+                    }
+                }
                 lsp::Event::Message(m) => self.flash(m),
                 lsp::Event::Progress(_) => {}
                 lsp::Event::Exited(m) => self.flash(format!("Language server stopped: {m}")),
@@ -478,6 +493,25 @@ impl App {
         }
     }
 
+    /// Run to Cursor (Alt+F9): continue the paused session up to the caret line of the active file.
+    pub fn run_to_cursor(&mut self) {
+        let Some((path, line)) = self.doc().and_then(|d| Some((d.doc.path.clone()?, d.doc.line_col(d.doc.caret).0))) else { return };
+        let paused = self.ide.dap.as_ref().is_some_and(|d| d.state == crate::model::dap::State::Stopped);
+        if !paused {
+            self.flash("Run to Cursor needs a paused debug session");
+            return;
+        }
+        self.debug_cmd(|d| d.run_to_line(&path, line));
+    }
+
+    /// Stops the foreground debug session only (the Stop button of the Debug tool window).
+    pub fn stop_debug(&mut self) {
+        if let Some(d) = self.ide.dap.as_mut() {
+            d.stop();
+        }
+        self.ide.exec_line = None;
+    }
+
     pub fn debug_cmd(&mut self, f: impl FnOnce(&mut Dap)) {
         if let Some(d) = self.ide.dap.as_mut() {
             f(d);
@@ -505,7 +539,7 @@ impl App {
 
     /// Long-running git commands stream into the terminal.
     pub fn git_stream(&mut self, args: &[&str]) {
-        let Some(p) = self.project.clone() else { return };
+        let Some(p) = self.vcs_root.clone().or_else(|| self.project.clone()) else { return };
         let git = crate::state::get("git.path").unwrap_or_else(|| "git".into());
         self.terminal.start(format!("git {}", args.join(" ")), git.into(), args.iter().map(|s| s.to_string()).collect(), &p, self.notify());
         self.panel::<super::terminal::Terminal,_>(Tool::Terminal,|p,_|p.git_output()); self.bottom_tool = Some(Tool::Terminal);

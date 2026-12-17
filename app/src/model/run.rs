@@ -23,19 +23,132 @@ pub struct Console {
     pub title: String,
     /// Bumped whenever lines are appended, so the view can auto-scroll.
     pub revision: u64,
+    /// Lines ever pushed; with `lines.len()` it gives each line a stable id across trimming and clears.
+    pub pushed: usize,
+    /// ANSI colour runs of lines that had escape codes, by line id (see `line_id`).
+    pub colors: std::collections::HashMap<usize, Vec<Span>>,
+}
+
+/// A colour from an SGR escape: one of the 256 xterm palette entries or 24-bit RGB (RGBA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnsiColor {
+    Index(u8),
+    Rgb(u32),
+}
+
+/// Byte range of a line's text drawn in a colour.
+pub type Span = (usize, usize, AnsiColor);
+
+/// Removes escape sequences (CSI, OSC, two-byte) from `s`, returning the text and its SGR colour runs.
+pub fn strip_ansi(s: &str) -> (String, Vec<Span>) {
+    let mut out = String::with_capacity(s.len());
+    let mut spans: Vec<Span> = Vec::new();
+    let mut fg: Option<AnsiColor> = None;
+    let mut bold = false;
+    let mut start = 0;
+    let b = s.as_bytes();
+    let mut i = 0;
+    let close = |spans: &mut Vec<Span>, fg: Option<AnsiColor>, start: usize, end: usize| {
+        if let Some(c) = fg
+            && end > start
+        {
+            spans.push((start, end, c));
+        }
+    };
+    while i < b.len() {
+        if b[i] != 0x1b {
+            let next = s[i..].find('\x1b').map_or(s.len(), |k| i + k);
+            out.push_str(&s[i..next]);
+            i = next;
+            continue;
+        }
+        match b.get(i + 1) {
+            Some(b'[') => {
+                let mut j = i + 2;
+                while j < b.len() && !(0x40..=0x7e).contains(&b[j]) {
+                    j += 1;
+                }
+                if j < b.len() && b[j] == b'm' {
+                    close(&mut spans, fg, start, out.len());
+                    start = out.len();
+                    let ps: Vec<u32> = s[i + 2..j].split([';', ':']).map(|p| p.parse().unwrap_or(0)).collect();
+                    let mut k = 0;
+                    while k < ps.len() {
+                        match ps[k] {
+                            0 => {
+                                fg = None;
+                                bold = false;
+                            }
+                            1 => {
+                                bold = true;
+                                if let Some(AnsiColor::Index(n)) = fg
+                                    && n < 8
+                                {
+                                    fg = Some(AnsiColor::Index(n + 8));
+                                }
+                            }
+                            22 => bold = false,
+                            n @ 30..=37 => fg = Some(AnsiColor::Index((n - 30) as u8 + if bold { 8 } else { 0 })),
+                            n @ 90..=97 => fg = Some(AnsiColor::Index((n - 90) as u8 + 8)),
+                            39 => fg = None,
+                            38 if ps.get(k + 1) == Some(&5) => {
+                                fg = ps.get(k + 2).map(|&n| AnsiColor::Index(n.min(255) as u8));
+                                k += 2;
+                            }
+                            38 if ps.get(k + 1) == Some(&2) => {
+                                let c = |o: usize| ps.get(k + o).copied().unwrap_or(0).min(255);
+                                fg = Some(AnsiColor::Rgb(c(2) << 24 | c(3) << 16 | c(4) << 8 | 0xff));
+                                k += 4;
+                            }
+                            48 if matches!(ps.get(k + 1), Some(&5)) => k += 2,
+                            48 if matches!(ps.get(k + 1), Some(&2)) => k += 4,
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                }
+                i = (j + 1).min(b.len());
+            }
+            Some(b']') => {
+                // OSC (titles, hyperlinks): ends at BEL or ESC \.
+                let mut j = i + 2;
+                while j < b.len() && b[j] != 0x07 && !(b[j] == 0x1b && b.get(j + 1) == Some(&b'\\')) {
+                    j += 1;
+                }
+                i = if j < b.len() && b[j] == 0x07 { j + 1 } else { (j + 2).min(b.len()) };
+            }
+            Some(_) => i = (i + 2).min(b.len()),
+            None => i += 1,
+        }
+        // Escape sequences are ASCII; `i` stays on a char boundary.
+    }
+    close(&mut spans, fg, start, out.len());
+    (out, spans)
 }
 
 const MAX_LINES: usize = 20_000;
 
 impl Console {
     pub fn push(&mut self, s: Stream, line: String) {
+        let (line, spans) = if line.contains('\x1b') { strip_ansi(&line) } else { (line, Vec::new()) };
+        self.pushed += 1;
+        if !spans.is_empty() {
+            self.colors.insert(self.pushed - 1, spans);
+        }
         self.lines.push((s, line));
         if self.lines.len() > MAX_LINES {
             // Amortize shifting the contiguous log during sustained output.
             let drop = (self.lines.len() - MAX_LINES).max(256);
             self.lines.drain(..drop);
+            let first = self.line_id(0);
+            self.colors.retain(|k, _| *k >= first);
         }
         self.revision += 1;
+    }
+
+    /// Stable id of `lines[i]`, the key of `colors`.
+    pub fn line_id(&self, i: usize) -> usize {
+        self.pushed.saturating_sub(self.lines.len()) + i
     }
 }
 
@@ -62,6 +175,8 @@ impl Runner {
                 pending: 0,
                 title: String::new(),
                 revision: 0,
+                pushed: 0,
+                colors: Default::default(),
             })),
             children: Mutex::new(Vec::new()),
             #[cfg(windows)]
@@ -126,6 +241,16 @@ impl Runner {
         }
     }
 
+    /// True while the running process has an open stdin the console can type into.
+    pub fn accepts_input(&self) -> bool {
+        self.stdin.lock().is_some() && self.is_running()
+    }
+
+    /// Send EOF (Ctrl+D in OpenIDEA's console): closes the process's stdin.
+    pub fn close_stdin(&self) {
+        *self.stdin.lock() = None;
+    }
+
     /// Echoes a line into the console as if typed.
     pub fn echo(&self, s: Stream, line: String) {
         self.console.lock().push(s, line);
@@ -164,6 +289,7 @@ impl Runner {
         {
             let mut c = self.console.lock();
             c.lines.clear();
+            c.colors.clear();
             c.title = title;
             c.generation += 1;
             generation = c.generation;
@@ -395,6 +521,30 @@ pub fn command_for(project: &Path, file: &Path) -> Option<(PathBuf, Vec<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_is_stripped_into_colour_runs() {
+        // Odoo / pytest style: level in colour, reset, then Vietnamese text.
+        let (txt, spans) = strip_ansi("2026 \x1b[1;32mINFO\x1b[0m hrm: Đã tải \x1b[38;5;196mlỗi\x1b[39m xong\x1b]0;title\x07!");
+        assert_eq!(txt, "2026 INFO hrm: Đã tải lỗi xong!");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&txt[spans[0].0..spans[0].1], "INFO");
+        assert_eq!(spans[0].2, AnsiColor::Index(10));
+        assert_eq!(&txt[spans[1].0..spans[1].1], "lỗi");
+        assert_eq!(spans[1].2, AnsiColor::Index(196));
+        let (txt, spans) = strip_ansi("\x1b[38;2;1;2;3mT\x1b[K\x1b[");
+        assert_eq!(txt, "T");
+        assert_eq!(spans, vec![(0, 1, AnsiColor::Rgb(0x010203ff))]);
+        let mut c = Console { lines: vec![], running: false, generation: 0, pending: 0, title: String::new(), revision: 0, pushed: 0, colors: Default::default() };
+        c.push(Stream::Out, "plain".into());
+        c.push(Stream::Err, "\x1b[31mE\x1b[0m".into());
+        assert_eq!(c.lines[1].1, "E");
+        assert!(c.colors.contains_key(&c.line_id(1)) && !c.colors.contains_key(&c.line_id(0)));
+        // A clear from outside keeps ids unique: the next line has no stale colour.
+        c.lines.clear();
+        c.push(Stream::Out, "after".into());
+        assert!(!c.colors.contains_key(&c.line_id(0)));
+    }
 
     #[test]
     fn runs_python_and_reports_exit_code() {

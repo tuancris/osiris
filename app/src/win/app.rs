@@ -95,6 +95,8 @@ pub enum Hit {
     BottomStop,
     Console,
     ConsoleInput,
+    /// The mouse hover popup over the editor (documentation or a debug value).
+    HoverPopup,
     SplitProject,
     SplitBottom,
     StatusCrumb(usize),
@@ -156,6 +158,7 @@ pub enum Drag {
     Panel(Tool),
     Dialog,
     ConsoleThumb { grab: f32 },
+    ConsoleSelect,
     VThumb { y0: f32, s0: f32 },
 }
 
@@ -232,6 +235,9 @@ pub struct App {
     pub tree_anchor: Option<usize>,
     pub tree_scroll: f32,
     pub branch: Option<String>,
+    /// Repository the toolbar branch belongs to; Git actions run there (the project folder may
+    /// only contain repositories). `None` = the project folder.
+    pub vcs_root: Option<PathBuf>,
     pub git_colors:HashMap<PathBuf,u32>,
 
     pub docs: Vec<OpenDoc>,
@@ -289,6 +295,11 @@ pub struct App {
     pub console_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
     pub console_follow: bool,
+    pub console_view: Option<super::console_sel::ConsoleView>,
+    pub console_sel: Option<super::console_sel::ConsoleSel>,
+    /// Line being typed into the running program's stdin from the Run console.
+    pub run_input: String,
+    pub mouse_hover: Option<super::hover::MouseHover>,
 
     pub term_history: Vec<String>,
 
@@ -327,7 +338,7 @@ impl App {
             tree_sel: 0,
             tree_anchor: None,
             tree_scroll: 0.0,
-            branch: None, git_colors: HashMap::new(),
+            branch: None, vcs_root: None, git_colors: HashMap::new(),
             docs: Vec::new(),
             refactor:Default::default(),annotation:None,selected_tabs:Default::default(),split:None,other_rect:R::default(),
             active: 0,
@@ -364,6 +375,10 @@ impl App {
             console_thumb: (0., 0., 0.),
             console_scroll: 0.0,
             console_follow: true,
+            console_view: None,
+            console_sel: None,
+            run_input: String::new(),
+            mouse_hover: None,
 
             term_history: Vec::new(),
             find: None,
@@ -466,10 +481,14 @@ impl App {
         self.docs.clear();
         self.active = 0;
         self.branch = read_branch(&dir);
+        self.vcs_root = None;
         self.git_colors.clear();
         self.panels.remove(&Tool::Commit);
         self.panels.remove(&Tool::Git);
-        if self.branch.is_some(){self.with_panel(Tool::Commit,|p,a|p.opened(a));}
+        // Always look for repositories in the background: the project folder itself may not be
+        // one while folders below it are (e.g. an Odoo workspace holding several add-on repos).
+        // The first status result sets `branch`, which puts Commit and Git on the stripes.
+        self.with_panel(Tool::Commit,|p,a|p.opened(a));
         self.left_tool = Some(Tool::Project);
         self.focus = Focus::Tree;
         self.refresh_rows();
@@ -784,7 +803,7 @@ impl App {
         };
         let title = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let cwd = if file.file_name().is_some_and(|n| n == "odoo-bin") { file.parent().unwrap_or(&project).to_path_buf() } else { project.clone() };
-        self.archive_run();self.runner.start(title, prog, args, &cwd, self.notify());
+        self.archive_run();self.runner.start_opts(title, prog, args, &cwd, &[], true, self.notify());
         self.bottom_tool = Some(Tool::Run);
         self.console_follow = true;
     }

@@ -49,6 +49,11 @@ fn on_light(c:u32)->u32{
     let [r,g,b,a]=c.to_be_bytes();
     if (r as u32*3+g as u32*6+b as u32)>2150{u32::from_be_bytes([r/3,g/3,b/3,a])}else{c}
 }
+/// Colour of an ANSI run in a Run/Debug console, adjusted for light themes like the terminal's.
+pub fn ansi_color(c: crate::model::run::AnsiColor, dark: bool) -> u32 {
+    let v = match c { crate::model::run::AnsiColor::Index(n) => ansi(n as usize), crate::model::run::AnsiColor::Rgb(v) => v };
+    if dark { v } else { on_light(v) }
+}
 fn ansi(n:usize)->u32{
     const BASE:[u32;16]=[0x202124ff,0xe74856ff,0x43b85bff,0xe5c07bff,0x5294e2ff,0xbc72daff,0x35bfc4ff,0xccccccff,
     0x858585ff,0xff6961ff,0x79d670ff,0xffdf80ff,0x78acffff,0xe896ffff,0x61d6d6ff,0xffffffff];
@@ -648,7 +653,8 @@ impl Panel for Terminal {
         self.size = (cols, rows);
         if self.git {
             let con = a.terminal.console.clone();
-            a.paint_console(r, &con.lock().lines, None)
+            let c = con.lock();
+            a.paint_console(r, &c.lines, None, Some((&c.colors, c.line_id(0))))
         } else if let Some(tab) = self.tabs.get_mut(self.active) {
             match &mut tab.state {
                 State::Ready(tab) => {

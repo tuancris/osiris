@@ -130,7 +130,7 @@ fn commit_menu_runs_git_on_the_row() {
 }
 impl LogView {
     fn request(&mut self, a: &App, f: impl FnOnce(&Path) -> Res<Answer> + Send + 'static) {
-        let Some(p) = a.project.clone() else { return };
+        let Some(p) = a.vcs_root.clone().or_else(|| a.project.clone()) else { return };
         let notify = a.notify();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);

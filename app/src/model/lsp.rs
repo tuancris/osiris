@@ -293,6 +293,8 @@ pub enum Event {
     Edits { label: String, files: Vec<FileEdits> },
     /// Quick fixes and refactorings offered at a position (Alt+Enter).
     CodeActions(Vec<CodeAction>),
+    /// Parameter info at a position; `None` when the caret is not inside a call.
+    Signature { path: PathBuf, sig: Option<Signature> },
     Message(String),
     Progress(Option<String>),
     Exited(String),
@@ -309,6 +311,7 @@ enum Req {
     Calls { token: u64, prepare: bool },
     Edits { label: String, path: Option<PathBuf> },
     CodeActions,
+    Signature { path: PathBuf },
     Ignore,
 }
 
@@ -467,6 +470,7 @@ impl Lsp {
                         "contextSupport": true
                     },
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
+                    "signatureHelp": { "signatureInformation": { "documentationFormat": ["plaintext", "markdown"], "parameterInformation": { "labelOffsetSupport": true }, "activeParameterSupport": true }, "contextSupport": true },
                     "definition": { "linkSupport": true },
                     "references": {},
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
@@ -563,6 +567,16 @@ impl Lsp {
     pub fn hover(&mut self, path: &Path, rope: &Rope, pos: usize) {
         let p = Self::pos_params(path, rope, pos);
         self.request_raw("textDocument/hover", p, Req::Hover { path: path.to_path_buf(), pos }, false);
+    }
+
+    /// Parameter Info (Ctrl+P, or typing `(` / `,`).
+    pub fn signature_help(&mut self, path: &Path, rope: &Rope, pos: usize, trigger: Option<char>) {
+        let mut p = Self::pos_params(path, rope, pos);
+        p["context"] = match trigger {
+            Some(c) => json!({ "triggerKind": 2, "triggerCharacter": c.to_string(), "isRetrigger": false }),
+            None => json!({ "triggerKind": 1, "isRetrigger": false }),
+        };
+        self.request_raw("textDocument/signatureHelp", p, Req::Signature { path: path.to_path_buf() }, false);
     }
 
     pub fn definition(&mut self, path: &Path, rope: &Rope, pos: usize) {
@@ -705,6 +719,7 @@ impl Lsp {
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
                             Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
                             Req::CodeActions => out.push(Event::CodeActions(Vec::new())),
+                            Req::Signature { path } => out.push(Event::Signature { path, sig: None }),
                             Req::Calls { token, prepare } => out.push(Event::NavError { what: if prepare { "textDocument/prepareCallHierarchy" } else { "callHierarchy/incomingCalls" }, token, message }),
                             _ => {}
                         }
@@ -839,6 +854,7 @@ impl Lsp {
                 out.push(Event::Workspace(query,items));
             }
             Req::Symbols { path } => out.push(Event::Symbols { path, items: parse_symbols(&r) }),
+            Req::Signature { path } => out.push(Event::Signature { path, sig: parse_signature(&r) }),
             Req::HoverDoc { path, pos } => {
                 let lines = hover_lines(r.get("contents").unwrap_or(&Value::Null));
                 out.push(Event::HoverDoc { path, pos, lines });
@@ -1030,6 +1046,70 @@ fn parse_completion(v: &Value) -> Completion {
 
 /// Hover contents (MarkupContent, MarkedString or an array of them) as display
 /// lines; `true` marks code.
+/// One signature of a Parameter Info answer: its label, the byte range of each parameter in it,
+/// the active parameter and the first paragraph of its documentation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    pub label: String,
+    pub params: Vec<(usize, usize)>,
+    pub active: Option<usize>,
+    pub doc: String,
+    /// "1/3" when the server offers overloads.
+    pub overloads: (usize, usize),
+}
+
+/// The active signature of a `SignatureHelp` result.
+pub fn parse_signature(v: &Value) -> Option<Signature> {
+    let sigs = v.get("signatures")?.as_array()?;
+    if sigs.is_empty() {
+        return None;
+    }
+    let k = v.get("activeSignature").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let k = k.min(sigs.len() - 1);
+    let s = &sigs[k];
+    let label = s.get("label")?.as_str()?.to_owned();
+    let utf16_to_byte = |u: u64| -> usize {
+        let mut n = 0u64;
+        for (i, c) in label.char_indices() {
+            if n >= u {
+                return i;
+            }
+            n += c.len_utf16() as u64;
+        }
+        label.len()
+    };
+    let mut from = 0;
+    let params = s
+        .get("parameters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| match p.get("label")? {
+            Value::String(t) => {
+                // A string label is a substring of the signature label; search left to right.
+                let at = label[from..].find(t.as_str()).map(|i| from + i)?;
+                from = at + t.len();
+                Some((at, at + t.len()))
+            }
+            Value::Array(a) => {
+                let (x, y) = (a.first()?.as_u64()?, a.get(1)?.as_u64()?);
+                Some((utf16_to_byte(x), utf16_to_byte(y)))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let active = s.get("activeParameter").or_else(|| v.get("activeParameter")).and_then(Value::as_u64).map(|a| a as usize).filter(|a| *a < params.len());
+    let doc = s
+        .get("documentation")
+        .map(|d| match d {
+            Value::String(t) => t.clone(),
+            d => d.get("value").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        })
+        .unwrap_or_default();
+    let doc = doc.split("\n\n").next().unwrap_or_default().trim().chars().take(300).collect();
+    Some(Signature { label, params, active, doc, overloads: (k + 1, sigs.len()) })
+}
+
 pub fn hover_lines(c: &Value) -> Vec<(bool, String)> {
     let mut out: Vec<(bool, String)> = Vec::new();
     let mut push_md = |text: &str, out: &mut Vec<(bool, String)>| {
@@ -1165,6 +1245,24 @@ mod tests {
         assert_eq!(strip_snippet("print(${1:value})$0"), "print(value)");
         assert_eq!(strip_snippet("foo($1, ${2})"), "foo(, )");
         assert_eq!(strip_snippet("a\\$b"), "a$b");
+    }
+
+    #[test]
+    fn signature_help_offsets_and_strings() {
+        let v = json!({ "activeSignature": 0, "activeParameter": 1, "signatures": [{
+            "label": "create(self, vals_list: list[dict], đơn: int = 0) -> Self",
+            "documentation": { "kind": "markdown", "value": "Create records.\n\nMore text" },
+            "parameters": [{ "label": "self" }, { "label": [13, 34] }, { "label": "đơn: int = 0" }]
+        }]});
+        let s = parse_signature(&v).unwrap();
+        assert_eq!(&s.label[s.params[0].0..s.params[0].1], "self");
+        assert_eq!(&s.label[s.params[1].0..s.params[1].1], "vals_list: list[dict]");
+        assert_eq!(&s.label[s.params[2].0..s.params[2].1], "đơn: int = 0");
+        assert_eq!(s.active, Some(1));
+        assert_eq!(s.doc, "Create records.");
+        assert_eq!(s.overloads, (1, 1));
+        assert_eq!(parse_signature(&json!({ "signatures": [] })), None);
+        assert_eq!(parse_signature(&Value::Null), None);
     }
 
     #[test]

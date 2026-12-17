@@ -152,6 +152,10 @@ impl App {
                 }
                 return true;
             }
+            Drag::ConsoleSelect => {
+                self.console_drag(x, y);
+                return true;
+            }
             Drag::VThumb { y0, s0 } => {
                 let body = self.editor_rect;
                 let lines = self.doc().map(|d| d.doc.row_count()).unwrap_or(1) as f32;
@@ -174,11 +178,12 @@ impl App {
             // Start the shell while the pointer travels to the click.
             self.panel::<super::terminal::Terminal, _>(Tool::Terminal, |t, a| t.prewarm(a));
         }
+        let hover_changed = self.hover_track(x, y, h == Some(Hit::EditorText));
         if h != self.hover || header_hover_changed {
             self.hover = h;
             return true;
         }
-        false
+        hover_changed
     }
 
     /// Returns a command the window must run outside the borrow (dialogs, menus).
@@ -189,6 +194,8 @@ impl App {
         self.last_click = (now, x, y, clicks);
         let h = self.hit_at(x, y);
         self.pressed = h;
+        self.mouse_hover = None;
+        self.ide.signature = None;
         if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(..) | Hit::MenuArea(_))) {
             // A click outside closes the menu and does nothing else.
             self.menu = None;
@@ -332,8 +339,8 @@ impl App {
                 self.focus = if self.agent_page().is_some() { Focus::Panel(Tool::Agents) } else { Focus::Editor };
                 self.refresh_title();
             }
-            Some(Hit::ConsoleInput) => self.focus = Focus::Console,
-            Some(Hit::Console) => self.focus = Focus::Console,
+            Some(Hit::ConsoleInput) => self.console_press(x, y, clicks, mods().shift),
+            Some(Hit::Console) => self.console_press(x, y, clicks, mods().shift),
             Some(Hit::PopupRow(i)) => {
                 if let Some(p) = self.popup.as_mut() {
                     p.selected = i;
@@ -378,7 +385,7 @@ impl App {
             Some(Hit::RunPage(i))=>self.run_page=i,
             Some(Hit::RunTab(i))=>self.select_run_tab(i),
 
-            Some(Hit::DebugButton(i))=>return Command::Action(Action::Cmd(["debug.over","debug.into","debug.out","debug.resume"][i])),
+            Some(Hit::DebugButton(i))=>return Command::Action(Action::Cmd(super::paint::DEBUG_BUTTONS[i].1)),
             Some(Hit::MenuItem(d, i)) => {
                 if let Some(a) = self.menu_click(d, i as usize) {
                     return Command::Action(a);
@@ -500,6 +507,7 @@ impl App {
     }
 
     pub fn on_wheel(&mut self, x: f32, y: f32, delta: f32, horizontal: bool) {
+        self.mouse_hover = None;
         let lines = -delta / 120.0 * 3.0;
         if self.menu.is_some() {
             return;
@@ -627,6 +635,7 @@ impl App {
         let mut m = mods();
         let mut key = VIRTUAL_KEY(vk);
         self.caret_on = true;
+        self.mouse_hover = None;
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
                 return (Command::None, true);
@@ -815,6 +824,10 @@ impl App {
                 self.debug_cmd(|d| d.step_out());
                 return (Command::Repaint, true);
             }
+            (false, false, true, VK_F9) if self.ide.dap.is_some() => {
+                self.run_to_cursor();
+                return (Command::Repaint, true);
+            }
             (false, false, true, VK_F8) if !self.docs.is_empty() || self.ide.dap.is_some() => {
                 self.evaluate_dialog(false);
                 return (Command::Repaint, true);
@@ -871,6 +884,10 @@ impl App {
                 self.show_tool(Tool::Structure);
                 return (Command::Repaint, true);
             }
+            (true, false, false, VK_P) if self.focus == Focus::Editor && !self.docs.is_empty() => {
+                self.parameter_info(None);
+                return (Command::Repaint, true);
+            }
             (true, false, false, VK_Q) if self.focus == Focus::Editor => {
                 self.quick_doc();
                 return (Command::Repaint, true);
@@ -924,7 +941,12 @@ impl App {
                 return (Command::Repaint, true);
             }
             (false, false, false, VK_ESCAPE) if self.focus != Focus::Popup && self.focus != Focus::Find => {
-                if self.find.is_some() {
+                // An editor popup (completion, Parameter Info, documentation) closes first.
+                if self.focus == Focus::Editor && (self.ide.comp.is_some() || self.ide.signature.is_some() || self.ide.hover.is_some()) {
+                    self.ide.comp = None;
+                    self.ide.signature = None;
+                    self.ide.hover = None;
+                } else if self.find.is_some() {
                     self.find = None;
                 } else if !self.docs.is_empty() {
                     self.focus = Focus::Editor;
@@ -958,6 +980,9 @@ impl App {
         if key == VK_ESCAPE {
             self.ide.hover = None;
         }
+        if self.ide.signature.is_some() && matches!(key, VK_ESCAPE | VK_UP | VK_DOWN | VK_RETURN | VK_PRIOR | VK_NEXT) {
+            self.ide.signature = None;
+        }
         if let Focus::Panel(t) = self.focus {
             let used = self.with_panel(t, |p, app| p.key(app, vk, &m)).unwrap_or(false);
             if !used && key == VK_ESCAPE {
@@ -979,10 +1004,13 @@ impl App {
             Focus::Popup => self.key_popup(key),
             Focus::Find => self.key_find(key, &m),
             Focus::Tree => self.key_tree(key, &m),
-            Focus::Console => false,
+            Focus::Console => self.key_console(key, m.ctrl),
             Focus::Editor => {
                 let v = self.doc().map(|d| d.doc.version);
                 let r = self.key_editor(key, &m);
+                if self.ide.signature.is_some() && matches!(key, VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_BACK | VK_DELETE) {
+                    self.parameter_info(None);
+                }
                 if self.doc().map(|d| d.doc.version) != v {
                     if key == VK_BACK && self.ide.comp.is_some() {
                         self.refilter_completion();
@@ -1251,7 +1279,7 @@ impl App {
             Focus::Find => {
                 self.char_find(ch);
             }
-            Focus::Console => return false,
+            Focus::Console => return self.console_char(ch),
             Focus::Tree => {
                 // Speed search: jump to the next row starting with the typed letter.
                 let lc = ch.to_lowercase().next().unwrap_or(ch);

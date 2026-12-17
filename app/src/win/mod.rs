@@ -4,6 +4,8 @@
 mod actions;
 pub(crate) mod agents;
 mod app;
+mod console_sel;
+mod hover;
 pub(crate) mod debugtools;
 mod dialogs;
 mod find;
@@ -16,6 +18,7 @@ mod menu;
 mod paint;
 mod panel;
 mod panels;
+mod prewarm;
 mod runconfigs;
 mod runchooser;
 mod typepicker;
@@ -201,6 +204,7 @@ pub fn run(initial: Option<PathBuf>) {
             }
             update::auto_check(app);
         });
+        prewarm::ensure();
         invalidate(hwnd);
 
         let mut msg = MSG::default();
@@ -331,6 +335,7 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
                 a.docs.clear();
                 a.active = 0;
                 a.branch = None;
+                a.vcs_root = None;
                 a.right_tool = None;
                 a.bottom_tool = None;
                 crate::state::set("project", "");
@@ -733,6 +738,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     TIMER_HIGHLIGHT => {
                         let _ = KillTimer(Some(hwnd), TIMER_HIGHLIGHT);
                         with_app(|a| a.rehighlight());
+                    }
+                    hover::TIMER_HOVER => {
+                        let _ = KillTimer(Some(hwnd), hover::TIMER_HOVER);
+                        with_app(|a| a.hover_fire());
                     }
                     _ => {}
                 }
