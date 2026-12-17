@@ -211,7 +211,7 @@ impl App {
             .flatten();
     }
 
-    fn typing_into_run(&self) -> bool {
+    pub(super) fn typing_into_run(&self) -> bool {
         self.bottom_tool == Some(Tool::Run) && self.run_tab == 0 && self.runner.accepts_input()
     }
 

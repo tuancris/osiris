@@ -1008,7 +1008,7 @@ impl App {
                     let lines=lines.clone();self.paint_console(body,&lines,None,None);
                 }else{
                     let console = self.runner.console.clone();
-                    let input = self.runner.accepts_input().then(|| self.run_input.clone());
+                    let input = self.typing_into_run().then(|| self.run_input.clone());
                     let c=console.lock();
                     self.paint_console(body, &c.lines, input.as_deref(), Some((&c.colors, c.line_id(0))));
                 }
@@ -1049,7 +1049,8 @@ impl App {
     pub fn paint_console(&mut self, body: R, lines: &[(Stream, String)], input: Option<&str>, colors: Option<(&std::collections::HashMap<usize, Vec<crate::model::run::Span>>, usize)>) {
         let t = self.theme;
         let lh = 20.0;
-        let total = lines.len() + input.is_some() as usize;
+        let pending_input = input.filter(|text| !text.is_empty());
+        let total = lines.len() + pending_input.is_some() as usize;
         let content = total as f32 * lh + 8.0;
         let max_scroll = (content - body.h).max(0.0);
         if self.console_follow {
@@ -1061,7 +1062,7 @@ impl App {
         let first = (self.console_scroll / lh) as usize;
         let n = (body.h / lh) as usize + 2;
         let mut dx=0.;
-        if self.bottom_tool==Some(Tool::Run) && input.is_none() && self.run_horizontal>0. {
+        if self.bottom_tool==Some(Tool::Run) && self.run_horizontal>0. {
             let longest=lines.iter().skip(first).take(n).map(|(_,line)|self.gfx.measure(line,Font::Code)).fold(0.,f32::max);
             self.run_horizontal=self.run_horizontal.min((longest-body.w+32.).max(0.));
             dx=self.run_horizontal;
@@ -1112,12 +1113,12 @@ impl App {
                     self.gfx.fill(R::new(lr.x, y + lh - 3.0, lr.w, 1.0), t.link);
                     links.push((lr, (l.path, l.line)));
                 }
-            } else if let Some(inp) = input {
-                let prompt = format!("> {inp}");
-                self.gfx.text(&prompt, r, Font::Code, t.fg_strong, Align::Left);
+            } else if let Some(text) = pending_input {
+                let input_rect = R::new(body.x + 12.0, y, body.w - 24.0, lh);
+                self.gfx.text(text, input_rect, Font::Code, t.fg_strong, Align::Left);
                 if self.focus == Focus::Console && self.caret_on {
-                    let w = self.gfx.measure(&prompt, Font::Code);
-                    self.gfx.fill(R::new(r.x + w, y + 2.0, 2.0, lh - 4.0), t.caret);
+                    let w = self.gfx.measure(text, Font::Code);
+                    self.gfx.fill(R::new(input_rect.x + w, y + 2.0, 2.0, lh - 4.0), t.caret);
                 }
             }
         }
