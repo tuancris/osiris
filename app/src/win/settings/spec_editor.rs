@@ -947,17 +947,17 @@ pub static PAGES: &[Page] = &[
                 title: "",
                 opts: &[
                     Toggle { key: "editor.onlyMonospacedFonts", label: "Show only monospaced fonts", hint: "", children: &[] },
-                    Number { key: "editor.fontSize", label: "Size", hint: "", min: 6.0, max: 72.0, integer: false, unit: "px" },
-                    Number { key: "editor.lineHeight", label: "Line height", hint: "", min: 8.0, max: 120.0, integer: false, unit: "px" },
+                    Number { key: "editor.fontSize", label: "Size:", hint: "", min: 6.0, max: 72.0, integer: false, unit: "px" },
+                    Number { key: "editor.lineHeight", label: "Line height:", hint: "", min: 8.0, max: 120.0, integer: false, unit: "px" },
                     Toggle { key: "editor.ligatures", label: "Enable ligatures", hint: "", children: &[] },
                 ],
             },
             Section {
                 title: "Typography Settings",
                 opts: &[
-                    Select { key: "editor.fontWeight", label: "Main font weight", hint: "", options: FONT_WEIGHTS },
-                    Select { key: "editor.boldFontWeight", label: "Bold font weight", hint: "Used wherever the color scheme shows text in bold", options: FONT_WEIGHTS },
-                    Text { key: "editor.fallbackFont", label: "Fallback font", hint: "For symbols not supported by the main font", placeholder: "" },
+                    Select { key: "editor.fontWeight", label: "Main font weight:", hint: "", options: FONT_WEIGHTS },
+                    Select { key: "editor.boldFontWeight", label: "Bold font weight:", hint: "Used wherever the color scheme shows text in bold", options: FONT_WEIGHTS },
+                    Text { key: "editor.fallbackFont", label: "Fallback font:", hint: "For symbols not supported by the main font", placeholder: "" },
                 ],
             },
         ],

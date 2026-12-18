@@ -52,12 +52,16 @@ impl App {
             MenuItem::sep(),
             MenuItem::sub(
                 "Theme",
-                vec![
-                    m("Islands Light", Action::Theme("light".into())).checked(!dark),
-                    m("Islands Dark", Action::Theme("dark".into())).checked(dark),
-                    MenuItem::sep(),
-                    m("Sync with OS", Action::Theme("system".into())).checked(crate::state::get("theme").as_deref() == Some("system")),
-                ],
+                    {
+                        // OpenIDEA's Theme submenu: the built-in themes, then Appearance settings.
+                        let cur = crate::state::get("theme").unwrap_or_else(|| "light".into());
+                        let _ = dark;
+                        let mut v: Vec<MenuItem> = crate::theme::Theme::BUILTIN.iter()
+                            .map(|(id, label)| m(*label, Action::Theme((*id).into())).checked(cur == *id)).collect();
+                        v.push(MenuItem::sep());
+                        v.push(m("Appearance…", Action::Settings(Some("Appearance".into()))).icon(icons::APPEARANCE));
+                        v
+                    },
             ),
             MenuItem::sub(
                 "Keymap",
@@ -1013,14 +1017,9 @@ impl App {
     }
 
     pub fn set_theme(&mut self, name: &str) {
-        let dark = match name {
-            "dark" => true,
-            "light" => false,
-            _ => crate::theme::system_dark(),
-        };
         crate::state::set("theme", name);
-        self.theme = if dark { crate::theme::Theme::DARK } else { crate::theme::Theme::LIGHT };
-        super::set_dark_frame(self.hwnd, dark);
+        self.theme = crate::theme::Theme::by_id(name);
+        super::set_dark_frame(self.hwnd, self.theme.dark);
     }
 
     pub fn toggle_view_mode(&mut self, mode: &str) {

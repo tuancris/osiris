@@ -147,7 +147,9 @@ impl App {
             self.paint_tool(r, tool);
             self.hit(R::new(r.x - GAP, r.y, GAP, r.h), Hit::SplitRight);
         }
+        self.gfx.set_text_aa(&crate::state::options().appearance.editor_antialiasing);
         self.paint_editor(lay.editor);
+        self.gfx.set_text_aa(&crate::state::options().appearance.ide_antialiasing);
         if let Some(r) = lay.bottom {
             self.paint_bottom(r);
             self.hit(R::new(r.x, r.y - GAP, r.w, GAP), Hit::SplitBottom);
@@ -267,20 +269,26 @@ impl App {
         let widget=self.run_widget();
         let title=widget.as_ref().map(|w|w.0.clone()).unwrap_or_else(||self.run_title());
         let running=self.run_live(&title);
-        let any_run=running;
-        rx -= 40.;
-        let dr = R::new(rx, by, 30., 30.);
-        self.button_bg(dr, Hit::Debug, 6.);
-        self.gfx.icon(icons::DEBUG, dark, rx+7.,by+7.,16.);
-        self.hit(dr,Hit::Debug);
-        if any_run {
-            rx -= 44.;
+        // RunWidget.tsx: Run + Debug (or Rerun while running), Stop while running, then More Actions.
+        rx -= 34.;
+        let mr = R::new(rx, by, 30., 30.);
+        self.button_bg(mr, Hit::RunWidgetMore, 6.);
+        self.gfx.icon(icons::MORE_V, dark, rx+7., by+7., 16.);
+        self.hit(mr, Hit::RunWidgetMore);
+        if running {
+            rx -= 36.;
             let st=R::new(rx,by,30.,30.);
             self.gfx.fill_round(st,6.,t.danger);
             self.gfx.stroke_round(R::new(rx+8.5,by+8.5,13.,13.),2.,0xffffffff,1.4);
             self.hit(st,Hit::Stop);
+        } else {
+            rx -= 36.;
+            let dr = R::new(rx, by, 30., 30.);
+            self.button_bg(dr, Hit::Debug, 6.);
+            self.gfx.icon(icons::DEBUG, dark, rx+7.,by+7.,16.);
+            self.hit(dr,Hit::Debug);
         }
-        rx -= 44.;
+        rx -= 36.;
         let rr=R::new(rx,by,30.,30.);
         if running {
             self.gfx.fill_round(rr,6.,t.success);
@@ -395,11 +403,17 @@ impl App {
         if !custom {
             let title = tool.title();
             let tw = self.gfx.measure(title, Font::Ui13Bold);
-            let tr = R::new(r.x + 8.0, r.y + 8.5, tw + 8.0 + 16.0, 24.0);
-            self.button_bg(tr, Hit::PanelHeader(tool), 4.0);
-            self.gfx.text(title, R::new(tr.x + 4.0, tr.y, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-            self.gfx.icon(icons::CHEVRON_DOWN, t.dark, tr.x + 4.0 + tw + 2.0, tr.y + 6.0, 12.0);
-            self.hit(tr, Hit::PanelHeader(tool));
+            // OpenIDEA shows the title chevron only for tool windows with a title menu; Run and Debug have none.
+            if matches!(tool, Tool::Run | Tool::Debug) {
+                self.gfx.text(title, R::new(r.x + 12.0, r.y + 8.5, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+                self.hit(R::new(r.x + 8.0, r.y + 8.5, tw + 8.0, 24.0), Hit::PanelHeader(tool));
+            } else {
+                let tr = R::new(r.x + 8.0, r.y + 8.5, tw + 8.0 + 16.0, 24.0);
+                self.button_bg(tr, Hit::PanelHeader(tool), 4.0);
+                self.gfx.text(title, R::new(tr.x + 4.0, tr.y, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
+                self.gfx.icon(icons::CHEVRON_DOWN, t.dark, tr.x + 4.0 + tw + 2.0, tr.y + 6.0, 12.0);
+                self.hit(tr, Hit::PanelHeader(tool));
+            }
         }
         // Header actions fade in on hover, like the original.
         let inside = r.contains(self.mouse.0, self.mouse.1) && self.mouse.1 < r.y + HEADER_H;
@@ -969,17 +983,18 @@ impl App {
                                 (c.title.clone(),c.running)
                             } else {(self.past_runs[i-live-1].0.clone(),false)};
                         let w=(self.gfx.measure(&label,Font::Ui13)+55.).min(space/visible as f32).min(240.)-4.;
-                        let tab=R::new(x,r.y+(HEADER_H-22.)/2.,w,22.);
+                        // Islands tab pill (Tabs.module.css): the selected one is filled and outlined.
+                        let _ = active;
+                        let tab=R::new(x,r.y+(HEADER_H-28.)/2.,w,28.);
                         let h=Hit::RunTab(i);
                         if self.run_tab==i {
-                            self.gfx.fill_round(tab,5.,t.tab_selected_inactive);
-                            self.gfx.stroke_round(tab,5.,t.border,1.);
-                        } else { self.button_bg(tab,h,5.); }
-                        self.gfx.icon(icons::RUN,t.dark,x+6.,tab.y+4.,14.);
-                        if active {self.gfx.fill_round(R::new(x+16.,tab.y+2.,6.,6.),3.,t.success);}
-                        self.gfx.text(&label,R::new(x+24.,tab.y,w-46.,22.),Font::Ui13,if self.run_tab==i{t.fg_strong}else{t.fg_muted},Align::Left);
+                            self.gfx.fill_round(tab,6.,t.tab_selected_inactive);
+                            self.gfx.stroke_round(tab,6.,t.tab_border_inactive,1.);
+                        } else { self.button_bg(tab,h,6.); }
+                        self.gfx.icon(icons::RUN,t.dark,x+8.,tab.y+6.,16.);
+                        self.gfx.text(&label,R::new(x+28.,tab.y,w-50.,28.),Font::Ui13,t.fg,Align::Left);
                         self.hit(tab,h);
-                        let close=R::new(tab.r()-20.,tab.y+2.,18.,18.);
+                        let close=R::new(tab.r()-22.,tab.y+5.,18.,18.);
                         self.button_bg(close,Hit::CloseRun(i),4.);
                         self.gfx.icon(icons::CLOSE,t.dark,close.x+3.,close.y+3.,12.);
                         self.hit(close,Hit::CloseRun(i));
@@ -987,20 +1002,30 @@ impl App {
                     }
                 }
                 self.gfx.fill(R::new(r.x,r.y+HEADER_H-1.,r.w,1.),t.border);
-                let bar=if r.h>HEADER_H+48. && !title.is_empty(){30.}else{0.};
+                let bar=if r.h>HEADER_H+48. && !title.is_empty(){32.}else{0.};
                 if bar>0. {
-                    let mut x=r.x+4.;
-                    for (h,ic) in [(Hit::BottomRerun,icons::RERUN),(Hit::BottomStop,icons::STOP),
-                                   (Hit::RunTop,icons::CHEVRON_UP),(Hit::RunFollow,icons::CHEVRON_DOWN),(Hit::ClearRun,icons::DELETE)] {
-                        if x+24.>r.r(){break}
-                        let b=R::new(x,r.y+HEADER_H+3.,24.,24.);
-                        if h==Hit::RunFollow && self.console_follow {self.gfx.fill_round(b,6.,t.tab_selected);}
-                        if h!=Hit::BottomStop || (running && self.run_tab==0) {
-                            self.button_bg(b,h,6.);
-                            self.hit(b,h);
+                    // RunView.tsx toolbar: lifecycle | find, stack trace, scroll to end, clear | more.
+                    let mut x=r.x+8.;
+                    let live_tab=self.run_tab==0 || self.run_tab<=self.sessions.len();
+                    let stoppable=running && self.run_tab==0;
+                    let groups:[&[(Hit,crate::icons::Icon,bool,bool)];3]=[
+                        &[(Hit::BottomRerun,icons::RERUN,true,false),(Hit::BottomStop,icons::STOP,stoppable,false),(Hit::RunDebug,icons::DEBUG,live_tab,false)],
+                        &[(Hit::RunStep(false),icons::ARROW_UP,true,false),(Hit::RunStep(true),icons::ARROW_DOWN,true,false),
+                          (Hit::RunFollow,icons::SCROLL_TO_END,true,self.console_follow),(Hit::ClearRun,icons::DELETE,true,false)],
+                        &[(Hit::RunMore,icons::MORE_H,true,false)],
+                    ];
+                    let y=r.y+HEADER_H+4.;
+                    'groups: for (gi,group) in groups.iter().enumerate() {
+                        if gi>0 { x+=10.; }
+                        for &(h,ic,enabled,pressed) in group.iter() {
+                            if x+26.>r.r(){break 'groups}
+                            let b=R::new(x,y,26.,26.);
+                            if pressed {self.gfx.fill_round(b,6.,t.toolbar_pressed);}
+                            if enabled { self.button_bg(b,h,6.); self.hit(b,h); }
+                            self.gfx.icon(ic,t.dark,x+5.,y+5.,16.);
+                            if !enabled { self.gfx.fill(R::new(x+4.,y+4.,18.,18.),(t.island&0xffffff00)|0x99); }
+                            x+=30.;
                         }
-                        self.gfx.icon(ic,t.dark,x+4.,b.y+4.,16.);
-                        x+=28.;
                     }
                 }
                 let body=R::new(r.x,r.y+HEADER_H+bar,r.w,(r.h-HEADER_H-bar-4.).max(0.));

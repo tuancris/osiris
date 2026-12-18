@@ -162,13 +162,12 @@ pub fn run(initial: Option<PathBuf>) {
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
         let dpi = GetDpiForWindow(hwnd) as f32;
         let gfx = gfx::Gfx::new(hwnd, dpi).expect("Direct2D");
-        let dark = match crate::state::get("theme").as_deref() {
-            Some("dark") => true,
-            Some("system") => crate::theme::system_dark(),
-            _ => false, // Islands Light is the default, as in the original.
-        };
+        // Islands Light is the default, as in the original.
+        let theme_id = crate::state::get("theme").unwrap_or_else(|| "light".into());
+        let dark = crate::theme::Theme::by_id(&theme_id).dark;
         crate::state::load_options(None);
         let mut app = App::new(hwnd, gfx, dark);
+        app.theme = crate::theme::Theme::by_id(&theme_id);
         app.apply_editor_font();
         set_dark_frame(hwnd, dark);
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -1120,5 +1119,89 @@ fn agents_window_flow() {
         agents::hub::shutdown();
         drop(a);
         let _=DestroyWindow(h);
+    }
+}
+
+/// Parity with OpenIDEA's look: bundled faces, the five built-in themes, the Run tool window
+/// toolbar and Up / Down the Stack Trace, and the Odoo manifest's file icon.
+#[test]
+fn openidea_look_parity() {
+    use tools::Tool;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris parity test"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        a.gfx.resize(1440, 900);
+        // Inter and JetBrains Mono come with the app even when Windows lacks them.
+        assert!(a.gfx.has_family("Inter"), "bundled Inter");
+        assert!(a.gfx.has_family("JetBrains Mono"), "bundled JetBrains Mono");
+        a.gfx.set_code_font("JetBrains Mono", 13.0, 22.0 / 13.0);
+        assert!((a.gfx.char_w - 7.8).abs() < 0.05, "JetBrains Mono advance at 13px, got {}", a.gfx.char_w);
+        // __manifest__.py is a Python file, as in OpenIDEA.
+        assert!(std::ptr::eq(crate::icons::for_file("__manifest__.py").light, crate::icons::for_file("models.py").light));
+        // Theme menu: the five built-in themes, then Appearance….
+        let menu = a.settings_menu();
+        let theme = menu.iter().find(|i| i.label == "Theme").expect("Theme submenu");
+        let labels: Vec<&str> = theme.children.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Islands Light", "Islands Dark", "High Contrast", "Solarized Light", "Solarized Dark", "Appearance…"]);
+        let mut seen = Vec::new();
+        for (id, _) in crate::theme::Theme::BUILTIN {
+            a.set_theme(id);
+            assert_eq!(a.theme.dark, matches!(id, "dark" | "dark-hc" | "solarized-dark"), "{id}");
+            assert!(!seen.contains(&a.theme.island), "{id} has its own background");
+            seen.push(a.theme.island);
+            a.hits.clear();
+            a.paint();
+        }
+        a.set_theme("dark");
+        // Run tool window: OpenIDEA's toolbar, and Up / Down the Stack Trace over file:line links.
+        let dir = std::env::temp_dir().join(format!("osiris-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("runner.py");
+        std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
+        a.project = Some(dir.clone());
+        {
+            let mut c = a.runner.console.lock();
+            c.title = "hrm".into();
+            c.push(crate::model::run::Stream::Err, "Traceback (most recent call last):".into());
+            c.push(crate::model::run::Stream::Err, format!("  File \"{}\", line 2, in run", file.display()));
+            c.push(crate::model::run::Stream::Err, "    self.wait()".into());
+            c.push(crate::model::run::Stream::Err, format!("  File \"{}\", line 4, in wait", file.display()));
+        }
+        a.show_tool(Tool::Run);
+        a.hits.clear();
+        a.paint();
+        for hit in [Hit::BottomRerun, Hit::RunDebug, Hit::RunStep(false), Hit::RunStep(true), Hit::RunFollow, Hit::ClearRun, Hit::RunMore, Hit::RunTab(0), Hit::CloseRun(0)] {
+            assert!(a.hit_rect(hit).w > 0., "{hit:?}");
+        }
+        let tab = a.hit_rect(Hit::RunTab(0));
+        assert_eq!(tab.h, 28., "Islands tab height");
+        a.console_step_link(true);
+        assert_eq!(a.console_sel.map(|s| s.anchor.0), Some(1), "first trace line");
+        a.console_step_link(true);
+        assert_eq!(a.console_sel.map(|s| s.anchor.0), Some(3), "next trace line");
+        a.console_step_link(false);
+        assert_eq!(a.console_sel.map(|s| s.anchor.0), Some(1), "back up");
+        let r = a.hit_rect(Hit::RunFollow);
+        let follow = a.console_follow;
+        a.on_mouse_down(r.x + 5., r.y + 5.);
+        a.on_mouse_up(r.x + 5., r.y + 5.);
+        assert_ne!(a.console_follow, follow, "Scroll to End toggles");
+        a.hits.clear();
+        a.paint();
+        let r = a.hit_rect(Hit::RunMore);
+        a.on_mouse_down(r.x + 5., r.y + 5.);
+        a.on_mouse_up(r.x + 5., r.y + 5.);
+        assert_eq!(a.menu.as_ref().map(|m| m.items[0].label.clone()).as_deref(), Some("Edit Configurations…"));
+        a.menu = None;
+        // Title bar: Run, Debug and More Actions while idle.
+        a.hits.clear();
+        a.paint();
+        assert!(a.hit_rect(Hit::RunWidgetMore).w > 0.);
+        let _ = DestroyWindow(h);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

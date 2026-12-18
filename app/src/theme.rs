@@ -46,6 +46,7 @@ pub struct Theme {
     pub stripe_selected: u32,
     pub tab_selected: u32,
     pub tab_selected_inactive: u32,
+    pub tab_border_inactive: u32,
     pub tab_hover: u32,
     pub scrollbar_thumb: u32,
     pub scrollbar_thumb_hover: u32,
@@ -76,7 +77,8 @@ impl Theme {
 
     pub const DARK: Theme = Theme {
         dark: true,
-        input_bg:0x1e1f22ff, button_bg:0x2b2d30ff,
+        input_bg: 0x191a1cff,
+        button_bg: 0x26282cff,
         frame: 0x26282cff,
         island: 0x191a1cff,
         elev: 0x212326ff,
@@ -97,6 +99,7 @@ impl Theme {
         stripe_selected: 0xffffff29,
         tab_selected: 0x233558ff,
         tab_selected_inactive: 0x26282cff,
+        tab_border_inactive: 0x40434aff,
         tab_hover: 0xffffff17,
         scrollbar_thumb: 0xffffff33,
         scrollbar_thumb_hover: 0xffffff59,
@@ -109,7 +112,7 @@ impl Theme {
         selection_inactive: 0x1d3460ff,
         search_result: 0x114957ff,
         matched_brace: 0x43454aff,
-        indent_guide: 0x2b2d30ff,
+        indent_guide: 0x323438ff,
         danger: 0xf57e84ff,
         warning: 0xd59637ff,
         success: 0x6db083ff,
@@ -136,8 +139,8 @@ impl Theme {
             0xbcbec4ff, // Variable
             0x94558dff, // SelfVariable
             0xc77dbbff, // Property
-            0xb3ae60ff, // Attribute (decorators)
-            0xb3ae60ff, // Macro
+            0xb3ae60ff, // Attribute
+            0xbcbec4ff, // Macro
             0xbcbec4ff, // Label
             0xd5b778ff, // Tag
             0xbcbec4ff, // Operator
@@ -149,7 +152,8 @@ impl Theme {
 
     pub const LIGHT: Theme = Theme {
         dark: false,
-        input_bg:0xffffffff, button_bg:0xffffffff,
+        input_bg: 0xffffffff,
+        button_bg: 0xffffffff,
         frame: 0xe9eaeeff,
         island: 0xffffffff,
         elev: 0xf7f8f9ff,
@@ -170,6 +174,7 @@ impl Theme {
         stripe_selected: 0x00000020,
         tab_selected: 0xe3ebfeff,
         tab_selected_inactive: 0xe9eaeeff,
+        tab_border_inactive: 0xd1d3d9ff,
         tab_hover: 0x00000012,
         scrollbar_thumb: 0x00000033,
         scrollbar_thumb_hover: 0x00000080,
@@ -179,7 +184,7 @@ impl Theme {
         line_number_current: 0x767a8aff,
         current_line: 0xf5f8feff,
         selection: 0xa6d2ffff,
-        selection_inactive: 0xd5d5d5ff,
+        selection_inactive: 0xc9e3ffff,
         search_result: 0xfcd47eff,
         matched_brace: 0x93d9d9ff,
         indent_guide: 0xebecf0ff,
@@ -210,7 +215,7 @@ impl Theme {
             0x94558dff, // SelfVariable
             0x871094ff, // Property
             0x9e880dff, // Attribute
-            0x9e880dff, // Macro
+            0x174ad4ff, // Macro
             0x080808ff, // Label
             0x0033b3ff, // Tag
             0x080808ff, // Operator
@@ -219,4 +224,251 @@ impl Theme {
             0x0073bfff, // Command
         ],
     };
+
+    pub const HIGH_CONTRAST: Theme = Theme {
+        dark: true,
+        input_bg: 0x000000ff,
+        button_bg: 0x1c1e22ff,
+        frame: 0x1a1b1eff,
+        island: 0x000000ff,
+        elev: 0x0e0f11ff,
+        popup: 0x111214ff,
+        border: 0x45474dff,
+        border_popup: 0x55585fff,
+        fg: 0xe3e4e8ff,
+        fg_strong: 0xffffffff,
+        fg_secondary: 0xccced3ff,
+        fg_muted: 0xb6b8beff,
+        fg_faint: 0x8b8e95ff,
+        accent: 0x8fb3ffff,
+        tree_selected: 0x1f3a73ff,
+        tree_selected_inactive: 0x33353bff,
+        tree_hover: 0xffffff1a,
+        toolbar_hover: 0xffffff24,
+        toolbar_pressed: 0xffffff38,
+        stripe_selected: 0xffffff38,
+        tab_selected: 0x1f3a73ff,
+        tab_selected_inactive: 0x26282cff,
+        tab_border_inactive: 0x6f737aff,
+        tab_hover: 0xffffff24,
+        scrollbar_thumb: 0xffffff4d,
+        scrollbar_thumb_hover: 0xffffff80,
+        fg_editor: 0xe3e4e8ff,
+        caret: 0xffffffff,
+        line_number: 0x8b8e95ff,
+        line_number_current: 0xe3e4e8ff,
+        current_line: 0x131418ff,
+        selection: 0x2a5bb8ff,
+        selection_inactive: 0x1f3f7aff,
+        search_result: 0x146a7dff,
+        matched_brace: 0x55585fff,
+        indent_guide: 0x45474dff,
+        danger: 0xff9b9fff,
+        warning: 0xf2c55cff,
+        success: 0x8ec39dff,
+        link: 0xa7c5ffff,
+        vcs_modified: 0x92c3ffff,
+        tooltip: 0x24262bff,
+        close_hover: 0xc42b1cff,
+        syn: [
+            0xe8a885ff, // Keyword
+            0x8ccc94ff, // String
+            0xe8a885ff, // StringSpecial
+            0xe8a885ff, // Escape
+            0x6ad8e6ff, // Regexp
+            0xe0a0d6ff, // Atom
+            0x4fd0dcff, // Number
+            0xe0a0d6ff, // Constant
+            0xa5a9b0ff, // Comment
+            0x8fb89cff, // DocComment
+            0x7cc0ffff, // Function
+            0xe3e4e8ff, // FunctionCall
+            0xb0b0f0ff, // Builtin
+            0xe3e4e8ff, // Type
+            0xe3e4e8ff, // Namespace
+            0xe3e4e8ff, // Variable
+            0xd08ac8ff, // SelfVariable
+            0xe0a0d6ff, // Property
+            0xd6d17aff, // Attribute
+            0xe3e4e8ff, // Macro
+            0xe3e4e8ff, // Label
+            0xecd39aff, // Tag
+            0xe3e4e8ff, // Operator
+            0xe3e4e8ff, // Punctuation
+            0xe3e4e8ff, // Parameter
+            0xc57633ff, // Command
+        ],
+    };
+
+    pub const SOLARIZED_LIGHT: Theme = Theme {
+        dark: false,
+        input_bg: 0xfdf6e3ff,
+        button_bg: 0xfdf6e3ff,
+        frame: 0xeee8d5ff,
+        island: 0xfdf6e3ff,
+        elev: 0xeee8d5ff,
+        popup: 0xfdf6e3ff,
+        border: 0xeee8d5ff,
+        border_popup: 0xeee8d5ff,
+        fg: 0x657b83ff,
+        fg_strong: 0x657b83ff,
+        fg_secondary: 0x657b83ff,
+        fg_muted: 0x657b83ff,
+        fg_faint: 0x657b83ff,
+        accent: 0x268bd2ff,
+        tree_selected: 0xc2d3d4ff,
+        tree_selected_inactive: 0xe4ddc8ff,
+        tree_hover: 0xe4ddc8ff,
+        toolbar_hover: 0xe4ddc8ff,
+        toolbar_pressed: 0xc2d3d4ff,
+        stripe_selected: 0xc2d3d4ff,
+        tab_selected: 0xc2d3d4ff,
+        tab_selected_inactive: 0xeee8d5ff,
+        tab_border_inactive: 0xeee8d5ff,
+        tab_hover: 0xe4ddc8ff,
+        scrollbar_thumb: 0x657b833d,
+        scrollbar_thumb_hover: 0x657b836b,
+        fg_editor: 0x657b83ff,
+        caret: 0x268bd2ff,
+        line_number: 0x657b83ff,
+        line_number_current: 0x657b83ff,
+        current_line: 0xeee8d5ff,
+        selection: 0xeee8d5ff,
+        selection_inactive: 0xeee8d5ff,
+        search_result: 0xeddeb1ff,
+        matched_brace: 0xc2d3d4ff,
+        indent_guide: 0xeee8d5ff,
+        danger: 0xdc322fff,
+        warning: 0xb58900ff,
+        success: 0x859900ff,
+        link: 0x268bd2ff,
+        vcs_modified: 0x268bd2ff,
+        tooltip: 0xfdf6e3ff,
+        close_hover: 0xc42b1cff,
+        syn: [
+            0x859900ff, // Keyword
+            0x2aa198ff, // String
+            0xdc322fff, // StringSpecial
+            0xdc322fff, // Escape
+            0x2aa198ff, // Regexp
+            0x2aa198ff, // Atom
+            0x2aa198ff, // Number
+            0x2aa198ff, // Constant
+            0x93a1a1ff, // Comment
+            0x93a1a1ff, // DocComment
+            0x268bd2ff, // Function
+            0x268bd2ff, // FunctionCall
+            0x2aa198ff, // Builtin
+            0xb58900ff, // Type
+            0x657b83ff, // Namespace
+            0x268bd2ff, // Variable
+            0xdc322fff, // SelfVariable
+            0x268bd2ff, // Property
+            0xcb4b16ff, // Attribute
+            0xcb4b16ff, // Macro
+            0x268bd2ff, // Label
+            0x268bd2ff, // Tag
+            0x657b83ff, // Operator
+            0x657b83ff, // Punctuation
+            0x657b83ff, // Parameter
+            0x268bd2ff, // Command
+        ],
+    };
+
+    pub const SOLARIZED_DARK: Theme = Theme {
+        dark: true,
+        input_bg: 0x002b36ff,
+        button_bg: 0x002b36ff,
+        frame: 0x073642ff,
+        island: 0x002b36ff,
+        elev: 0x073642ff,
+        popup: 0x073642ff,
+        border: 0x073642ff,
+        border_popup: 0x073642ff,
+        fg: 0x839496ff,
+        fg_strong: 0x839496ff,
+        fg_secondary: 0x839496ff,
+        fg_muted: 0x839496ff,
+        fg_faint: 0x839496ff,
+        accent: 0x268bd2ff,
+        tree_selected: 0x10506dff,
+        tree_selected_inactive: 0x0b4053ff,
+        tree_hover: 0x0b4053ff,
+        toolbar_hover: 0x0b4053ff,
+        toolbar_pressed: 0x10506dff,
+        stripe_selected: 0x10506dff,
+        tab_selected: 0x10506dff,
+        tab_selected_inactive: 0x073642ff,
+        tab_border_inactive: 0x073642ff,
+        tab_hover: 0x0b4053ff,
+        scrollbar_thumb: 0x8394963d,
+        scrollbar_thumb_hover: 0x8394966b,
+        fg_editor: 0x839496ff,
+        caret: 0x268bd2ff,
+        line_number: 0x839496ff,
+        line_number_current: 0x839496ff,
+        current_line: 0x073642ff,
+        selection: 0x073642ff,
+        selection_inactive: 0x073642ff,
+        search_result: 0x28402aff,
+        matched_brace: 0x10506dff,
+        indent_guide: 0x073642ff,
+        danger: 0xdc322fff,
+        warning: 0xb58900ff,
+        success: 0x859900ff,
+        link: 0x268bd2ff,
+        vcs_modified: 0x268bd2ff,
+        tooltip: 0x073642ff,
+        close_hover: 0xc42b1cff,
+        syn: [
+            0x859900ff, // Keyword
+            0x2aa198ff, // String
+            0xdc322fff, // StringSpecial
+            0xdc322fff, // Escape
+            0x2aa198ff, // Regexp
+            0x2aa198ff, // Atom
+            0x2aa198ff, // Number
+            0x2aa198ff, // Constant
+            0x586e75ff, // Comment
+            0x586e75ff, // DocComment
+            0x268bd2ff, // Function
+            0x268bd2ff, // FunctionCall
+            0x2aa198ff, // Builtin
+            0xb58900ff, // Type
+            0x839496ff, // Namespace
+            0x268bd2ff, // Variable
+            0xdc322fff, // SelfVariable
+            0x268bd2ff, // Property
+            0xcb4b16ff, // Attribute
+            0xcb4b16ff, // Macro
+            0x268bd2ff, // Label
+            0x268bd2ff, // Tag
+            0x839496ff, // Operator
+            0x839496ff, // Punctuation
+            0x839496ff, // Parameter
+            0x268bd2ff, // Command
+        ],
+    };
+
+    /// Built-in themes by setting id, in the order of OpenIDEA's Theme menu (`BUILTIN_THEMES`).
+    pub const BUILTIN: [(&'static str, &'static str); 5] = [
+        ("light", "Islands Light"),
+        ("dark", "Islands Dark"),
+        ("dark-hc", "High Contrast"),
+        ("solarized-light", "Solarized Light"),
+        ("solarized-dark", "Solarized Dark"),
+    ];
+
+    /// The theme a `theme` setting names; "system" (and anything unknown) follows Windows.
+    pub fn by_id(id: &str) -> Theme {
+        match id {
+            "light" => Self::LIGHT,
+            "dark" => Self::DARK,
+            "dark-hc" => Self::HIGH_CONTRAST,
+            "solarized-light" => Self::SOLARIZED_LIGHT,
+            "solarized-dark" => Self::SOLARIZED_DARK,
+            "system" => if system_dark() { Self::DARK } else { Self::LIGHT },
+            _ => Self::LIGHT,
+        }
+    }
 }

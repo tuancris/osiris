@@ -92,7 +92,7 @@ const CHECKS: [(&str, &str, bool, usize); 11] = [
     ("db.confirm_dml", "Confirm before running UPDATE / DELETE without WHERE", true, 9),
 ];
 
-const THEMES: [(&str, &str); 3] = [("light", "Islands Light"), ("dark", "Islands Dark"), ("system", "Sync with OS")];
+const THEMES: [(&str, &str); 6] = [("light", "Islands Light"), ("dark", "Islands Dark"), ("dark-hc", "High Contrast"), ("solarized-light", "Solarized Light"), ("solarized-dark", "Solarized Dark"), ("system", "Sync with OS")];
 const FONTS: [&str; 6] = ["JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Consolas", "Fira Code", "Courier New"];
 
 /// The default keymap, as shown on the Keymap page.
@@ -400,6 +400,21 @@ impl SettingsDialog {
         }
     }
 
+    /// The Preview pane of Editor › Font, drawn in the chosen family, size and line height.
+    fn paint_font_preview(&self, app: &mut App, r: R) {
+        let t = app.theme;
+        app.gfx.text("Preview", R::new(r.x + 12.0, r.y, r.w - 24.0, 28.0), Font::Ui12, t.fg_muted, Align::Left);
+        app.gfx.fill(R::new(r.x, r.y + 28.0, r.w, 1.0), t.border_popup);
+        let opt = state::options();
+        let size = opt.editor.font_size.clamp(6.0, 72.0) as f32;
+        let lh = (opt.editor.line_height as f32).max(size);
+        let body = R::new(r.x + 12.0, r.y + 36.0, r.w - 24.0, r.h - 44.0);
+        app.gfx.clip(R::new(r.x, r.y + 29.0, r.w, r.h - 29.0));
+        let text = "Osiris is a full-featured IDE\nwith a high level of usability and outstanding\nadvanced code editing and refactoring support.\n\nabcdefghijklmnopqrstuvwxyz 0123456789 (){}[]\nABCDEFGHIJKLMNOPQRSTUVWXYZ +-*/= .,;:!? #&$%@|^\n\n<!-- -- != := === >= >- >=> |-> -> <$> </> #[ |||> |= ~@\n\nTiếng Việt có dấu · 中文字体回退示例 · 日本語 · 한국어";
+        app.gfx.text_block(text, body, &self.font, size, lh, t.fg_editor);
+        app.gfx.unclip();
+    }
+
     fn page_fields(&self) -> Vec<usize> {
         TEXTS.iter().enumerate().filter(|(_, t)| t.3 == self.page && t.0!="editor.spacing" && !form::owns_state_key(t.0)).map(|(i, _)| i).collect()
     }
@@ -448,7 +463,8 @@ impl Dialog for SettingsDialog {
                 let open = !self.search.text.trim().is_empty() || self.open.contains(&n);
                 app.gfx.icon(if open { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, t.dark, ix, y + 4.0, 16.0);
             }
-            app.gfx.text(node.title, R::new(ix + 20.0, y, rr.r() - ix - 24.0, 24.0), Font::Ui13, t.fg_strong, Align::Left);
+            // Top-level groups are bold, as in OpenIDEA's settings tree.
+            app.gfx.text(node.title, R::new(ix + 20.0, y, rr.r() - ix - 24.0, 24.0), if depth == 0 { Font::Ui13Bold } else { Font::Ui13 }, t.fg_strong, Align::Left);
             app.hit(rr, hit);
         }
         app.gfx.unclip();
@@ -524,10 +540,20 @@ impl Dialog for SettingsDialog {
                 app.ui_vscroll(list, rows.len() as f32 * 24.0 + 8.0, self.keymap_scroll, None);
             }
             4 => {
-                app.ui_label(R::new(px, y, label_w, 30.0), "Font:");
+                // OpenIDEA's Font page: a bordered box, options on the left and a live Preview on the right.
+                let left_w = (pw * 0.5).clamp(300.0, 470.0);
+                let boxr = R::new(px - 8.0, y, pw + 8.0, (body.b() - 60.0 - y).max(200.0));
+                app.gfx.stroke_round(boxr, 6.0, t.border_popup, 1.0);
+                app.gfx.fill(R::new(boxr.x + left_w, boxr.y + 1.0, 1.0, boxr.h - 2.0), t.border_popup);
+                self.paint_font_preview(app, R::new(boxr.x + left_w + 1.0, boxr.y + 1.0, boxr.w - left_w - 2.0, boxr.h - 2.0));
+                y += 12.0;
+                let fw = app.gfx.measure("Font:", Font::Ui13) + 8.0;
+                app.ui_label(R::new(px + 4.0, y, fw, 30.0), "Font:");
                 let f = self.font.clone();
-                app.ui_combo(R::new(px + label_w, y, 260.0, 30.0), &f, Hit::Dialog(COMBO + 1));
-                y += 44.0;
+                app.ui_combo(R::new(px + 4.0 + fw, y, 210.0, 30.0), &f, Hit::Dialog(COMBO + 1));
+                y += 32.0;
+                app.gfx.text("Type a family name or search installed fonts.", R::new(px + 4.0 + fw, y, left_w - fw - 16.0, 18.0), Font::Ui12, t.fg_muted, Align::Left);
+                y += 22.0;
             }
             7 => {
                 let idle=self.detecting.is_none();
@@ -573,12 +599,6 @@ impl Dialog for SettingsDialog {
                 y += 30.0;
             }
         }
-        if self.page == 4 {
-            let size: f32 = self.texts[1].text.trim().parse().unwrap_or(13.0);
-            let preview = R::new(px, y + 10.0, pw, 120.0);
-            app.gfx.fill_round(preview, 6.0, t.island);
-            app.gfx.text(&format!("{} {}pt — def odoo_model(self): return self.env['res.partner']", self.font, size), R::new(preview.x + 12.0, preview.y + 10.0, preview.w - 24.0, 24.0), Font::Code, t.fg_editor, Align::Left);
-        }
         if self.page == 6 {
             let (ok, v) = super::ide::git(self.project.as_deref().unwrap_or(std::path::Path::new(".")), &["--version"]);
             app.gfx.text(if ok { v.first().map(String::as_str).unwrap_or("") } else { "Git was not found" }, R::new(px, y + 4.0, pw, 22.0), Font::Ui12, if ok { t.fg_muted } else { t.danger }, Align::Left);
@@ -588,7 +608,8 @@ impl Dialog for SettingsDialog {
             if y > start {
                 y += 10.0;
             }
-            let h = self.form.paint_options(app, spec, px, y, pw, content);
+            let (fx, fw) = if self.page == 4 { (px + 4.0, (pw * 0.5).clamp(300.0, 470.0) - 20.0) } else { (px, pw) };
+            let h = self.form.paint_options(app, spec, fx, y, fw, content);
             self.form.set_extent(y - start + h, content.h);
             app.gfx.unclip();
             app.ui_vscroll(content, y - start + h, self.form.scroll, None);

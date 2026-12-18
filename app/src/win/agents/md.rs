@@ -68,7 +68,7 @@ fn formats(gfx: &Gfx) -> Option<Formats> {
                 .dwrite
                 .CreateTextFormat(
                     PCWSTR(fam.as_ptr()),
-                    None,
+                    super::super::gfx::font_collection(&gfx.dwrite).as_ref(),
                     weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,

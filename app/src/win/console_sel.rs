@@ -438,3 +438,38 @@ fn select_copy_and_type_into_run_console() {
     }
 }
 
+
+impl App {
+    /// Up / Down the Stack Trace (IDEA's Previous / Next Occurrence in a console): selects the
+    /// next `file:line` reference above or below the current one, scrolls to it and opens it.
+    pub fn console_step_link(&mut self, down: bool) {
+        let root = self.project.clone();
+        let from = self.console_sel.map(|s| s.range().0.0);
+        let found = self.with_console(|id, lines| {
+            let at = |i: usize| crate::model::nav::links::find(&lines[i].1, root.as_deref()).map(|l| (id, i, l));
+            if down {
+                let start = from.map_or(0, |l| l + 1);
+                (start..lines.len()).find_map(at)
+            } else {
+                let start = from.unwrap_or(lines.len());
+                (0..start.min(lines.len())).rev().find_map(at)
+            }
+        }).flatten();
+        let Some((id, line, link)) = found else {
+            self.flash(if down { "No next stack trace line" } else { "No previous stack trace line" });
+            return;
+        };
+        self.console_sel = Some(ConsoleSel { id, anchor: (line, link.start), caret: (line, link.end) });
+        self.console_follow = false;
+        if let Some(v) = self.console_view {
+            let y = line as f32 * v.lh;
+            if y < self.console_scroll || y + v.lh > self.console_scroll + v.body.h - PAD_Y * 2.0 {
+                self.console_scroll = (y - v.body.h / 2.0).max(0.0);
+            }
+        }
+        let focus = self.focus;
+        self.goto(&link.path, link.line, 0);
+        self.ensure_caret_visible();
+        self.focus = focus;
+    }
+}

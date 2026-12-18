@@ -85,7 +85,7 @@ pub enum Hit {
     OtherPane(usize),
     SearchTab(usize),
     DebugButton(usize),
-    DebugSession(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunPage(usize),
+    DebugSession(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunDebug,RunStep(bool),RunMore,RunWidgetMore,RunPage(usize),
     Tab(usize),
     TabClose(usize),
     EditorText,
@@ -886,7 +886,10 @@ impl App {
         self.console_links.clear();
     }
 
-    pub fn rerun_console(&mut self) {
+    pub fn rerun_console(&mut self) { self.rerun_console_as(false) }
+
+    /// Rerun the console's configuration, or (RunView's Debug button) start it again under the debugger.
+    pub fn rerun_console_as(&mut self, debug: bool) {
         let title = if self.run_tab == 0 {
             self.runner.console.lock().title.clone()
         } else if let Some((name,_)) = self.past_runs.get(self.run_tab.saturating_sub(1+self.sessions.len())) {
@@ -909,7 +912,7 @@ impl App {
             self.runner.stop();
             self.runner = Runner::new();
         }
-        if let Some(i) = config { self.run_config(i,false); } else { self.run_current(); }
+        if let Some(i) = config { self.run_config(i,debug); } else if debug { self.run_selected(true); } else { self.run_current(); }
     }
 
     pub fn archive_run(&mut self){

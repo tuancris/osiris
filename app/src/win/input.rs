@@ -447,6 +447,18 @@ impl App {
             Some(Hit::Debug) => {
                 self.run_selected(true);
             }
+            Some(Hit::RunWidgetMore) => {
+                use super::menu::{Action, MenuItem};
+                let name = self.run_widget().map(|w| w.0).unwrap_or_else(|| self.run_title());
+                let r = self.hit_rect(Hit::RunWidgetMore);
+                let items = vec![
+                    MenuItem::new(format!("Run '{name}'"), Action::Menu(super::actions::id::RUN)).icon(crate::icons::RUN).key("Shift+F10"),
+                    MenuItem::new(format!("Debug '{name}'"), Action::Cmd("run.debug")).icon(crate::icons::DEBUG).key("Shift+F9"),
+                    MenuItem::sep(),
+                    MenuItem::new("Edit Configurations…", Action::Cmd("run.configs")),
+                ];
+                self.open_menu(items, (r.r() - 240.0).max(0.0), r.b() + 4.0);
+            }
             Some(Hit::BottomStop) if self.bottom_tool==Some(Tool::Run)=>{if self.run_tab==0{self.runner.stop()}},
             Some(Hit::BottomStop) if self.bottom_tool==Some(Tool::Debug)=>self.debug_cmd(|d|d.stop()),
             Some(Hit::Stop) => {
@@ -458,7 +470,13 @@ impl App {
             Some(Hit::BottomRerun) => self.rerun_console(),
             Some(Hit::CloseRun(i)) => self.close_run(i,false),
             Some(Hit::RunTop) => { self.console_follow=false; self.console_scroll=0.; }
-            Some(Hit::RunFollow) => self.console_follow=true,
+            Some(Hit::RunFollow) => { self.console_follow=!self.console_follow; }
+            Some(Hit::RunDebug) => self.rerun_console_as(true),
+            Some(Hit::RunStep(down)) => self.console_step_link(down),
+            Some(Hit::RunMore) => {
+                let r=self.hit_rect(Hit::RunMore);
+                self.open_menu_below(vec![super::menu::MenuItem::new("Edit Configurations…",super::menu::Action::Cmd("run.configs"))],r);
+            }
             Some(Hit::ClearRun) => {self.output_command("output.clear");
                 self.console_follow=true;
             }
@@ -623,9 +641,7 @@ impl App {
 
     pub fn toggle_theme(&mut self) {
         let dark = !self.theme.dark;
-        self.theme = if dark { crate::theme::Theme::DARK } else { crate::theme::Theme::LIGHT };
-        crate::state::set("theme", if dark { "dark" } else { "light" });
-        super::set_dark_frame(self.hwnd, dark);
+        self.set_theme(if dark { "dark" } else { "light" });
     }
 
     // ------------------------------------------------------------- keyboard

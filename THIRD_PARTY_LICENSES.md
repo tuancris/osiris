@@ -519,3 +519,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
+
+## Bundled fonts
+
+`app/fonts/` embeds Inter 3.019 (`Inter-Regular.otf`, `Inter-SemiBold.otf`; Copyright 2020 The Inter
+Project Authors, https://github.com/rsms/inter) and JetBrains Mono 2.304 (`JetBrainsMono-Regular.ttf`,
+`-Bold.ttf`, `-Italic.ttf`; Copyright 2020 The JetBrains Mono Project Authors,
+https://github.com/JetBrains/JetBrainsMono), the UI and editor faces OpenIDEA bundles. Both are licensed
+under the SIL Open Font License, Version 1.1 (https://openfontlicense.org). The fonts are unmodified and
+are only embedded in the application, not sold on their own.

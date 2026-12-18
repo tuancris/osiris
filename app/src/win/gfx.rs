@@ -88,14 +88,62 @@ fn color(c: u32) -> D2D1_COLOR_F {
     }
 }
 
+fn aa_mode(mode: &str) -> D2D1_TEXT_ANTIALIAS_MODE {
+    match mode {
+        "greyscale" | "grayscale" => D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+        "none" => D2D1_TEXT_ANTIALIAS_MODE_ALIASED,
+        _ => D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// Inter and JetBrains Mono, the faces OpenIDEA bundles (`src/styles/fonts.css`), under the
+/// SIL Open Font License 1.1. Without them a machine lacking both falls back to Segoe UI and
+/// Cascadia/Consolas, whose smaller x-height makes 13px text look a size smaller.
+const BUNDLED_FONTS: [&[u8]; 5] = [
+    include_bytes!("../../fonts/Inter-Regular.otf"),
+    include_bytes!("../../fonts/Inter-SemiBold.otf"),
+    include_bytes!("../../fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../../fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../../fonts/JetBrainsMono-Italic.ttf"),
+];
+
+thread_local! {
+    static COLLECTION: RefCell<Option<Option<IDWriteFontCollection>>> = const { RefCell::new(None) };
+}
+
+/// The system fonts plus the bundled ones, built once per thread (Windows 10 1703+; older
+/// systems keep the system collection).
+pub fn font_collection(dw: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    COLLECTION.with(|c| {
+        c.borrow_mut()
+            .get_or_insert_with(|| unsafe {
+                let build = || -> windows::core::Result<IDWriteFontCollection> {
+                    let f5: IDWriteFactory5 = dw.cast()?;
+                    let loader = f5.CreateInMemoryFontFileLoader()?;
+                    f5.RegisterFontFileLoader(&loader)?;
+                    let builder = f5.CreateFontSetBuilder()?;
+                    for bytes in BUNDLED_FONTS {
+                        let file = loader.CreateInMemoryFontFileReference(&f5, bytes.as_ptr() as *const _, bytes.len() as u32, None)?;
+                        builder.AddFontFile(&file)?;
+                    }
+                    builder.AddFontSet(&f5.GetSystemFontSet()?)?;
+                    let set = builder.CreateFontSet()?;
+                    f5.CreateFontCollectionFromFontSet(&set)?.cast()
+                };
+                build().ok()
+            })
+            .clone()
+    })
+}
+
 fn family_installed(dw: &IDWriteFactory, name: &str) -> bool {
     unsafe {
-        let mut coll = None;
-        if dw.GetSystemFontCollection(&mut coll, false).is_err() {
+        let mut coll = font_collection(dw);
+        if coll.is_none() && dw.GetSystemFontCollection(&mut coll, false).is_err() {
             return false;
         }
         let Some(coll) = coll else { return false };
@@ -138,7 +186,7 @@ impl Gfx {
     fn build_formats(&mut self) -> windows::core::Result<()> {
         unsafe {
             let mk = |fam: &[u16], size: f32, weight: DWRITE_FONT_WEIGHT| -> windows::core::Result<IDWriteTextFormat> {
-                let f = self.dwrite.CreateTextFormat(PCWSTR(fam.as_ptr()), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                let f = self.dwrite.CreateTextFormat(PCWSTR(fam.as_ptr()), font_collection(&self.dwrite).as_ref(), weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -156,7 +204,7 @@ impl Gfx {
             self.formats.insert(Font::Ui18Bold, mk(&self.ui_family,ui + 5.,DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
             self.formats.insert(Font::Ui15, mk(&self.ui_family, ui + 2.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
+            let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), font_collection(&self.dwrite).as_ref(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
             code.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             code.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             // Measure one monospace cell for tab stops and horizontal scrolling.
@@ -196,7 +244,7 @@ impl Gfx {
             GetClientRect(self.hwnd, &mut rc)?;
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
                 dpiX: self.dpi,
                 dpiY: self.dpi,
                 ..Default::default()
@@ -207,7 +255,8 @@ impl Gfx {
                 presentOptions: D2D1_PRESENT_OPTIONS_NONE,
             };
             let t = self.factory.CreateHwndRenderTarget(&props, &hprops)?;
-            t.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            // The window is opaque, so ClearType works (IDEA's Windows default, Subpixel).
+            t.SetTextAntialiasMode(aa_mode(&crate::state::options().appearance.ide_antialiasing));
             self.dc5 = t.cast::<ID2D1DeviceContext5>().ok();
             self.target = Some(t);
             self.brushes.borrow_mut().clear();
@@ -215,6 +264,32 @@ impl Gfx {
             self.catalog_icons.borrow_mut().clear();
         }
         Ok(())
+    }
+
+    /// Wrapped multi-line text in any installed (or bundled) family, with a fixed line height.
+    pub fn text_block(&self, s: &str, r: R, family: &str, size: f32, line_h: f32, c: u32) {
+        if s.is_empty() || r.w <= 0.0 {
+            return;
+        }
+        let fam: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let Ok(f) = self.dwrite.CreateTextFormat(PCWSTR(fam.as_ptr()), font_collection(&self.dwrite).as_ref(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")) else { return };
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_h, line_h * 0.8);
+            self.t().DrawText(&wide(s), &f, &r.d2d(), &self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    /// Whether `name` resolves in the system or bundled fonts.
+    pub fn has_family(&self, name: &str) -> bool {
+        family_installed(&self.dwrite, name)
+    }
+
+    /// Settings › Appearance › Antialiasing ("subpixel", "greyscale" or "none") for what is drawn next.
+    pub fn set_text_aa(&self, mode: &str) {
+        if let Some(t) = &self.target {
+            unsafe { t.SetTextAntialiasMode(aa_mode(mode)) };
+        }
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
@@ -240,6 +315,7 @@ impl Gfx {
             let t = self.target.as_ref().unwrap();
             t.BeginDraw();
             t.SetTransform(&Matrix3x2::identity());
+            t.SetTextAntialiasMode(aa_mode(&crate::state::options().appearance.ide_antialiasing));
         }
         true
     }
