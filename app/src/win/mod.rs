@@ -646,6 +646,13 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::Dialog(runconfigs::BOTTOM)) => IDC_SIZENS,
                     Some(Hit::Dialog(runconfigs::CORNER)) => IDC_SIZENWSE,
                     Some(Hit::Dialog(runconfigs::MOVE)) => IDC_SIZEALL,
+                    Some(Hit::DialogFrame(e)) => {
+                        use paint::{FRAME_B, FRAME_L, FRAME_MOVE, FRAME_R, FRAME_T};
+                        let (h, v) = (e & (FRAME_L | FRAME_R) != 0, e & (FRAME_T | FRAME_B) != 0);
+                        if e & FRAME_MOVE != 0 { IDC_ARROW }
+                        else if h && v { if e == FRAME_L | FRAME_T || e == FRAME_R | FRAME_B { IDC_SIZENWSE } else { IDC_SIZENESW } }
+                        else if h { IDC_SIZEWE } else { IDC_SIZENS }
+                    }
                     Some(Hit::Dialog(id)) => {
                         if a.dialog.as_ref().is_some_and(|d| d.text_cursor(id)) { IDC_IBEAM } else { IDC_ARROW }
                     }
@@ -1203,5 +1210,113 @@ fn openidea_look_parity() {
         assert!(a.hit_rect(Hit::RunWidgetMore).w > 0.);
         let _ = DestroyWindow(h);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn dialog_move_and_resize() {
+    use paint::{FRAME_B, FRAME_L, FRAME_MOVE, FRAME_R, FRAME_T, frame_dragged};
+    let r0 = gfx::R::new(100., 100., 800., 600.);
+    // Pure geometry: move stays inside the window, edges respect the minimum size.
+    assert_eq!(frame_dragged(r0, FRAME_MOVE, -500., 50., 1440., 900., (620., 400.)), gfx::R::new(0., 150., 800., 600.));
+    assert_eq!(frame_dragged(r0, FRAME_L, 600., 0., 1440., 900., (620., 400.)), gfx::R::new(280., 100., 620., 600.));
+    assert_eq!(frame_dragged(r0, FRAME_L | FRAME_T, -300., -300., 1440., 900., (620., 400.)), gfx::R::new(0., 0., 900., 700.));
+    assert_eq!(frame_dragged(r0, FRAME_R | FRAME_B, 900., 900., 1440., 900., (620., 400.)), gfx::R::new(100., 100., 1340., 800.));
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris dialog frame test"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        a.gfx.resize(1440, 900);
+        a.open_dialog(Box::new(settings::SettingsDialog::new(Some("Appearance".into()), None)));
+        a.paint();
+        let r = a.hit_rect(Hit::DialogArea);
+        assert_eq!((r.w, r.h), (980., 720.));
+        // Drag the title bar: the whole dialog follows the mouse.
+        let (tx, ty) = (r.x + 200., r.y + 15.);
+        assert_eq!(a.hit_at(tx, ty), Some(Hit::DialogFrame(FRAME_MOVE)));
+        a.on_mouse_down(tx, ty);
+        a.on_mouse_move(tx - 60., ty + 40.);
+        a.on_mouse_up(tx - 60., ty + 40.);
+        a.paint();
+        let m = a.hit_rect(Hit::DialogArea);
+        assert_eq!((m.x, m.y, m.w, m.h), (r.x - 60., r.y + 40., r.w, r.h));
+        assert!(a.dialog.is_some(), "dragging must not close the dialog");
+        // Every edge and corner resizes; the opposite edge stays put.
+        for (edges, px, py, dx, dy) in [
+            (FRAME_R, m.r(), m.y + m.h / 2., 50., 0.),
+            (FRAME_B, m.x + m.w / 2., m.b(), 0., -60.),
+            (FRAME_L, m.x, m.y + m.h / 2., 30., 0.),
+            (FRAME_T, m.x + m.w / 2., m.y, 0., 20.),
+            (FRAME_L | FRAME_T, m.x, m.y, -10., -10.),
+            (FRAME_R | FRAME_B, m.r(), m.b(), 15., 15.),
+            (FRAME_L | FRAME_B, m.x, m.b(), 5., 5.),
+            (FRAME_R | FRAME_T, m.r(), m.y, 5., 5.),
+        ] {
+            a.dialog_rect = Some(m);
+            a.paint();
+            assert_eq!(a.hit_at(px, py), Some(Hit::DialogFrame(edges)), "grip {edges}");
+            a.on_mouse_down(px, py);
+            a.on_mouse_move(px + dx, py + dy);
+            a.on_mouse_up(px + dx, py + dy);
+            a.paint();
+            let n = a.hit_rect(Hit::DialogArea);
+            assert_eq!(n, frame_dragged(m, edges, dx, dy, 1440., 900., (620., 400.)), "edges {edges}");
+            assert!(a.dialog.is_some());
+        }
+        // Shrinking stops at the minimum size and the page still lays out (OK/Cancel visible).
+        a.dialog_rect = Some(m);
+        a.paint();
+        a.on_mouse_down(m.r(), m.b());
+        a.on_mouse_move(m.r() - 2000., m.b() - 2000.);
+        a.on_mouse_up(m.r() - 2000., m.b() - 2000.);
+        a.paint();
+        let s = a.hit_rect(Hit::DialogArea);
+        assert_eq!((s.x, s.y, s.w, s.h), (m.x, m.y, 620., 400.));
+        assert!(a.hit_rect(Hit::DialogClose).w > 0.);
+        // A newly opened dialog is centred again at its preferred size.
+        a.close_dialog();
+        a.open_dialog(Box::new(settings::SettingsDialog::new(None, None)));
+        a.paint();
+        assert_eq!(a.hit_rect(Hit::DialogArea), r);
+        let _ = DestroyWindow(h);
+    }
+}
+
+/// Off-screen PNGs of key screens for side-by-side comparison with OpenIDEA.
+/// `OSIRIS_SNAPSHOT_DIR=<dir> cargo test -p osiris ui_snapshots -- --ignored`; never reads the screen.
+#[test]
+#[ignore = "writes PNGs to OSIRIS_SNAPSHOT_DIR"]
+fn ui_snapshots() {
+    let out = std::path::PathBuf::from(std::env::var_os("OSIRIS_SNAPSHOT_DIR").expect("OSIRIS_SNAPSHOT_DIR"));
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bom.py");
+    std::fs::write(&file, "# -*- coding: utf-8 -*-\nfrom odoo import fields, models\n\n\nclass MrpBom(models.Model):\n    _inherit = 'mrp.bom'\n\n    note = fields.Text(string='Ghi chú')\n").unwrap();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris snapshots"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        a.open_file(&file);
+        a.paint();
+        a.snapshot(&out.join("editor.png")).unwrap();
+        for page in ["Appearance", "Font", "Keymap", "General"] {
+            a.open_dialog(Box::new(settings::SettingsDialog::new(Some(page.into()), None)));
+            a.paint();
+            a.snapshot(&out.join(format!("settings-{}.png", page.to_lowercase()))).unwrap();
+        }
+        a.dialog_rect = Some(gfx::R::new(40., 30., 700., 460.));
+        a.paint();
+        a.snapshot(&out.join("settings-resized.png")).unwrap();
+        a.close_dialog();
+        a.open_dialog(Box::new(runconfigs::RunConfigsDialog::new(&a)));
+        a.paint();
+        a.snapshot(&out.join("run-configurations.png")).unwrap();
+        let _ = DestroyWindow(h);
     }
 }

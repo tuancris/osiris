@@ -132,6 +132,8 @@ pub enum Hit {
     Dialog(u32),
     DialogClose,
     DialogArea,
+    /// Move (`FRAME_MOVE`) or resize edges (`FRAME_L|T|R|B`) of a framed dialog.
+    DialogFrame(u8),
     BalloonAction(u16),
     BalloonClose,
     Balloon,
@@ -157,6 +159,7 @@ pub enum Drag {
     SplitRight { x0: f32, w0: f32 },
     Panel(Tool),
     Dialog,
+    DialogFrame { edges: u8, x0: f32, y0: f32, r0: R },
     ConsoleThumb { grab: f32 },
     ConsoleSelect,
     VThumb { y0: f32, s0: f32 },
@@ -262,6 +265,8 @@ pub struct App {
     pub menu: Option<Menu>,
     pub dialog: Option<Box<dyn Dialog>>,
     pub focus_before_dialog: Option<Focus>,
+    /// Where the user moved/resized the open dialog; `None` = centred at its preferred size.
+    pub dialog_rect: Option<R>,
     /// Run by the window procedure after the current event (may open system dialogs).
     pub pending_action: Option<Action>,
     pub notices: Vec<Notice>,
@@ -355,6 +360,7 @@ impl App {
             menu: None,
             dialog: None,
             focus_before_dialog: None,
+            dialog_rect: None,
             pending_action: None,
             notices: Vec::new(),
             balloon: None,

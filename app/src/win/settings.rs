@@ -428,6 +428,9 @@ impl Dialog for SettingsDialog {
     fn size(&self) -> (f32, f32) {
         (980.0, 720.0)
     }
+    fn min_size(&self) -> (f32, f32) {
+        (620.0, 400.0)
+    }
     fn paint(&mut self, app: &mut App, body: R) {
         let t = app.theme;
         let tree_w = (body.w * 0.25).clamp(200.0, 280.0);

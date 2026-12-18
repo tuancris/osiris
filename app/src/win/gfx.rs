@@ -4,7 +4,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use windows::Win32::Foundation::{HWND, RECT};
+use std::os::windows::ffi::OsStrExt;
+use windows::Win32::Foundation::{GENERIC_WRITE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -61,11 +62,22 @@ pub enum Align {
     Right,
 }
 
+/// An off-screen frame in progress, see [`Gfx::begin_snapshot`].
+#[allow(clippy::type_complexity)]
+pub struct Snapshot {
+    wic: windows::Win32::Graphics::Imaging::IWICImagingFactory,
+    bmp: windows::Win32::Graphics::Imaging::IWICBitmap,
+    size: (u32, u32),
+    saved: (Option<ID2D1RenderTarget>, Option<ID2D1HwndRenderTarget>, Option<ID2D1DeviceContext5>),
+    caches: (HashMap<u32, ID2D1SolidColorBrush>, HashMap<usize, Option<(ID2D1SvgDocument, f32)>>, HashMap<blake3::Hash, ID2D1SvgDocument>),
+}
+
 pub struct Gfx {
     hwnd: HWND,
     factory: ID2D1Factory,
     pub dwrite: IDWriteFactory,
-    target: Option<ID2D1HwndRenderTarget>,
+    target: Option<ID2D1RenderTarget>,
+    hwnd_target: Option<ID2D1HwndRenderTarget>,
     dc5: Option<ID2D1DeviceContext5>,
     brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
     formats: HashMap<Font, IDWriteTextFormat>,
@@ -166,6 +178,7 @@ impl Gfx {
                 factory,
                 dwrite,
                 target: None,
+                hwnd_target: None,
                 dc5: None,
                 brushes: RefCell::default(),
                 formats: HashMap::new(),
@@ -258,7 +271,8 @@ impl Gfx {
             // The window is opaque, so ClearType works (IDEA's Windows default, Subpixel).
             t.SetTextAntialiasMode(aa_mode(&crate::state::options().appearance.ide_antialiasing));
             self.dc5 = t.cast::<ID2D1DeviceContext5>().ok();
-            self.target = Some(t);
+            self.target = Some(t.cast()?);
+            self.hwnd_target = Some(t);
             self.brushes.borrow_mut().clear();
             self.svgs.borrow_mut().clear();
             self.catalog_icons.borrow_mut().clear();
@@ -293,7 +307,7 @@ impl Gfx {
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
-        if let Some(t) = &self.target {
+        if let Some(t) = &self.hwnd_target {
             unsafe {
                 let _ = t.Resize(&D2D_SIZE_U { width: w.max(1), height: h.max(1) });
             }
@@ -326,12 +340,73 @@ impl Gfx {
             if r.is_err() {
                 // D2DERR_RECREATE_TARGET and friends: rebuild on the next frame.
                 self.target = None;
+                self.hwnd_target = None;
                 self.dc5 = None;
             }
         }
     }
 
-    fn t(&self) -> &ID2D1HwndRenderTarget {
+    /// Starts drawing into an off-screen bitmap of `w`×`h` DIPs instead of the window.
+    /// Nothing touches the window or the screen, so it is safe on any desktop.
+    pub fn begin_snapshot(&mut self, w: f32, h: f32) -> windows::core::Result<Snapshot> {
+        use windows::Win32::Graphics::Imaging::*;
+        use windows::Win32::System::Com::*;
+        unsafe {
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let scale = self.dpi / 96.0;
+            let (pw, ph) = ((w * scale).round().max(1.) as u32, (h * scale).round().max(1.) as u32);
+            let bmp = wic.CreateBitmap(pw, ph, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                ..Default::default()
+            };
+            let rt = self.factory.CreateWicBitmapRenderTarget(&bmp, &props)?;
+            // Brushes and SVG documents belong to the target that made them.
+            let snap = Snapshot {
+                wic, bmp, size: (pw, ph),
+                saved: (self.target.take(), self.hwnd_target.take(), self.dc5.take()),
+                caches: (self.brushes.take(), self.svgs.take(), self.catalog_icons.take()),
+            };
+            self.dc5 = rt.cast::<ID2D1DeviceContext5>().ok();
+            rt.BeginDraw();
+            rt.SetTransform(&Matrix3x2::identity());
+            self.target = Some(rt);
+            Ok(snap)
+        }
+    }
+
+    /// Finishes a [`Gfx::begin_snapshot`] frame, restores the window target and writes the PNG.
+    pub fn end_snapshot(&mut self, snap: Snapshot, path: &std::path::Path) -> windows::core::Result<()> {
+        use windows::Win32::Graphics::Imaging::*;
+        let Snapshot { wic, bmp, size: (pw, ph), saved, caches } = snap;
+        unsafe {
+            let drawn = match self.target.take() { Some(rt) => rt.EndDraw(None, None), None => Ok(()) };
+            (self.target, self.hwnd_target, self.dc5) = saved;
+            *self.brushes.borrow_mut() = caches.0;
+            *self.svgs.borrow_mut() = caches.1;
+            *self.catalog_icons.borrow_mut() = caches.2;
+            drawn?;
+            let stream = wic.CreateStream()?;
+            let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            stream.InitializeFromFilename(PCWSTR(wide_path.as_ptr()), GENERIC_WRITE.0)?;
+            let enc = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut frame = None;
+            enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+            let frame = frame.unwrap();
+            frame.Initialize(None)?;
+            frame.SetSize(pw, ph)?;
+            frame.WriteSource(&bmp, std::ptr::null())?;
+            frame.Commit()?;
+            enc.Commit()?;
+        }
+        Ok(())
+    }
+
+    fn t(&self) -> &ID2D1RenderTarget {
         self.target.as_ref().unwrap()
     }
 

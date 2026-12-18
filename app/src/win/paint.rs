@@ -130,6 +130,18 @@ impl App {
         if !self.gfx.begin() {
             return;
         }
+        self.paint_frame();
+        self.gfx.end();
+    }
+
+    /// Renders the whole window off-screen to a PNG (for visual comparison; never reads the screen).
+    pub fn snapshot(&mut self, path: &std::path::Path) -> windows::core::Result<()> {
+        let snap = self.gfx.begin_snapshot(self.width, self.height)?;
+        self.paint_frame();
+        self.gfx.end_snapshot(snap, path)
+    }
+
+    fn paint_frame(&mut self) {
         self.hits.clear();
         self.console_links.clear();
         let t = self.theme;
@@ -168,7 +180,6 @@ impl App {
             self.paint_dialog();
         }
         self.paint_menus();
-        self.gfx.end();
     }
 
     // ------------------------------------------------------------- titlebar
@@ -1539,6 +1550,38 @@ impl App {
 
 // ------------------------------------------------------- panels, dialogs
 
+pub const FRAME_L: u8 = 1;
+pub const FRAME_T: u8 = 2;
+pub const FRAME_R: u8 = 4;
+pub const FRAME_B: u8 = 8;
+pub const FRAME_MOVE: u8 = 16;
+
+/// Dialog rect after dragging its title (`FRAME_MOVE`) or edges by (dx, dy), kept inside the window.
+pub fn frame_dragged(r0: R, edges: u8, dx: f32, dy: f32, width: f32, height: f32, min: (f32, f32)) -> R {
+    let mut r = r0;
+    if edges & FRAME_MOVE != 0 {
+        r.x = (r0.x + dx).clamp(0., (width - r0.w).max(0.));
+        r.y = (r0.y + dy).clamp(0., (height - r0.h).max(0.));
+        return r;
+    }
+    let (mw, mh) = (min.0.min(r0.w), min.1.min(r0.h));
+    if edges & FRAME_L != 0 {
+        r.x = (r0.x + dx).min(r0.r() - mw).max(0.);
+        r.w = r0.r() - r.x;
+    }
+    if edges & FRAME_R != 0 {
+        r.w = (r0.w + dx).max(mw).min(width - r0.x);
+    }
+    if edges & FRAME_T != 0 {
+        r.y = (r0.y + dy).min(r0.b() - mh).max(0.);
+        r.h = r0.b() - r.y;
+    }
+    if edges & FRAME_B != 0 {
+        r.h = (r0.h + dy).max(mh).min(height - r0.y);
+    }
+    r
+}
+
 impl App {
     /// Header and body of a tool window implemented as a [`super::panel::Panel`].
     pub fn paint_tool(&mut self, r: R, tool: Tool) {
@@ -1571,6 +1614,15 @@ impl App {
         let h = h.min(self.height - 60.0);
         let r = R::new(((self.width - w) / 2.0).round(), ((self.height - h) / 2.0).max(TITLE_H / 2.0).round(), w, h);
         let floating = d.floating();
+        // A dialog the user moved or resized keeps that geometry, kept inside the window.
+        let framed = floating.is_none() && !d.chromeless();
+        let r = match self.dialog_rect.filter(|_| framed) {
+            Some(p) => {
+                let (w, h) = (p.w.min(self.width), p.h.min(self.height));
+                R::new(p.x.clamp(0., (self.width - w).max(0.)), p.y.clamp(0., (self.height - h).max(0.)), w, h)
+            }
+            None => r,
+        };
         let r = floating.map_or(r, |p| R::new(
             if p.w == 0. { r.x } else { p.x.clamp(0., (self.width-w).max(0.)) },
             if p.h == 0. { r.y } else { p.y.clamp(0., (self.height-h).max(0.)) }, w,h));
@@ -1587,12 +1639,32 @@ impl App {
             self.hit(R::new(r.x,r.y,r.w,header),Hit::Dialog(super::runconfigs::MOVE));
         }
         self.gfx.text(&title, R::new(r.x + 16.0, r.y, r.w - 60.0, header), Font::Ui13Bold, t.fg_strong, Align::Left);
+        if framed {
+            self.hit(R::new(r.x, r.y, r.w, header), Hit::DialogFrame(FRAME_MOVE));
+        }
         let close = R::new(r.r() - 38.0, r.y + (header-24.)/2., 24.0, 24.0);
         self.button_bg(close, Hit::DialogClose, 6.0);
         self.gfx.icon(icons::CLOSE, t.dark, close.x + 4.0, close.y + 4.0, 16.0);
         self.hit(close, Hit::DialogClose);
         let body = R::new(r.x, r.y + header, r.w, r.h - header);
         self.with_dialog(|d, app| d.paint(app, body));
+        if framed {
+            // Resize grips on all four edges and corners, on top of the content.
+            const G: f32 = 5.0;
+            const C: f32 = 12.0;
+            for (edges, g) in [
+                (FRAME_L, R::new(r.x - G, r.y + C, 2. * G, r.h - 2. * C)),
+                (FRAME_R, R::new(r.r() - G, r.y + C, 2. * G, r.h - 2. * C)),
+                (FRAME_T, R::new(r.x + C, r.y - G, r.w - 2. * C, 2. * G)),
+                (FRAME_B, R::new(r.x + C, r.b() - G, r.w - 2. * C, 2. * G)),
+                (FRAME_L | FRAME_T, R::new(r.x - G, r.y - G, C + G, C + G)),
+                (FRAME_R | FRAME_T, R::new(r.r() - C, r.y - G, C + G, C + G)),
+                (FRAME_L | FRAME_B, R::new(r.x - G, r.b() - C, C + G, C + G)),
+                (FRAME_R | FRAME_B, R::new(r.r() - C, r.b() - C, C + G, C + G)),
+            ] {
+                self.hit(g, Hit::DialogFrame(edges));
+            }
+        }
     }
 
     fn paint_balloon(&mut self) {

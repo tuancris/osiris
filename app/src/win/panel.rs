@@ -77,6 +77,11 @@ pub trait Dialog: Any {
     fn title(&self) -> String;
     /// Preferred size in DIPs (clamped to the window).
     fn size(&self) -> (f32, f32);
+    /// Smallest size the user may shrink the dialog to.
+    fn min_size(&self) -> (f32, f32) {
+        let (w, h) = self.size();
+        (w.min(360.0), h.min(150.0))
+    }
     fn paint(&mut self, app: &mut App, body: R);
     fn click(&mut self, _app: &mut App, _id: u32, _x: f32, _y: f32, _clicks: u32) {}
     fn action(&mut self, _app: &mut App, _id: u32) {}
@@ -123,6 +128,7 @@ impl App {
         self.popup = None;
         self.ide.comp = None;
         self.dialog = Some(d);
+        self.dialog_rect = None;
         if self.focus != Focus::Dialog { self.focus_before_dialog = Some(self.focus); }
         self.focus = Focus::Dialog;
     }

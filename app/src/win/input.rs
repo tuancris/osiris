@@ -41,7 +41,7 @@ impl App {
             return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::MenuItem(..) | Hit::MenuArea(_))).map(|(_, h)| *h);
         }
         if self.dialog.is_some() {
-            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::Dialog(_) | Hit::DialogClose | Hit::DialogArea)).map(|(_, h)| *h);
+            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::Dialog(_) | Hit::DialogClose | Hit::DialogArea | Hit::DialogFrame(_))).map(|(_, h)| *h);
         }
         if self.popup.is_some() {
             return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::SearchTab(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)).map(|(_, h)| *h);
@@ -141,6 +141,13 @@ impl App {
                 self.with_dialog(|d, app| d.drag(app, x, y));
                 return true;
             }
+            Drag::DialogFrame { edges, x0, y0, r0 } => {
+                if let Some(d) = self.dialog.as_ref() {
+                    let min = d.min_size();
+                    self.dialog_rect = Some(super::paint::frame_dragged(r0, edges, x - x0, y - y0, self.width, self.height, min));
+                }
+                return true;
+            }
             Drag::ConsoleThumb { grab } => {
                 let track = self.hit_rect(Hit::ConsoleVScroll);
                 let (_, height, max) = self.console_thumb;
@@ -202,7 +209,7 @@ impl App {
             self.pressed = None;
             return Command::Repaint;
         }
-        if self.dialog.is_some() && matches!(h, None | Some(Hit::DialogArea | Hit::DialogClose)) {
+        if self.dialog.is_some() && matches!(h, None | Some(Hit::DialogArea | Hit::DialogClose | Hit::DialogFrame(_))) {
             if self.dialog.as_mut().is_some_and(|d| d.dismiss_child()) {
                 self.pressed = None;
                 self.last_click.3 = 0;
@@ -237,6 +244,9 @@ impl App {
                 self.focus = Focus::Panel(t);
                 self.drag = Drag::Panel(t);
                 self.with_panel(t, |p, app| p.click(app, id, x, y, clicks));
+            }
+            Some(Hit::DialogFrame(edges)) => {
+                self.drag = Drag::DialogFrame { edges, x0: x, y0: y, r0: self.hit_rect(Hit::DialogArea) };
             }
             Some(Hit::Dialog(id)) => {
                 self.drag = Drag::Dialog;
