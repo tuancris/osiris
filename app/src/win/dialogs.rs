@@ -29,6 +29,7 @@ pub struct InputDialog {
     label: String,
     field: TextField,
     on_ok: Option<OnText>,
+    optional: bool,
     done: bool,
     field_r: R,
 }
@@ -39,9 +40,10 @@ impl InputDialog {
         // Select the name without its extension, as IDEA's Rename does.
         field.anchor = 0;
         field.caret = initial.rfind('.').filter(|&i| i > 0).unwrap_or(initial.len());
-        Self { title: title.into(), label: label.into(), field, on_ok: Some(Box::new(on_ok)), done: false, field_r: R::default() }
+        Self { title: title.into(), label: label.into(), field, optional:false, on_ok: Some(Box::new(on_ok)), done: false, field_r: R::default() }
     }
 
+    pub fn optional(mut self)->Self{self.optional=true;self}
     pub fn masked(mut self) -> Self { self.field.password=true; self }
 
     fn accept(&mut self, app: &mut App) {
@@ -64,7 +66,7 @@ impl Dialog for InputDialog {
         self.field_r = R::new(body.x + 16.0, body.y + 28.0, body.w - 32.0, 30.0);
         let r = self.field_r;
         app.ui_field(&mut self.field, r, true, Hit::Dialog(FIELD));
-        ok_cancel(app, body, "OK", !self.field.text.trim().is_empty());
+        ok_cancel(app, body, "OK", self.optional || !self.field.text.trim().is_empty());
     }
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         match id {
@@ -79,7 +81,7 @@ impl Dialog for InputDialog {
     }
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
         if VIRTUAL_KEY(vk) == VK_RETURN {
-            if !self.field.text.trim().is_empty() {
+            if self.optional || !self.field.text.trim().is_empty() {
                 self.accept(app);
             }
             return true;

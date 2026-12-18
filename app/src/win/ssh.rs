@@ -13,7 +13,10 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap())
 }
 pub fn manager() -> &'static SshManager {
-    static M: OnceLock<SshManager> = OnceLock::new();
+    shared().as_ref()
+}
+pub fn shared()-> &'static std::sync::Arc<SshManager>{
+    static M: OnceLock<std::sync::Arc<SshManager>> = OnceLock::new();
     M.get_or_init(|| {
         let dir = crate::state::data_dir().expect("APPDATA");
         #[cfg(not(test))]
@@ -24,7 +27,7 @@ pub fn manager() -> &'static SshManager {
             ide_ssh::SshFiles { known_hosts: dir.join("qa-known-hosts"), config: None },
         );
         m.set_configs(ide_workspace::settings::SettingsStore::load(&dir, None).effective().ssh.configs);
-        m
+        std::sync::Arc::new(m)
     })
 }
 const AUTH: [(Auth, &str); 3] = [

@@ -306,11 +306,12 @@ enum Req {
     Completion { path: PathBuf },
     Hover { path: PathBuf, pos: usize },
     Locations(LocKind),
+    Subtypes,
     Symbols { path: PathBuf },
     HoverDoc { path: PathBuf, pos: usize },
     Calls { token: u64, prepare: bool },
     Edits { label: String, path: Option<PathBuf> },
-    CodeActions,
+    CodeActions(&'static str),
     Signature { path: PathBuf },
     Ignore,
 }
@@ -324,6 +325,46 @@ pub struct CodeAction {
     pub command: Option<Value>,
 }
 
+fn action_filter(id:&str)->(&'static str,&'static [&'static str]){
+    match id{
+        "refactor.extractVariable"=>("refactor.extract",&["variable","local","let binding"]),
+        "refactor.extractConstant"=>("refactor.extract",&["constant","const "]),
+        "refactor.extractField"=>("refactor.extract",&["field","attribute"]),
+        "refactor.extractMethod"=>("refactor.extract",&["method","function"]),
+        "refactor.extractParameter"=>("refactor.extract",&["parameter"]),
+        "refactor.extractInterface"=>("refactor.extract",&["interface","trait"]),
+        "refactor.extractTypeAlias"=>("refactor.extract",&["type alias","typealias","typedef"]),
+        "refactor.inline"=>("refactor.inline",&["inline"]),
+        "refactor.changeSignature"=>("refactor.rewrite",&["change signature"]),
+        "refactor.pullMembersUp"=>("refactor",&["pull up","pull members up"]),
+        "refactor.pushMembersDown"=>("refactor",&["push down","push members down"]),
+        "code.optimizeImports"=>("source.organizeImports",&["organize imports","sort imports"]),
+        "code.cleanup"=>("source.fixAll",&["fix all"]),
+        "code.implementMethods"=>("refactor",&["implement"]),
+        "code.overrideMethods"=>("refactor",&["override"]),
+        _=>("",&[])
+    }
+}
+fn menu_actions(v:&Value,id:&str)->Vec<CodeAction>{
+    if id.is_empty(){return parse_code_actions(v)}
+    let (kind,words)=action_filter(id);
+    let matches=v.as_array().into_iter().flatten().filter(|item|{
+        let k=item["kind"].as_str().unwrap_or_default();
+        let title=item["title"].as_str().unwrap_or_default().to_lowercase();
+        (kind.starts_with("source.") && (k==kind || k.strip_prefix(kind).is_some_and(|s|s.starts_with('.'))))
+        || ((k.is_empty()||k.starts_with(kind)) && words.iter().any(|w|title.contains(w)||k.to_lowercase().contains(w)))
+    }).cloned().collect();
+    parse_code_actions(&Value::Array(matches))
+}
+#[test]
+fn menu_actions_keep_requested_refactoring(){
+    let v=json!([{"kind":"refactor.extract","title":"Extract variable","command":"v"},{"kind":"refactor.extract","title":"Extract method","command":"m"},{"kind":"source.fixAll.ruff","title":"Ruff","command":"r"}]);
+    assert_eq!(menu_actions(&v,"refactor.extractMethod")[0].title,"Extract method");
+    assert_eq!(menu_actions(&v,"refactor.extractVariable").len(),1);
+    assert!(menu_actions(&v,"refactor.inline").is_empty());
+    assert_eq!(menu_actions(&v,"code.cleanup").len(),1);
+    assert_eq!(menu_actions(&v,"").len(),3);
+}
 /// `(Command | CodeAction)[]`; disabled actions are dropped, preferred quick fixes come first.
 pub fn parse_code_actions(v: &Value) -> Vec<CodeAction> {
     let mut out: Vec<CodeAction> = v
@@ -579,6 +620,18 @@ impl Lsp {
         self.request_raw("textDocument/signatureHelp", p, Req::Signature { path: path.to_path_buf() }, false);
     }
 
+    pub fn hierarchy(&mut self,path:&Path,rope:&Rope,pos:usize,c:&str){
+        let p=Self::pos_params(path,rope,pos);
+        match c {
+            "navigate.methodHierarchy"=>self.request_raw("textDocument/implementation",p,Req::Locations(LocKind::References),false),
+            "navigate.superMethod"=>self.request_raw("textDocument/declaration",p,Req::Locations(LocKind::Definition),false),
+            _=>self.request_raw("textDocument/prepareTypeHierarchy",p,Req::Subtypes,false)
+        };
+    }
+    pub fn navigate(&mut self,path:&Path,rope:&Rope,pos:usize,implementation:bool){
+        let method=if implementation{"textDocument/implementation"}else{"textDocument/typeDefinition"};
+        self.request_raw(method, Self::pos_params(path,rope,pos), Req::Locations(LocKind::Definition),false);
+    }
     pub fn definition(&mut self, path: &Path, rope: &Rope, pos: usize) {
         let p = Self::pos_params(path, rope, pos);
         self.request_raw("textDocument/definition", p, Req::Locations(LocKind::Definition), false);
@@ -641,6 +694,9 @@ impl Lsp {
 
     /// `textDocument/codeAction` for the range, with the diagnostics that overlap it.
     pub fn code_actions(&mut self, path: &Path, rope: &Rope, a: usize, b: usize, diags: &[Diag]) {
+        self.actions_for(path,rope,a,b,diags,"")
+    }
+    pub fn actions_for(&mut self,path:&Path,rope:&Rope,a:usize,b:usize,diags:&[Diag],filter:&'static str){
         let (sl, sc) = to_lsp(rope, a);
         let (el, ec) = to_lsp(rope, b);
         let pos = |l: u32, c: u32| json!({ "line": l, "character": c });
@@ -650,7 +706,9 @@ impl Lsp {
             .map(|d| json!({ "range": { "start": pos(d.line, d.col), "end": pos(d.end_line, d.end_col) }, "severity": d.severity, "message": d.message, "source": d.source }))
             .collect();
         let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": pos(sl, sc), "end": pos(el, ec) }, "context": { "diagnostics": diags, "triggerKind": 1 } });
-        self.request_raw("textDocument/codeAction", p, Req::CodeActions, false);
+        let mut p=p;
+        if !filter.is_empty(){p["context"]["only"]=json!([action_filter(filter).0]);}
+        self.request_raw("textDocument/codeAction", p, Req::CodeActions(filter), false);
     }
 
     pub fn execute_command(&mut self, command: &Value) {
@@ -718,7 +776,7 @@ impl Lsp {
                             Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
                             Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
-                            Req::CodeActions => out.push(Event::CodeActions(Vec::new())),
+                            Req::CodeActions(_) => out.push(Event::CodeActions(Vec::new())),
                             Req::Signature { path } => out.push(Event::Signature { path, sig: None }),
                             Req::Calls { token, prepare } => out.push(Event::NavError { what: if prepare { "textDocument/prepareCallHierarchy" } else { "callHierarchy/incomingCalls" }, token, message }),
                             _ => {}
@@ -836,6 +894,11 @@ impl Lsp {
                     out.push(Event::Hover { path, pos, lines });
                 }
             }
+            Req::Subtypes=>{
+                if let Some(item)=r.get(0){
+                    self.request_raw("typeHierarchy/subtypes",json!({"item":item}),Req::Locations(LocKind::References),false);
+                }else{out.push(Event::Locations{kind:LocKind::References,items:vec![]})}
+            }
             Req::Locations(kind) => {
                 let arr = match r {
                     Value::Array(a) => a,
@@ -874,7 +937,7 @@ impl Lsp {
                 };
                 out.push(Event::Edits { label, files });
             }
-            Req::CodeActions => out.push(Event::CodeActions(parse_code_actions(&r))),
+            Req::CodeActions(filter) => out.push(Event::CodeActions(menu_actions(&r,filter))),
             Req::Ignore => {}
         }
     }

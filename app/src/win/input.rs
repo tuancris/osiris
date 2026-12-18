@@ -621,6 +621,7 @@ impl App {
 
     /// Shows a tool window (adding it to its stripe) and focuses it.
     pub fn show_tool(&mut self, t: Tool) {
+        self.menu_history.last_tool=Some(t);
         if t==Tool::Terminal && crate::state::options().files.auto_save && self.docs.iter().any(|d|d.doc.dirty()) {self.save_all();}
         if !t.default_on_stripe() && !self.stripe_extra.contains(&t) {
             self.stripe_extra.push(t);
@@ -766,7 +767,7 @@ impl App {
                 "Search Everywhere"|"Recent Files"|"Go to File"=>self.open_popup(),
                 "Run Anything"=>return (Command::Action(Action::RunAnything),true),
                 "Find in Files"=>self.show_tool(Tool::Find),
-                "Save All"=>self.save_all(),
+                "Save All"=>self.explicit_save(),
                 "Run"|"Debug"=>self.run_selected(action=="Debug"),
                 "Stop"=>self.stop_all(),
                 "Toggle Line Breakpoint"=>self.toggle_breakpoint(),
@@ -825,7 +826,7 @@ impl App {
             (true,true,false,VK_S) => return (Command::Action(Action::Cmd("file.saveAs")),true),
             (true,false,false,VK_F9) => return (Command::Action(Action::Cmd("build.buildProject")),true),
             (true, false, false, VK_S) => {
-                self.save_all();
+                self.explicit_save();
                 self.flash("All files are saved");
                 return (Command::Repaint, true);
             }
@@ -1155,7 +1156,8 @@ impl App {
         true
     }
 
-    fn key_editor(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
+    pub(super) fn key_editor(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
+        self.macros.key(key,m);
         let hwnd = self.hwnd;
         let page = (self.editor_rect.h / self.gfx.line_h).max(1.0) as isize;
         let Some(od) = self.docs.get_mut(self.active) else { return false };
@@ -1280,6 +1282,11 @@ impl App {
             }
             _ => return false,
         }
+        if c&&matches!(key,VK_C|VK_X)&&let Some(value)=sys::clipboard_get(hwnd)&&!value.is_empty()&&value.len()<=65536{
+            self.clip_history.retain(|s|s!=&value);
+            self.clip_history.push_front(value);
+            self.clip_history.truncate(20);
+        }
         self.ensure_caret_visible();
         true
     }
@@ -1334,6 +1341,7 @@ impl App {
             Focus::Editor => {
                 let Some(od) = self.doc_mut() else { return false };
                 od.doc.type_char_all(ch);
+                self.macros.text(ch);self.mark_edit();
                 self.ensure_caret_visible();
                 self.on_typed(ch);
             }

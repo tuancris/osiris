@@ -62,6 +62,9 @@ pub struct NavHistory {
 }
 
 impl NavHistory {
+    pub fn recent(&self)->Vec<super::menu::MenuItem>{
+        self.back.iter().rev().map(|p|super::menu::MenuItem::new(format!("{} @ {}",p.path.display(),p.pos),super::menu::Action::NavPoint(p.path.clone(),p.pos))).collect()
+    }
     /// Records `p` as a place to come back to; a new jump clears Forward.
     pub fn push(&mut self, p: NavPoint) {
         if self.back.last() != Some(&p) {

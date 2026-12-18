@@ -233,10 +233,25 @@ impl App {
             "app.whatsNew" => (C("update.notes"), ""),
             "app.checkForUpdates" => (Action::CheckUpdates, ""),
             "app.about" => (A(ABOUT), ""),
+            "code.collapseBlock" => (C("fold.collapse"), ""),
+            _ if c.starts_with("macro.") => (C(c),""),
+            "run.runContext"|"run.debugContext" if path.is_some() => (C(c),""),
+            "debug.showExecutionPoint"|"debug.viewBreakpoints"|"code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap" => (C(c),""),
+            "github.actions.show"=>(T(Tool::GitHubActions),""),
+            "run.coverage"|"run.profile" if project => (C(c),""),
+            "coverage.hide"|"view.zoomIn"|"view.zoomOut"|"view.resetZoom"|"layout.save"|"layout.saveCurrent"|"layout.restoreCurrent"|"code.showErrorDescription"|"debug.quickEvaluate"|"code.expressionTypeInfo"|"navigate.previousMethod"|"navigate.nextMethod"|"navigate.customRegion"|"code.collapseDocComments"|"code.expandDocComments"|"code.surroundWith"|"code.insertLiveTemplate"|"code.surroundWithLiveTemplate"|"code.saveAsLiveTemplate"|"code.pasteFromHistory" => (C(c),""),
+            "view.quickSwitchScheme"=>(A(THEME),""),
+            "db.newDataSource" => (Action::Panel(Tool::Database,0),""),
+            "db.openConsole" => (Action::Panel(Tool::Database,17),""),
+            "view.toggleToolbar"|"view.toggleStatusBar"|"view.toggleToolWindowBars"|"editor.resetFontSize"|"editor.resetFontSizeAll" => (C(c),""),
+            _ if c.starts_with("deployment.") && project => (C(c),""),
+            "navigate.callHierarchy"=>(T(Tool::Hierarchy),""),
+            _ if more::supports(c)=>(C(c),hint),
+            _ if extended::supports(c) => (C(c), hint),
             _ => (Action::None, hint),
         };
         let enabled = action != Action::None
-            && (doc || !matches!(c.split('.').next(), Some("editor" | "code" | "edit" | "refactor")));
+            && (c=="editor.reopenClosedTab" || doc || !matches!(c.split('.').next(), Some("editor" | "code" | "edit" | "refactor")));
         let mut item = m(label, action).enabled(enabled).key(key);
         match c {
             "file.openProject" | "file.openInNewWindow" | "workspace.open" | "project.attach" => {
@@ -246,6 +261,10 @@ impl App {
             "file.reloadAllFromDisk" | "file.invalidateCaches" => item.icon(icons::REFRESH),
             "file.settings" => item.icon(icons::SETTINGS16),
             "file.projectStructure" => item.icon(icons::PROJECT_STRUCTURE),
+            "deployment.toggleAutoUpload"=>item.checked(self.auto_upload()),
+            "view.toggleToolbar"=>item.checked(crate::state::options().appearance.show_main_toolbar),
+            "view.toggleStatusBar"=>item.checked(crate::state::options().appearance.show_status_bar),
+            "view.toggleToolWindowBars"=>item.checked(crate::state::options().appearance.show_tool_window_bars),
             "file.togglePowerSave" => item.checked(crate::state::get("power.save").as_deref() == Some("1")),
             "file.lineSeparators.crLf" | "file.lineSeparators.lf" => {
                 item.checked(self.doc().is_some_and(|d| d.doc.crlf == c.ends_with("crLf")))
@@ -307,6 +326,10 @@ impl App {
 }
 pub(super) fn execute(hwnd: HWND, c: &'static str) {
     use crate::win::runchooser::Mode;
+    if c.starts_with("macro."){with_app(|a|crate::win::macros::run(a,c,None));return}
+    if c.starts_with("deployment."){with_app(|a|crate::win::deploy::menu(a,c,None));return}
+    if more::supports(c){return more::execute(c)}
+    if extended::supports(c) {return extended::execute(hwnd,c)}
     match c {
         "file.openInNewWindow" | "window.new" => {
             let Some(path) = sys::pick(hwnd, true) else { return };
@@ -518,6 +541,34 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                         d.doc.version += 1;
                     }
                 }
+                "editor.resetFontSize"|"editor.resetFontSizeAll"=>a.apply_editor_font(),
+                "view.toggleToolbar"|"view.toggleStatusBar"|"view.toggleToolWindowBars"=>{
+                    let mut opts=(*crate::state::options()).clone();
+                    let v=match c{
+                        "view.toggleToolbar"=>&mut opts.appearance.show_main_toolbar,
+                        "view.toggleStatusBar"=>&mut opts.appearance.show_status_bar,
+                        _=>&mut opts.appearance.show_tool_window_bars
+                    };
+                    *v=!*v;crate::state::install_options(opts)
+                }
+                "run.coverage"|"run.profile"=>{
+                    let tool=if c=="run.coverage"{Tool::Coverage}else{Tool::Profiler};
+                    a.show_tool(tool);a.with_panel(tool,|p,a|p.action(a,1));
+                }
+                "coverage.hide"=>{for slot in [&mut a.left_tool,&mut a.right_tool,&mut a.bottom_tool]{if *slot==Some(Tool::Coverage){*slot=None}}a.focus=Focus::Editor}
+                "view.zoomIn"|"view.zoomOut"|"view.resetZoom"=>crate::win::set_zoom(a,match c{"view.zoomIn"=>10,"view.zoomOut"=>-10,_=>0}),
+                "layout.save"|"layout.saveCurrent"|"layout.restoreCurrent"=>extended::layout(a,c),
+                "code.showErrorDescription"|"debug.quickEvaluate"|"code.expressionTypeInfo"|"navigate.previousMethod"|"navigate.nextMethod"|"navigate.customRegion"|"code.collapseDocComments"|"code.expandDocComments"|"code.surroundWith"|"code.insertLiveTemplate"|"code.surroundWithLiveTemplate"|"code.saveAsLiveTemplate"|"code.pasteFromHistory"=>extended::extra(a,c),
+                "run.runContext"=>a.run_current(),
+                "run.debugContext"=>a.debug_current(),
+                "debug.showExecutionPoint"=>{
+                    if let Some(f)=a.ide.dap.as_ref().and_then(|d|d.frames.get(d.frame)).cloned()&&let Some(p)=f.path{a.goto(&p,f.line.saturating_sub(1)as usize,0)}else{a.flash("Pause the debugger first")}
+                }
+                "debug.viewBreakpoints"=>{
+                    let items=a.ide.breakpoints.iter().flat_map(|(p,set)|set.iter().map(move |&l|m(&format!("{}:{}",p.display(),l+1),Action::Location(p.clone(),l)))).collect::<Vec<_>>();
+                    if items.is_empty(){a.flash("No breakpoints")}else{a.open_menu(items,a.mouse.0,a.mouse.1)}
+                }
+                "code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap"=>{if let Some(d)=a.doc_mut(){extended::selection(&mut d.doc,c);a.rehighlight();a.ensure_caret_visible()}}
                 "code.parameterInfo" => a.parameter_info(None),
                 "build.buildProject" if a.project.is_some() => {
                     a.show_tool(Tool::Build);

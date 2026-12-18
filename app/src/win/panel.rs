@@ -163,6 +163,11 @@ impl App {
 
     /// Wakes panels and the dialog after background work.
     pub fn poll_panels(&mut self) {
+        self.poll_deploy();
+        if let Some(rx)=self.menu_history.patch.as_ref()&&let Ok(result)=rx.try_recv(){
+            self.menu_history.patch=None;
+            match result{Ok(_)=>{self.reload_tree_files();self.refresh_tree_keep();self.flash("Patch applied")},Err(e)=>self.flash(e)}
+        }
         let tools: Vec<Tool> = self.panels.keys().copied().collect();
         for t in tools {
             self.with_panel(t, |p, app| p.poll(app));

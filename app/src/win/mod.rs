@@ -24,6 +24,8 @@ mod runchooser;
 mod typepicker;
 mod settings;
 mod ssh;
+mod deploy;
+mod macros;
 mod single;
 mod sys;
 mod tools;
@@ -241,9 +243,19 @@ fn lparam_xy(l: LPARAM) -> (i32, i32) {
     ((l.0 & 0xffff) as i16 as i32, ((l.0 >> 16) & 0xffff) as i16 as i32)
 }
 
+thread_local! {static MENU_ZOOM:std::cell::Cell<i32>=const{std::cell::Cell::new(100)};}
+fn zoom()->f32{MENU_ZOOM.get()as f32/100.}
+fn set_zoom(a:&mut App,delta:i32){
+    let old=zoom();
+    MENU_ZOOM.set(if delta==0{100}else{(MENU_ZOOM.get()+delta).clamp(70,180)});
+    let ratio=zoom()/old;
+    a.width/=ratio;a.height/=ratio;
+    a.gfx.set_dpi(a.gfx.dpi*ratio);
+    a.flash(format!("Zoom {}%",MENU_ZOOM.get()))
+}
 fn dips(hwnd: HWND, px: i32, py: i32) -> (f32, f32) {
     let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-    let s = 96.0 / dpi.max(1.0);
+    let s = 96.0 / (dpi.max(1.0)*zoom());
     (px as f32 * s, py as f32 * s)
 }
 
@@ -307,7 +319,7 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
         OPEN_PROJECT => run_command(hwnd, Command::OpenProject),
         OPEN_FILE => run_command(hwnd, Command::OpenFile),
         SAVE_ALL => {
-            with_app(|a| a.save_all());
+            with_app(|a| a.explicit_save());
         }
         CLOSE_TAB => {
             with_app(|a| a.close_tab(a.active));
@@ -319,6 +331,7 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
                 if a.docs.iter().any(|d| d.doc.path.is_some() && d.doc.dirty()) {
                     return;
                 }
+                a.deploy=Default::default();
                 a.panels.remove(&tools::Tool::Agents);
                 agents::hub::shutdown();
                 a.stop_runs();
@@ -568,14 +581,14 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_DPICHANGED => {
                 let dpi = (wp.0 & 0xffff) as f32;
-                with_app(|a| a.gfx.set_dpi(dpi));
+                with_app(|a| a.gfx.set_dpi(dpi*zoom()));
                 let r = &*(lp.0 as *const RECT);
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 LRESULT(0)
             }
             WM_GETMINMAXINFO => {
                 let mm = &mut *(lp.0 as *mut MINMAXINFO);
-                let s = GetDpiForWindow(hwnd) as f32 / 96.0;
+                let s = GetDpiForWindow(hwnd) as f32 * zoom() / 96.0;
                 mm.ptMinTrackSize = POINT { x: (640.0 * s) as i32, y: (400.0 * s) as i32 };
                 LRESULT(0)
             }
@@ -1455,6 +1468,15 @@ fn title_menu_navigation() {
             ["File","Edit","View","Navigate","Code","Refactor","Build","Run","Git(S)","Tools","Window","Help"]);
         let (n,b)=counts(&groups);
         println!("Menu commands available in sample project: {b}/{n}");
+        fn unresolved(items:&[MenuItem],group:&str){
+            for i in items{
+                if i.separator{continue}
+                if !i.children.is_empty(){unresolved(&i.children,&format!("{group} > {}",i.label))}
+                else if i.action==Action::None{println!("UNBOUND {group} > {}",i.label)}
+            }
+        }
+        unresolved(&groups,"Menu");
+        assert!(b>=285,"unexpected menu coverage {b}/{n}");
         for group in &groups{println!("{} {:?}",group.label,counts(&group.children));}
         a.paint();
         assert_eq!(a.hit_at(19.,20.),Some(Hit::MainMenu));
@@ -1497,6 +1519,18 @@ fn title_menu_navigation() {
         assert_eq!(std::fs::read_to_string(&dst).unwrap(),"\u{feff}a\r\nb\r\n");
         doc.undo();
         assert_eq!(doc.rope.to_string(),"b\na\n");
+        let old=a.gfx.dpi;
+        set_zoom(&mut a,10);assert!((a.gfx.dpi-old*1.1).abs()<0.05);
+        set_zoom(&mut a,0);assert!((a.gfx.dpi-old).abs()<0.05);
+        macros::run(&mut a,"macro.startRecording",None);
+        assert!(a.on_char('q'));
+        macros::run(&mut a,"macro.stopRecording",None);
+        a.dialog=None;
+        let before=a.doc().unwrap().doc.rope.len_chars();
+        macros::run(&mut a,"macro.playBack",None);
+        assert_eq!(a.doc().unwrap().doc.rope.len_chars(),before+1);
+
+
         drop(a);
         let _=DestroyWindow(h);
     }

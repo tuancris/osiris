@@ -208,7 +208,8 @@ impl App {
     }
 
     /// Alt+Enter: asks the language server for quick fixes at the caret or selection.
-    pub fn request_code_actions(&mut self) {
+    pub fn request_code_actions(&mut self) {self.filtered_actions("")}
+    pub fn filtered_actions(&mut self,id:&'static str) {
         self.lsp_sync();
         let Some(od) = self.docs.get(self.active) else { return };
         let Some(path) = od.doc.path.clone() else { return };
@@ -219,7 +220,7 @@ impl App {
         let (a, b) = od.doc.selection();
         let diags = self.ide.diags.get(&path).cloned().unwrap_or_default();
         match self.ide.lsp.get_mut(lang) {
-            Some(l) if l.supports("codeActionProvider") != Some(false) => l.code_actions(&path, &od.doc.rope, a, b, &diags),
+            Some(l) if l.supports("codeActionProvider") != Some(false) => l.actions_for(&path, &od.doc.rope, a, b, &diags,id),
             Some(l) => {
                 let name = l.name;
                 self.flash(format!("{name} offers no context actions"));

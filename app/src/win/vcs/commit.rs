@@ -1745,6 +1745,13 @@ impl Panel for CommitView {
 
     fn action(&mut self, a: &mut App, id: u32) {
         match id {
+            9001 => {
+                if let Some(i)=self.repos.iter().position(|r|Some(&r.root)==a.vcs_root.as_ref()){
+                    self.open_stash_dialog(a,i,vec![]);
+                }else{a.flash("Wait for Commit to load the active repository and retry");self.refresh(a)}
+            }
+            9002 => {self.stash_tab=true;self.refresh(a)}
+            9003 => self.rollback(a,true),
             A_MORE => {
                 let items = self.view_menu();
                 let (x, y) = a.mouse;

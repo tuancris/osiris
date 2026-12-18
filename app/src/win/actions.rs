@@ -3,6 +3,8 @@
 
 pub(crate) mod project_menu;
 mod main_bar;
+mod extended;
+pub(crate) mod more;
 pub use project_menu::ProjectMenuState;
 use super::app::{App, Focus, Hit, Tool};
 use super::dialogs::{ConfirmDialog, InputDialog, RunAnythingDialog};
@@ -520,6 +522,11 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::Cmd(c) => run_cmd(hwnd, c),
         Action::SinglePath(c,p)=>{super::with_app(|a|a.dispatch_project(c,p,true));}
         Action::CopyText(text)=>super::sys::clipboard_set(hwnd,&text),
+        Action::Insert(text)=>{super::with_app(|a|{if let Some(d)=a.doc_mut(){d.doc.insert(&text,crate::model::editor::EditKind::Other);a.rehighlight();a.ensure_caret_visible()}});},
+        Action::Macro(edit,name)=>{super::with_app(|a|super::macros::run(a,if edit{"macro.edit"}else{"macro.playSaved"},Some(name)));},
+        Action::NavPoint(path,pos)=>{super::with_app(|a|{a.nav_mark();a.open_file(&path);if let Some(d)=a.doc_mut()&&d.doc.path.as_ref()==Some(&path){d.doc.caret=pos.min(d.doc.rope.len_chars());d.doc.anchor=d.doc.caret;d.doc.extra.clear();a.ensure_caret_visible()}});},
+        Action::Location(path,line)=>{super::with_app(|a|a.goto(&path,line,0));},
+        Action::Deploy(c,id) => {super::with_app(|a|super::deploy::menu(a,c,Some(id)));},
         Action::PathCmd(c, p) => run_path_cmd(hwnd, c, p),
     }
 }

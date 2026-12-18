@@ -63,7 +63,16 @@ foreach ($crate in Get-ChildItem $buildDir -Directory) {
         if ($keep.Contains($key)) { continue }
         $size = (Get-ChildItem $hash.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
         $freed += $size; $removed++
-        if (-not $DryRun) { cmd /c rmdir /s /q "`"$($hash.FullName)`"" }
+        if (-not $DryRun) {
+            $resolved = (Resolve-Path -LiteralPath $hash.FullName).ProviderPath
+            if (-not $resolved.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
+                $hash.Name -notmatch '^[0-9a-f]{16}$' -or
+                (($crate.Attributes -bor $hash.Attributes) -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-ChildItem -LiteralPath $resolved -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1)) {
+                throw "Refusing to prune unexpected build path $resolved"
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
     }
     if (-not $DryRun -and -not (Get-ChildItem $crate.FullName -Force)) { Remove-Item $crate.FullName -Force }
 }

@@ -225,6 +225,10 @@ impl Drop for Popup{fn drop(&mut self){self.scan_cancel.cancel();}}
 
 pub struct App {
     pub hwnd: HWND,
+    pub clip_history:std::collections::VecDeque<String>,
+    pub menu_history:super::actions::more::History,
+    pub macros:super::macros::Recording,
+    pub deploy: super::deploy::Jobs,
     pub gfx: Gfx,
     pub theme: Theme,
     pub width: f32,
@@ -345,7 +349,7 @@ impl App {
             tree_sel: 0,
             tree_anchor: None,
             tree_scroll: 0.0,
-            branch: None, vcs_root: None, git_colors: HashMap::new(),
+            clip_history:Default::default(),menu_history:Default::default(),macros:Default::default(),deploy:Default::default(),branch: None, vcs_root: None, git_colors: HashMap::new(),
             docs: Vec::new(),
             refactor:Default::default(),annotation:None,selected_tabs:Default::default(),split:None,other_rect:R::default(),
             active: 0,
@@ -463,6 +467,7 @@ impl App {
     // ------------------------------------------------------------- project
 
     pub fn open_project(&mut self, dir: &Path) {
+        self.deploy=Default::default();self.menu_history=Default::default();
         self.save_all();
         if self.docs.iter().any(|d|d.doc.path.is_some()&&d.doc.dirty()){return}
         let dir = dunce_canonical(dir);
@@ -709,7 +714,7 @@ impl App {
             persist_previous(&self.docs[i]);
         }
         let d=self.docs.remove(i);
-        if let Some(path)=d.doc.path && !d.snapshots.is_empty(){
+        if let Some(path)=d.doc.path{
             self.closed_history.push_front((path,d.snapshots));
             let mut bytes=0;
             self.closed_history.retain(|(_,s)|{bytes+=s.iter().map(|(_,r)|r.len_bytes()).sum::<usize>();bytes<=8*1024*1024});

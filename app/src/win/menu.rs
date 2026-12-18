@@ -12,6 +12,11 @@ use std::path::PathBuf;
 /// later from the window procedure (some actions open system dialogs).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Insert(String),
+    Macro(bool,String),
+    Location(PathBuf,usize),
+    NavPoint(PathBuf,usize),
+    Deploy(&'static str,String),
     SinglePath(&'static str,PathBuf),
     CopyText(String),
     Thread(i64),

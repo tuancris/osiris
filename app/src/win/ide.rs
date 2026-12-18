@@ -111,6 +111,12 @@ impl App {
         self.with_lsp(|l, p, r, c| l.completion(p, r, c, trigger));
     }
 
+    pub fn hierarchy(&mut self,c:&str){
+        self.with_lsp(|l,p,r,pos|l.hierarchy(p,r,pos,c));
+    }
+    pub fn navigate_lsp(&mut self, implementation: bool) {
+        self.with_lsp(|l,p,r,c|l.navigate(p,r,c,implementation));
+    }
     pub fn goto_definition(&mut self) {
         self.with_lsp(|l, p, r, c| l.definition(p, r, c));
     }
@@ -540,6 +546,7 @@ impl App {
 
     /// Long-running git commands stream into the terminal.
     pub fn git_stream(&mut self, args: &[&str]) {
+        if self.terminal.is_running(){self.flash("Another terminal operation is active");return}
         let Some(p) = self.vcs_root.clone().or_else(|| self.project.clone()) else { return };
         let git = crate::state::get("git.path").unwrap_or_else(|| "git".into());
         self.terminal.start(format!("git {}", args.join(" ")), git.into(), args.iter().map(|s| s.to_string()).collect(), &p, self.notify());
