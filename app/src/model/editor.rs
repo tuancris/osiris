@@ -213,15 +213,25 @@ impl Document {
         }
     }
 
+    pub fn reorder_lines(&mut self,reverse:bool) {
+        let (start,end)=if self.has_selection(){self.selected_lines()}else{(0,self.line_count()-1)};
+        let mut lines:Vec<_>=(start..=end).map(|i|self.line_text(i)).collect();
+        if end+1==self.line_count() && lines.last().is_some_and(String::is_empty){lines.pop();}
+        if lines.len()<2{return}
+        let last=start+lines.len()-1;
+        if reverse{lines.reverse()}else{lines.sort()}
+        self.replace_ranges(&[(self.pos(start,0),self.pos(last,self.line_len(last)),lines.join("\n"))]);
+    }
+    pub fn write_copy(&self,path:&Path)->std::io::Result<()> {
+        let mut text=self.rope.to_string();
+        if self.bom{text.insert(0,'\u{feff}');}
+        if self.crlf{text=text.replace('\n',"\r\n");}
+        std::fs::write(path,text)
+    }
     pub fn save(&mut self) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else { return Ok(()) };
         self.clean_on_save();
-        let mut text = self.rope.to_string();
-        if self.bom { text.insert(0,'\u{feff}'); }
-        if self.crlf {
-            text = text.replace('\n', "\r\n");
-        }
-        std::fs::write(&path, text)?;
+        self.write_copy(&path)?;
         self.disk_stamp = Self::stamp(&path);
         self.changed_lines.clear();
         self.saved_version = self.version;

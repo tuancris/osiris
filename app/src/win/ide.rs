@@ -70,6 +70,7 @@ impl App {
 
     /// Starts the language server for the active file if needed and keeps it in sync.
     pub fn lsp_sync(&mut self) {
+        if crate::state::get("power.save").as_deref()==Some("1"){return}
         let Some(project) = self.project.clone() else { return };
         let Some(od) = self.docs.get(self.active) else { return };
         let Some(path) = od.doc.path.clone() else { return };

@@ -192,6 +192,7 @@ impl App {
         self.hit(R::new(0.0, 0.0, w, TITLE_H), Hit::Caption);
         let by = 6.0; // 2px top padding, 30px buttons centred in 40px.
         let mut x = 5.0;
+        if self.paint_titles() { return; }
         let menu = R::new(x, by, 30.0, 30.0);
         self.button_bg(menu, Hit::MainMenu, 8.0);
         self.gfx.icon(icons::MAIN_MENU, dark, x + 5.0, by + 5.0, 20.0);
@@ -199,7 +200,7 @@ impl App {
         x += 30.0 + 4.0 + 10.0;
 
         // Project widget: badge, name, chevron.
-        let name = self.project.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Open Project".into());
+        let name = self.project_label();
         let tw = self.gfx.measure(&name, Font::Ui13);
         let pw = 10.0 + 20.0 + 6.0 + tw + 6.0 + 12.0 + 6.0;
         let pr = R::new(x, by, pw, 30.0);

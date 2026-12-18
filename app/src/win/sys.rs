@@ -79,6 +79,21 @@ pub fn pick(hwnd: HWND, folder: bool) -> Option<PathBuf> {
     }
 }
 
+pub fn save_path(hwnd:HWND,title:&str,name:&str)->Option<PathBuf>{
+    use windows::Win32::UI::Shell::{FileSaveDialog,IFileSaveDialog,FOS_OVERWRITEPROMPT};
+    unsafe {
+        let dlg:IFileSaveDialog=CoCreateInstance(&FileSaveDialog,None,CLSCTX_INPROC_SERVER).ok()?;
+        dlg.SetTitle(&HSTRING::from(title)).ok()?;
+        dlg.SetFileName(&HSTRING::from(name)).ok()?;
+        dlg.SetOptions(dlg.GetOptions().ok()?|FOS_OVERWRITEPROMPT).ok()?;
+        dlg.Show(Some(hwnd)).ok()?;
+        let p=dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path=p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        path.map(PathBuf::from)
+    }
+}
+
 pub fn new_duckdb(hwnd: HWND) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog};
     unsafe {

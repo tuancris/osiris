@@ -153,7 +153,11 @@ impl App {
         if self.dialog.is_none() {
             self.poll_project_job();
             if self.dialog.is_some(){return}
-            self.focus = self.focus_before_dialog.take().filter(|f| *f != Focus::Dialog).unwrap_or(Focus::Editor);
+            // A dialog can open a new document. Keep the focus selected by its action.
+            let previous = self.focus_before_dialog.take();
+            if self.focus == Focus::Dialog {
+                self.focus = previous.filter(|f| *f != Focus::Dialog).unwrap_or(Focus::Editor);
+            }
         }
     }
 

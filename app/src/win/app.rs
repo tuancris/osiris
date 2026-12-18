@@ -61,6 +61,7 @@ pub struct Notice {
 pub enum Hit {
     Caption,
     MainMenu,
+    MenuTitle(usize),
     ProjectWidget,
     Branch,
     RunConfig,
@@ -320,6 +321,7 @@ pub struct App {
     manual_reload:bool,
     disk_updates: Option<std::sync::mpsc::Receiver<(u64,Option<(std::time::SystemTime,u64)>,Document)>>,
     pub last_click: (Instant, f32, f32, u32),
+    pub alt_menu_pending: bool,
     pub last_shift: Option<Instant>,
     pub editor_rect: R,
     pub text_x: f32,
@@ -395,6 +397,7 @@ impl App {
             files_ready: false,
             caret_on: true, last_input: None, manual_reload:false, disk_updates: None,
             last_click: (Instant::now(), -100.0, -100.0, 0),
+            alt_menu_pending:false,
             last_shift: None,
             editor_rect: R::default(),
             text_x: 0.0,
@@ -433,10 +436,15 @@ impl App {
         self.update_title();
     }
 
+    pub fn project_label(&self)->String {
+        let Some(p)=self.project.as_ref() else{return "Open Project".into()};
+        crate::state::get(&format!("project.name.{}",p.display())).filter(|s|!s.is_empty()).unwrap_or_else(||p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    }
+
     pub fn update_title(&self) {
         let mut t = String::new();
-        if let Some(p) = &self.project {
-            t.push_str(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        if self.project.is_some() {
+            t.push_str(&self.project_label());
             if let Some(d) = self.doc() {
                 t.push_str(" – ");
                 if crate::state::options().appearance.full_path_in_title && let Some(path)=&d.doc.path {
@@ -602,7 +610,7 @@ impl App {
         }
     }
 
-    fn index_files(&mut self) {
+    pub(super) fn index_files(&mut self) {
         let Some(root) = self.project.clone() else { return };
         self.files_ready = false;
         self.files=Arc::default();
@@ -639,6 +647,18 @@ impl App {
     }
 
     // ---------------------------------------------------------------- files
+
+    pub fn reset_saved_language(&mut self) {
+        let Some(d)=self.doc_mut() else{return};
+        let Some(p)=d.doc.path.as_ref() else{return};
+        let lang=languages().detect(p,Some(&d.doc.line_text(0)));
+        d.lang_name=languages().name(&lang);
+        d.comment=languages().line_comment(&lang);
+        d.hl=Highlights::compute(&lang,&d.doc.rope,d.doc.version);
+        d.lang=lang;
+        d.blame=None;
+        d.snapshots.clear();
+    }
 
     pub fn open_file(&mut self, path: &Path) {
         if self.doc().is_some_and(|d| d.doc.path.as_deref() != Some(path)) {

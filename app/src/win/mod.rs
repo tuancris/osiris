@@ -282,8 +282,7 @@ fn run_command(hwnd: HWND, cmd: Command) {
         }
         Command::MainMenu => {
             with_app(|a| {
-                let items = a.main_menu();
-                a.open_menu(items, 5.0, TITLE_H - 2.0);
+                a.open_title(0);
             });
         }
         Command::Action(act) => actions::run_action(hwnd, act),
@@ -443,7 +442,18 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         if matches!(msg, WM_KEYDOWN|WM_CHAR|WM_LBUTTONDOWN|WM_RBUTTONDOWN|WM_MOUSEWHEEL) {
             with_app(|a| a.last_input=Some(std::time::Instant::now()));
         }
+        if matches!(msg,WM_KILLFOCUS|WM_LBUTTONDOWN|WM_RBUTTONDOWN|WM_MBUTTONDOWN) {
+            with_app(|a|a.alt_menu_pending=false);
+        }
         match msg {
+            WM_SYSKEYUP | WM_KEYUP if wp.0==0x12 => {
+                if with_app(|a| std::mem::take(&mut a.alt_menu_pending) && a.dialog.is_none() && a.popup.is_none() && crate::state::options().appearance.main_menu_alt).unwrap_or(false){
+                    with_app(|a|if a.menu.is_some(){a.menu=None}else{a.open_title(0)});
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd,msg,wp,lp)
+            }
             WM_NCCALCSIZE if wp.0 != 0 && FULLSCREEN.with(|f| f.get()).is_some() => LRESULT(0),
             WM_NCCALCSIZE if wp.0 != 0 => {
                 // Remove the system caption; keep resize borders. When maximized
@@ -667,6 +677,9 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp.0 as u16;
+                if vk!=0x12 || lp.0 & (1<<30)==0 {
+                    with_app(|a|a.alt_menu_pending=vk==0x12 && !input::mods().ctrl && !input::mods().shift);
+                }
                 // Let Alt+F4 and Alt+Space reach the system.
                 if msg == WM_SYSKEYDOWN && (vk == 0x73 || vk == 0x20) {
                     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1409,5 +1422,82 @@ fn ui_snapshots() {
         a.paint();
         a.snapshot(&out.join("run-configurations.png")).unwrap();
         let _ = DestroyWindow(h);
+    }
+}
+
+
+#[test]
+fn title_menu_navigation() {
+    use app::Hit;
+    use menu::{Action,MenuItem};
+    fn counts(items:&[MenuItem])->(usize,usize){
+        let mut n=0;let mut bound=0;
+        for it in items {
+            if it.separator{continue}
+            if it.children.is_empty(){n+=1;bound+=usize::from(it.action!=Action::None);}
+            else{let (a,b)=counts(&it.children);n+=a;bound+=b;}
+        }
+        (n,bound)
+    }
+    unsafe {
+        let _=CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),w!("Menu"),WS_POPUP,
+            0,0,1274,797,None,None,None,None).unwrap();
+        let mut a=App::new(h,gfx::Gfx::new(h,96.).unwrap(),true);
+        let tmp=tempfile::tempdir().unwrap();
+        let file=tmp.path().join("example.py");
+        std::fs::write(&file,"\u{feff}b\r\na\r\n").unwrap();
+        a.project=Some(tmp.path().into());
+        a.open_file(&file);
+        a.width=1274.;a.height=797.;a.gfx.resize(1274,797);
+        let groups=a.main_menu();
+        assert_eq!(groups.iter().map(|g|g.label.as_str()).collect::<Vec<_>>(),
+            ["File","Edit","View","Navigate","Code","Refactor","Build","Run","Git(S)","Tools","Window","Help"]);
+        let (n,b)=counts(&groups);
+        println!("Menu commands available in sample project: {b}/{n}");
+        for group in &groups{println!("{} {:?}",group.label,counts(&group.children));}
+        a.paint();
+        assert_eq!(a.hit_at(19.,20.),Some(Hit::MainMenu));
+        a.open_title(0);
+        a.paint();
+        let file_menu=a.menu.as_ref().unwrap();
+        assert_eq!(file_menu.items.first().unwrap().label,"New");
+        assert_eq!(file_menu.items.last().unwrap().action,Action::Menu(actions::id::EXIT));
+        assert_eq!(file_menu.sel,Some(0));
+        assert!(file_menu.rect.y>=38.);
+        if let Some(dir)=std::env::var_os("OSIRIS_SNAPSHOT_DIR"){
+            a.snapshot(&std::path::PathBuf::from(dir).join("main-menu.png")).unwrap();
+        }
+        a.on_mouse_move(48.,56.);
+        assert!(a.menu.as_ref().unwrap().child.is_some());
+        a.menu_key(27);
+        assert!(a.menu.as_ref().unwrap().child.is_none());
+        for i in 1..groups.len(){
+            let r=a.hit_rect(Hit::MenuTitle(i));
+            assert!(r.w>0.);
+            a.on_mouse_move(r.x+6.,18.);
+            a.paint();
+            let menu=a.menu.as_ref().unwrap();
+            assert_eq!(menu.title,Some(i));
+            assert_eq!(menu.items.len(),groups[i].children.len());
+            assert!(menu.rect.y>=38.);
+        }
+        a.menu_key(39);
+        assert_eq!(a.menu.as_ref().unwrap().title,Some(0));
+        a.width=720.;a.height=460.;a.gfx.resize(720,460);a.paint();
+        a.on_wheel(80.,180.,-2400.,false);a.paint();
+        let last=groups[0].children.len()-1;
+        assert!(a.hit_rect(Hit::MenuItem(0,last as u16)).w>0.);
+        a.menu_key(27);assert!(a.menu.is_none());
+        a.paint();assert_eq!(a.hit_at(19.,20.),Some(Hit::MainMenu));
+        let doc=&mut a.doc_mut().unwrap().doc;
+        doc.reorder_lines(false);
+        let dst=tmp.path().join("copy.py");
+        doc.write_copy(&dst).unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(),"\u{feff}a\r\nb\r\n");
+        doc.undo();
+        assert_eq!(doc.rope.to_string(),"b\na\n");
+        drop(a);
+        let _=DestroyWindow(h);
     }
 }

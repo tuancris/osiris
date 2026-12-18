@@ -38,7 +38,7 @@ impl App {
     pub fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         // Topmost first: menus, the dialog, the popup, then widgets painted later.
         if self.menu.is_some() {
-            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::MenuItem(..) | Hit::MenuArea(_))).map(|(_, h)| *h);
+            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::MenuItem(..) | Hit::MenuArea(_) | Hit::MenuTitle(_))).map(|(_, h)| *h);
         }
         if self.dialog.is_some() {
             return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::Dialog(_) | Hit::DialogClose | Hit::DialogArea | Hit::DialogFrame(_))).map(|(_, h)| *h);
@@ -177,6 +177,9 @@ impl App {
             Drag::None => {}
         }
         let h = self.hit_at(x, y);
+        if let Some(Hit::MenuTitle(i)) = h {
+            if self.menu.as_ref().and_then(|m| m.title) != Some(i) { self.open_title(i); }
+        }
         if let Some(Hit::MenuItem(d, i)) = h {
             self.menu_hover(d, i as usize);
         }
@@ -203,6 +206,11 @@ impl App {
         self.pressed = h;
         self.mouse_hover = None;
         self.ide.signature = None;
+        if let Some(Hit::MenuTitle(i)) = h {
+            if self.menu.as_ref().and_then(|m|m.title)==Some(i) { self.menu=None; } else { self.open_title(i); }
+            self.pressed=None;
+            return Command::Repaint;
+        }
         if self.menu.is_some() && !matches!(h, Some(Hit::MenuItem(..) | Hit::MenuArea(_))) {
             // A click outside closes the menu and does nothing else.
             self.menu = None;
@@ -537,7 +545,8 @@ impl App {
     pub fn on_wheel(&mut self, x: f32, y: f32, delta: f32, horizontal: bool) {
         self.mouse_hover = None;
         let lines = -delta / 120.0 * 3.0;
-        if self.menu.is_some() {
+        if let Some(menu) = self.menu.as_mut() {
+            menu.scroll(x,y,lines);
             return;
         }
         if self.dialog.is_some() {
@@ -812,6 +821,9 @@ impl App {
                 self.open_popup();
                 return (Command::Repaint, true);
             }
+            (false,false,false,VK_F10) => return (Command::MainMenu,true),
+            (true,true,false,VK_S) => return (Command::Action(Action::Cmd("file.saveAs")),true),
+            (true,false,false,VK_F9) => return (Command::Action(Action::Cmd("build.buildProject")),true),
             (true, false, false, VK_S) => {
                 self.save_all();
                 self.flash("All files are saved");

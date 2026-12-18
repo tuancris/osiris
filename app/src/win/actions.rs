@@ -2,6 +2,7 @@
 //! a menu [`Action`]. Menu contents follow the original workbench.
 
 pub(crate) mod project_menu;
+mod main_bar;
 pub use project_menu::ProjectMenuState;
 use super::app::{App, Focus, Hit, Tool};
 use super::dialogs::{ConfirmDialog, InputDialog, RunAnythingDialog};
@@ -86,182 +87,6 @@ impl App {
             ),
             MenuItem::sep(),
             m("Check for Updates…", Action::CheckUpdates),
-        ]
-    }
-
-    /// The ☰ main menu.
-    pub fn main_menu(&self) -> Vec<MenuItem> {
-        use id::*;
-        let recent: Vec<MenuItem> = crate::state::recent_projects().into_iter().map(|p| {
-            let l = p.to_string_lossy().into_owned();
-            m(&l, Action::OpenRecent(p))
-        }).collect();
-        let has_doc = self.doc().is_some();
-        let tools: Vec<MenuItem> = {
-            let mut v: Vec<Tool> = Tool::ALL.to_vec();
-            v.sort_by_key(|t| t.title());
-            v.into_iter().map(|t| m(t.title(), Action::Tool(t)).icon(t.icon()).key(t.shortcut())).collect()
-        };
-        vec![
-            MenuItem::sub(
-                "File",
-                vec![
-                    m("New File…", Action::Cmd("file.new")),
-                    m("New Scratch File", Action::Cmd("file.scratch")).key("Ctrl+Alt+Shift+Insert"),
-                    MenuItem::sep(),
-                    m("Open…", Action::Menu(OPEN_PROJECT)).key("Ctrl+Shift+O"),
-                    m("Open File…", Action::Menu(OPEN_FILE)).key("Ctrl+O"),
-                    MenuItem::sub("Recent Projects", if recent.is_empty() { vec![m("No recent projects", Action::None).enabled(false)] } else { recent }),
-                    m("Close Project", Action::Menu(CLOSE_PROJECT)).enabled(self.project.is_some()),
-                    MenuItem::sep(),
-                    m("Settings…", Action::Settings(None)).key("Ctrl+Alt+S"),
-                    m("Project Structure…", Action::ProjectStructure).key("Ctrl+Alt+Shift+S"),
-                    MenuItem::sep(),
-                    m("Save All", Action::Menu(SAVE_ALL)).key("Ctrl+S"),
-                    m("Reload All from Disk", Action::Cmd("file.reload")).key("Ctrl+Alt+Y"),
-                    MenuItem::sep(),
-                    m("Exit", Action::Menu(EXIT)),
-                ],
-            ),
-            MenuItem::sub(
-                "Edit",
-                vec![
-                    m("Undo", Action::Menu(UNDO)).key("Ctrl+Z").enabled(has_doc),
-                    m("Redo", Action::Menu(REDO)).key("Ctrl+Shift+Z").enabled(has_doc),
-                    MenuItem::sep(),
-                    m("Cut", Action::Menu(CUT)).key("Ctrl+X").enabled(has_doc),
-                    m("Copy", Action::Menu(COPY)).key("Ctrl+C").enabled(has_doc),
-                    m("Copy Path", Action::Cmd("edit.copypath")).key("Ctrl+Shift+C").enabled(has_doc),
-                    m("Paste", Action::Menu(PASTE)).key("Ctrl+V").enabled(has_doc),
-                    MenuItem::sep(),
-                    m("Find…", Action::Menu(FIND)).key("Ctrl+F").enabled(has_doc),
-                    m("Replace…", Action::Cmd("edit.replace")).key("Ctrl+R").enabled(has_doc),
-                    m("Find in Files…", Action::Tool(Tool::Find)).key("Ctrl+Shift+F"),
-                    MenuItem::sep(),
-                    m("Select All", Action::Menu(SELECT_ALL)).key("Ctrl+A").enabled(has_doc),
-                    m("Duplicate Line or Selection", Action::Menu(DUPLICATE)).key("Ctrl+D").enabled(has_doc),
-                ],
-            ),
-            MenuItem::sub(
-                "View",
-                vec![
-                    MenuItem::sub("Tool Windows", tools),
-                    MenuItem::sub(
-                        "Appearance",
-                        vec![
-                            m("Zen Mode", Action::ViewMode("zen".into())).checked(self.zen),
-                            m("Distraction Free Mode", Action::ViewMode("distraction".into())).checked(self.distraction_free),
-                            m("Full Screen", Action::ViewMode("fullscreen".into())).checked(self.full_screen),
-                        ],
-                    ),
-                    MenuItem::sep(),
-                    m("Recent Files", Action::Menu(GOTO_FILE)).key("Ctrl+E"),
-                    m("Quick Documentation", Action::Cmd("code.quickdoc")).key("Ctrl+Q").enabled(has_doc),
-                    MenuItem::sep(),
-                    m("Switch Theme (Islands Light / Dark)", Action::Menu(THEME)),
-                ],
-            ),
-            MenuItem::sub(
-                "Navigate",
-                vec![
-                    m("Search Everywhere", Action::Cmd("search.everywhere")).key("Double Shift"),
-                    m("File…", Action::Menu(GOTO_FILE)).key("Ctrl+Shift+N"),
-                    m("Line:Column…", Action::Cmd("goto.line")).key("Ctrl+G").enabled(has_doc),
-                    m("Back", Action::Cmd("nav.back")).key("Ctrl+Alt+Left").enabled(self.nav.can(true)),
-                    m("Forward", Action::Cmd("nav.forward")).key("Ctrl+Alt+Right").enabled(self.nav.can(false)),
-                    MenuItem::sep(),
-                    m("Declaration or Usages", Action::Cmd("goto.declaration")).key("Ctrl+B").enabled(has_doc),
-                    m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7").enabled(has_doc),
-                    m("File Structure", Action::Tool(Tool::Structure)).key("Alt+7"),
-                    MenuItem::sep(),
-                    m("Select in Project View", Action::Menu(LOCATE)).key("Alt+F1").enabled(has_doc),
-                    MenuItem::sep(),
-                    m("Bookmarks", Action::Tool(Tool::Bookmarks)).key("Alt+2"),
-                ],
-            ),
-            MenuItem::sub(
-                "Code",
-                vec![
-                    m("Code Completion", Action::Cmd("code.complete")).key("Ctrl+Space").enabled(has_doc),
-                    m("Comment with Line Comment", Action::Menu(COMMENT)).key("Ctrl+/").enabled(has_doc),
-                    m("Move Line Up", Action::Cmd("code.lineup")).key("Alt+Shift+Up").enabled(has_doc),
-                    m("Move Line Down", Action::Cmd("code.linedown")).key("Alt+Shift+Down").enabled(has_doc),
-                    m("Reformat Code", Action::Cmd("code.reformat")).key("Ctrl+Alt+L").enabled(has_doc),
-                    MenuItem::sep(),
-                    m("Inspect Code…", Action::Tool(Tool::InspectionResults)),
-                    m("Locate Duplicates…", Action::Tool(Tool::Duplicates)),
-                ],
-            ),
-            MenuItem::sub(
-                "Refactor",
-                vec![m("Rename…", Action::Cmd("refactor.rename")).key("Shift+F6").enabled(has_doc)],
-            ),
-            MenuItem::sub(
-                "Run",
-                vec![
-                    m(&format!("Run '{}'", self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title())), Action::Menu(RUN)).key("Shift+F10").icon(icons::RUN),
-                    m(&format!("Debug '{}'", self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title())), Action::Cmd("run.debug")).key("Shift+F9").icon(icons::DEBUG),
-                    m("Stop", Action::Menu(STOP)).key("Ctrl+F2").icon(icons::STOP),
-                    MenuItem::sep(),
-                    m("Edit Configurations…", Action::Cmd("run.configs")),
-                    MenuItem::sep(),
-                    m("Toggle Line Breakpoint", Action::Cmd("debug.breakpoint")).key("Ctrl+F8").enabled(has_doc),
-                    m("Step Over", Action::Cmd("debug.over")).key("F8"),
-                    m("Step Into", Action::Cmd("debug.into")).key("F7"),
-                    m("Step Out", Action::Cmd("debug.out")).key("Shift+F8"),
-                    m("Resume Program", Action::Cmd("debug.resume")).key("F9"),
-                    m("Run to Cursor", Action::Cmd("debug.runtocursor")).key("Alt+F9").enabled(self.ide.dap.is_some()),
-                    m("Pause Program", Action::Cmd("debug.pause")).enabled(self.ide.dap.is_some()),
-                    m("Stop Debugging", Action::Cmd("debug.stop")).enabled(self.ide.dap.is_some()),
-                    MenuItem::sep(),
-                    m("Evaluate Expression…", Action::Cmd("debug.evaluate")).key("Alt+F8").enabled(self.ide.dap.is_some()),
-                    m("Add to Watches…", Action::Cmd("debug.watch")).enabled(self.ide.dap.is_some()),
-                ],
-            ),
-            MenuItem::sub(
-                "Tools",
-                vec![
-                    m("Python Console", Action::Tool(Tool::PythonConsole)),
-                    m("Python Packages", Action::Tool(Tool::PythonPackages)),
-                    m("Database", Action::Tool(Tool::Database)),
-                    m("Terminal", Action::Tool(Tool::Terminal)).key("Alt+F12"),
-                    m("GraphQL", Action::Tool(Tool::GraphQL)),
-                    m("Start SSH Session…", Action::Panel(Tool::RemoteHost, 80)),
-                    m("Browse SSH Host…", Action::Tool(Tool::RemoteHost)),
-                    m("SSH Configurations…", Action::Settings(Some("SSH Configurations".into()))),
-                ],
-            ),
-            MenuItem::sub(
-                "Git",
-                vec![
-                    m("Commit…", Action::Tool(Tool::Commit)).key("Ctrl+K"),
-                    m("Push…", Action::Git(vec!["push".into()])).key("Ctrl+Shift+K"),
-                    m("Update Project…", Action::Git(vec!["pull".into(), "--rebase".into()])).key("Ctrl+T"),
-                    m("Fetch", Action::Git(vec!["fetch".into(), "--all".into(), "--prune".into()])),
-                    MenuItem::sep(),
-                    m("Branches…", Action::Cmd("git.branches")),
-                    m("New Branch…", Action::Cmd("git.newbranch")),
-                    MenuItem::sep(),
-                    m("Show Git Log", Action::Tool(Tool::Git)).key("Alt+9"),
-                    m("Pull Requests", Action::Tool(Tool::PullRequests)),
-                ],
-            ),
-            MenuItem::sub(
-                "Window",
-                vec![
-                    m("Hide All Tool Windows", Action::Cmd("window.hideall")).key("Ctrl+Shift+F12"),
-                    m("Restore Default Layout", Action::Cmd("window.restore")),
-                ],
-            ),
-            MenuItem::sub(
-                "Help",
-                vec![
-                    m("Keyboard Shortcuts", Action::Settings(Some("Keymap".into()))),
-                    m("Check for Updates…", Action::CheckUpdates),
-                    MenuItem::sep(),
-                    m("About Osiris", Action::Menu(ABOUT)),
-                ],
-            ),
         ]
     }
 
@@ -890,7 +715,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
                 app.refresh_rows();
             });
         }
-        _ => {}
+        _ => main_bar::execute(hwnd,c)
     }
 }
 
@@ -910,6 +735,7 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
         return;
     }
     match c {
+        "template.create"|"workspace.detach"=>main_bar::path_command(c,p),
         "tree.newfile" | "tree.newpy" | "tree.newdir" | "tree.newpkg" => {
             let (title, label) = match c {
                 "tree.newdir" => ("New Directory", "Name:"),

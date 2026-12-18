@@ -110,6 +110,9 @@ pub struct Menu {
     pub rect: R,
     pub min_w: f32,
     pub database: bool,
+    pub title: Option<usize>,
+    pub compact: bool,
+    offset: f32,
     row_h: f32,
 }
 
@@ -119,13 +122,24 @@ const PAD: f32 = 6.0;
 
 impl Menu {
     pub fn new(items: Vec<MenuItem>, x: f32, y: f32) -> Self {
-        Self { items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0, database:false, row_h:ROW }
+        Self { items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0, database:false, title:None, compact:false, offset:0., row_h:ROW }
     }
 
+    fn contains_menu(&self,x:f32,y:f32)->bool{
+        self.rect.contains(x,y)||self.child.as_ref().is_some_and(|m|m.contains_menu(x,y))
+    }
+    pub fn scroll(&mut self,x:f32,y:f32,lines:f32) {
+        if let Some(child)=self.child.as_mut() && child.contains_menu(x,y) {child.scroll(x,y,lines);return}
+        if self.compact && self.rect.contains(x,y) {
+            self.offset=(self.offset+lines*self.row_h).clamp(0.,(self.height()-self.rect.h).max(0.));
+            self.child=None;
+            self.sel=None;
+        }
+    }
     fn padding(&self) -> f32 { if self.database { 7. } else { PAD } }
 
     fn row_y(&self, i: usize) -> f32 {
-        let mut y = self.rect.y + self.padding();
+        let mut y = self.rect.y + self.padding() - self.offset;
         for it in &self.items[..i] {
             y += if it.separator { SEP } else { self.row_h };
         }
@@ -161,7 +175,7 @@ impl Menu {
             return;
         }
         let mut c = Menu::new(it.children.clone(), self.rect.r() - 2.0, self.row_y(i) - if self.database {12.} else {PAD});
-        c.database=self.database;
+        c.database=self.database; c.compact=self.compact;
         if c.database { c.step(true); }
         self.child = Some(Box::new(c));
     }
@@ -209,15 +223,23 @@ impl App {
         let icon_w = if m.database {20.} else if has_icons { 24.0 } else { 0.0 };
         let mut label_w: f32 = 0.0;
         let mut key_w: f32 = 0.0;
+        let mut compact_width=100f32;
         for it in &m.items {
-            label_w = label_w.max(self.gfx.measure(&it.label, font));
-            if !it.shortcut.is_empty() {
-                key_w = key_w.max(self.gfx.measure(&it.shortcut, font));
-            }
+            let label=self.gfx.measure(&it.label,font);
+            label_w=label_w.max(label);
+            let suffix=if !it.shortcut.is_empty(){
+                let key=self.gfx.measure(&it.shortcut,font);
+                key_w=key_w.max(key);
+                key+24.
+            }else if !it.children.is_empty(){25.}else{0.};
+            compact_width=compact_width.max(label+suffix);
         }
         let has_sub = m.items.iter().any(|i| !i.children.is_empty());
         let w = (PAD + 10.0 + icon_w + label_w + if key_w > 0.0 { 32.0 + key_w } else { 0.0 } + if has_sub { 28.0 } else { 16.0 } + PAD).max(m.min_w).max(160.0);
-        let w=if m.database {
+        let w=if m.compact {
+            m.row_h=24.;
+            m.min_w.max(compact_width+if has_icons{49.}else{30.}).min((self.width-8.).max(100.))
+        }else if m.database {
             let rows=m.items.iter().filter(|i|!i.separator).count() as f32;
             let available=self.height-8.-m.padding()*2.-(m.items.len() as f32-rows)*SEP;
             m.row_h=(available/rows.max(1.)).floor().clamp(16.,24.);
@@ -228,7 +250,8 @@ impl App {
             m.row_h=(available/rows.max(1.)).floor().clamp(15.,ROW);
             w
         };
-        let h = m.height();
+        let h = if m.compact {m.height().min((self.height-44.).max(36.))} else {m.height()};
+        m.offset=m.offset.min((m.height()-h).max(0.));
         let mut x = m.x;
         let mut y = m.y;
         if x + w > self.width - 4.0 {
@@ -247,8 +270,15 @@ impl App {
         self.gfx.fill_round(r, 8.0, t.popup);
         self.gfx.stroke_round(r, 8.0, t.border_popup, 1.0);
         self.hits.push((r, Hit::MenuArea(depth)));
-        let mut yy = r.y + m.padding();
+        let mut yy = r.y + m.padding()-m.offset;
+        if m.compact && m.height()>h {
+            self.gfx.fill_round(R::new(r.r()-5.,r.y+m.offset*h/m.height(),3.,h*h/m.height()),1.,t.fg_muted);
+        }
         for (i, it) in m.items.iter().enumerate() {
+            if m.compact {
+                let step=if it.separator{SEP}else{m.row_h};
+                if yy<r.y || yy+step>r.y+h {yy+=step;continue}
+            }
             if it.separator {
                 self.gfx.fill(R::new(r.x + PAD + 8.0, yy + SEP / 2.0, r.w - 2.0 * PAD - 16.0, 1.0), t.border_popup);
                 yy += SEP;
@@ -259,7 +289,7 @@ impl App {
                 self.gfx.fill_round(row, 4.0, t.tree_selected);
             }
             let fg = if it.enabled { t.fg_strong } else { t.fg_faint };
-            let mut tx = row.x + if m.database{8.}else{10.};
+            let mut tx = row.x + if m.compact{4.}else if m.database{8.}else{10.};
             if has_icons {
                 if let Some(ic) = it.icon {
                     let size = if m.database { 14. } else { 16. };
@@ -269,9 +299,11 @@ impl App {
                 }
                 tx += icon_w;
             }
-            self.gfx.text(&it.label, R::new(tx, row.y, row.r() - tx - 8.0, m.row_h), font, fg, Align::Left);
+            let reserve=if m.compact && !it.shortcut.is_empty(){self.gfx.measure(&it.shortcut,font)+16.}else if m.compact && !it.children.is_empty(){24.}else{8.};
+            self.gfx.text(&it.label, R::new(tx, row.y, (row.r()-tx-reserve).max(1.), m.row_h), font, fg, Align::Left);
             if !it.shortcut.is_empty() {
-                let sr = R::new(row.r() - 12.0 - key_w - if has_sub { 12.0 } else { 0.0 }, row.y, key_w + 2.0, m.row_h);
+                let key_w=if m.compact{reserve-16.}else{key_w};
+                let sr = R::new(row.r() - key_w - if m.compact { 8. } else if has_sub {24.} else {12.}, row.y, key_w + 2.0, m.row_h);
                 self.gfx.text(&it.shortcut, sr, font, t.fg_muted, Align::Right);
             }
             if !it.children.is_empty() {
@@ -290,6 +322,7 @@ impl App {
     pub fn menu_hover(&mut self, depth: u8, i: usize) -> bool {
         let Some(root) = self.menu.as_mut() else { return false };
         let Some(m) = root.at_depth(depth as usize) else { return false };
+        if i>=m.items.len(){return false}
         if m.sel == Some(i) && (m.items[i].children.is_empty() || m.child.is_some()) {
             return false;
         }
@@ -332,8 +365,19 @@ impl App {
                 depth += 1;
             }
         }
+        if depth==0 && let Some(i)=root.title && (key==VK_LEFT || (key==VK_RIGHT && root.sel.is_none_or(|j|root.items[j].children.is_empty()))) {
+            self.open_title(if key==VK_LEFT{i.wrapping_sub(1)}else{i+1});
+            return None;
+        }
         match key {
-            VK_DOWN | VK_UP => root.deepest().step(key == VK_DOWN),
+            VK_DOWN | VK_UP => {
+                let d=root.deepest();
+                d.step(key==VK_DOWN);
+                if let Some(i)=d.sel && d.compact && d.rect.h>0. {
+                    let y=d.row_y(i)-d.rect.y;
+                    d.offset=(d.offset+y-y.clamp(4.,(d.rect.h-28.).max(4.))).max(0.);
+                }
+            },
             VK_RIGHT => {
                 let d = root.deepest();
                 if let Some(i) = d.sel {
@@ -378,6 +422,10 @@ impl App {
                     let i = (start + k) % n;
                     if d.items[i].selectable() && d.items[i].label.to_lowercase().starts_with(lc) {
                         d.sel = Some(i);
+                        if d.compact && d.rect.h>0. {
+                            let y=d.row_y(i)-d.rect.y;
+                            d.offset=(d.offset+y-y.clamp(4.,(d.rect.h-28.).max(4.))).max(0.);
+                        }
                         break;
                     }
                 }
