@@ -3079,7 +3079,7 @@ impl AgentManager {
         let epoch = self.shared.shutdown_epoch();
         // A Codex fork must be opened by its own task: the creating app-server owns its writer.
         // It can also fork a recorded thread whose writer is held by another process.
-        let (source_provider, source_session, portable) = {
+        let (source_provider, source_session, mut portable) = {
             let s = source.state.lock();
             (s.task.provider.clone(), s.session_id.clone(), !s.task.previous_agents.is_empty())
         };
@@ -3089,7 +3089,7 @@ impl AgentManager {
             .is_some_and(|spec| spec.driver == provider::Driver::Codex)
             .then_some(source_session)
             .flatten();
-        let live = if !portable && codex_source.is_none() {
+        let mut live = if !portable && codex_source.is_none() {
             Some(source.ensure_session(epoch).await.map_err(IdeError::internal)?)
         } else {
             None
@@ -3099,7 +3099,13 @@ impl AgentManager {
         let keep = turns.unwrap_or(done).min(done);
         let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
         if !portable && (!capabilities.fork || (keep < total && !capabilities.rollback)) {
-            return Err(IdeError::invalid("this agent can't copy a conversation from there"));
+            // The agent can't copy its own session from there: the copy starts a new session
+            // that gets the conversation so far, as a handoff does.
+            if source.state.lock().history.unreadable {
+                return Err(IdeError::invalid("this agent can't copy a conversation from there"));
+            }
+            portable = true;
+            live = None;
         }
         if keep == 0 && running {
             return Err(IdeError::invalid("wait until the agent finishes its first turn"));

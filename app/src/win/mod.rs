@@ -1117,6 +1117,14 @@ fn agents_window_flow() {
             let p=store.provider(id).expect(id);
             eprintln!("{id} installed={}",p.installed);
         }
+        // The management pages paint with an empty store, and their tabs have titles.
+        for (page, title) in [("agent-manager","Agent Tasks"),("swarm-board","Swarm Board"),("automations","Automations")]{
+            agents::open_page(&mut a, page.into());
+            a.hits.clear();a.paint();
+            assert_eq!(a.agent_page().as_deref(),Some(page));
+            assert_eq!(agents::tab_title(&a,page),title);
+            assert!(a.hits.iter().any(|(_,hit)|matches!(hit,Hit::Panel(tools::Tool::Agents,i) if *i>=10_000)),"{page} has buttons");
+        }
         for page in ["Coding Agents","MCP Servers"]{
             a.open_dialog(Box::new(settings::SettingsDialog::new(Some(page.into()),a.project.clone())));
             a.hits.clear();a.paint();
@@ -1126,6 +1134,88 @@ fn agents_window_flow() {
         agents::hub::shutdown();
         drop(a);
         let _=DestroyWindow(h);
+    }
+}
+
+/// Off-screen PNGs of the agent management pages with real tasks of a fake ACP agent:
+/// `OSIRIS_SNAPSHOT_DIR=<dir> python app/tools/hidden_tests.py <test exe> agent_page_snapshots --ignored`
+#[test]
+#[ignore = "writes PNGs; starts Python agent processes"]
+fn agent_page_snapshots() {
+    let out = std::path::PathBuf::from(std::env::var_os("OSIRIS_SNAPSHOT_DIR").expect("OSIRIS_SNAPSHOT_DIR"));
+    std::fs::create_dir_all(&out).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hrm");
+    std::fs::create_dir_all(dir.join(".data/agents/custom")).unwrap();
+    unsafe {
+        std::env::set_var("OSIRIS_AGENT_DATA", dir.join(".data"));
+        std::env::set_var("USERPROFILE", dir.join(".data/home"));
+    }
+    std::fs::write(dir.join(".data/agents/custom/local-test.toml"), "name='Local Test'\ncommand='python'\nargs=['-u','fixture.py']\n").unwrap();
+    std::fs::write(dir.join("fixture.py"), include_str!("agents/fixture.py")).unwrap();
+    std::fs::write(dir.join("notes.txt"), "the secret word is mango\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), ".data/\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", "."], vec!["-c", "user.name=T", "-c", "user.email=t@e.org", "commit", "-qm", "init"]] {
+        assert!(std::process::Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris agent snapshots"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        a.project = Some(dir.clone());
+        a.branch = Some("main".into());
+        agents::new_task(&mut a);
+        a.paint();
+        let hub = agents::hub::existing().unwrap();
+        let t0 = std::time::Instant::now();
+        while hub.store.lock().provider("local-test").is_none() && t0.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let start = |key: u64, text: &str, iso: ide_agent::Isolation, swarm: bool| {
+            hub.start(key, ide_agent::NewAgentTask {
+                prompt: ide_agent::AgentPrompt { text: text.into(), ..Default::default() },
+                provider: "local-test".into(), isolation: iso, swarm, ..Default::default()
+            });
+            let t = std::time::Instant::now();
+            loop {
+                if let Some(r) = hub.store.lock().started.remove(&key) { break r.unwrap(); }
+                assert!(t.elapsed().as_secs() < 60);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let first = start(1, "Thêm trường ghi chú vào phiếu lương", ide_agent::Isolation::Worktree, false);
+        start(2, "Read notes.txt and summarise", ide_agent::Isolation::Local, false);
+        start(3, "Split the payroll module review between members", ide_agent::Isolation::Local, true);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let mut auto = agents::automations::blank(&dir, "local-test");
+        auto.name = "Review commits every weekday".into();
+        auto.prompt.text = "Review yesterday's commits".into();
+        auto.trigger = ide_agent::AutomationTrigger::Weekdays { hour: 8, minute: 30, time_zone: "local".into() };
+        hub.autos.upsert(auto).unwrap();
+        if let Some(s) = hub.mgr.swarms().first() {
+            let _ = hub.mgr.swarm_user_post(&s.id, "Ưu tiên module HR trước nhé");
+        }
+        for (page, name) in [("agent-manager", "agent-tasks"), ("swarm-board", "swarm-board"), ("automations", "automations")] {
+            agents::open_page(&mut a, page.into());
+            a.paint();
+            a.paint();
+            a.snapshot(&out.join(format!("{name}.png"))).unwrap();
+        }
+        agents::open_page(&mut a, format!("agent:{first}"));
+        a.paint();
+        a.paint();
+        a.snapshot(&out.join("agent-session.png")).unwrap();
+        agents::new_automation_dialog(&mut a);
+        a.paint();
+        a.snapshot(&out.join("automation-dialog.png")).unwrap();
+        a.dialog = None;
+        hub.mgr.shutdown();
+        agents::hub::shutdown();
+        drop(a);
+        let _ = DestroyWindow(h);
     }
 }
 

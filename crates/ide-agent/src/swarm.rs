@@ -1009,6 +1009,23 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Posts the user's message on the board. Without an `@` it goes to the coordinator; the
+    /// members it names are woken by the scheduler like for any other post.
+    pub fn swarm_user_post(&self, id: &str, text: &str) -> IdeResult<u32> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(IdeError::invalid("write a message first"));
+        }
+        let mut runs = self.swarms.runs.lock();
+        let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;
+        let text = if mentions(text).is_empty() { format!("@{COORDINATOR} {text}") } else { text.to_owned() };
+        if run.swarm.state == SwarmState::Done {
+            // A new request reopens a finished swarm.
+            run.swarm.state = SwarmState::Running;
+        }
+        Ok(self.post_locked(run, "you", &text))
+    }
+
     /// Takes `member` off the swarm, with the helpers it added, and stops their turns. Their tasks
     /// and branches stay.
     pub fn swarm_remove_member(&self, id: &str, member: &str) -> IdeResult<()> {

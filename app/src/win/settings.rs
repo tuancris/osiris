@@ -13,7 +13,7 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-mod form;
+pub(crate) mod form;
 mod spec;
 mod spec_behavior;
 mod spec_editor;

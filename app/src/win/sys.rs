@@ -126,3 +126,57 @@ pub fn icon_from_ico(ico: &[u8], size: i32) -> Option<HICON> {
     let data = ico.get(off..off + len)?;
     unsafe { CreateIconFromResourceEx(data, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok() }
 }
+
+/// Shows a Windows notification (a toast from a notification-area icon that exists only while
+/// one is shown) and flashes the taskbar button. Nothing when Osiris is the foreground window:
+/// the in-app balloon covers that.
+pub fn os_notify(hwnd: HWND, title: &str, body: &str) {
+    use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_TIP, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+    use windows::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetForegroundWindow};
+    if cfg!(test) || unsafe { GetForegroundWindow() } == hwnd {
+        return;
+    }
+    fn put(dst: &mut [u16], s: &str) {
+        let n = dst.len() - 1;
+        for (d, c) in dst.iter_mut().zip(s.encode_utf16().take(n).chain(std::iter::once(0))) {
+            *d = c;
+        }
+    }
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 0x05_1215,
+            uFlags: NIF_ICON | NIF_TIP | NIF_INFO,
+            hIcon: icon_from_ico(super::ICO, 32).unwrap_or_default(),
+            dwInfoFlags: NIIF_USER,
+            ..Default::default()
+        };
+        nid.hBalloonIcon = nid.hIcon;
+        put(&mut nid.szTip, "Osiris");
+        put(&mut nid.szInfoTitle, title);
+        put(&mut nid.szInfo, body);
+        if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+        let _ = FlashWindowEx(&FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd,
+            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount: 3,
+            dwTimeout: 0,
+        });
+        // The icon leaves the notification area once the toast had its time.
+        let raw = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            let nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: HWND(raw as *mut _),
+                uID: 0x05_1215,
+                ..Default::default()
+            };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+        });
+    }
+}

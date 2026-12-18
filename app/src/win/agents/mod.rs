@@ -5,8 +5,11 @@
 //! which `ide-agent` drives over their native protocol or ACP — nothing heavy runs in Osiris
 //! itself, and nothing at all until an agent page is opened.
 
+pub mod automations;
+mod board;
 mod complete;
 pub mod hub;
+mod machines;
 pub mod mcp;
 pub mod md;
 pub mod settings;
@@ -97,7 +100,30 @@ pub fn provider_icon(id: &str) -> Icon {
 /// What a click on one of the page's dynamic hits means.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
-    BoardTask(String),BoardToggle(String,bool),
+    BoardToggle(String,bool),
+    OpenPage(String),
+    ShowArchived,
+    Card(String),
+    CardMenu(String),
+    CardAct(String, board::Act),
+    TaskMenu,
+    Handoff(String),
+    SwarmPick(String),
+    SwarmPosts,
+    SwarmInput,
+    SwarmSend,
+    Member(String, String),
+    Machine(String, bool),
+    MachineParallel(String, i32),
+    OpenSsh,
+    AutoNew,
+    AutoImport,
+    AutoToggle(String, bool),
+    AutoRun(String),
+    AutoEdit(String),
+    AutoDelete(String),
+    AutoExport(String),
+    AutoLast(String),
     Changes,
     ChangeFile(std::path::PathBuf),
     HomeInput,
@@ -125,7 +151,17 @@ enum Target {
 /// Menu items the panel opened: `Action::Panel(Tool::Agents, MENU + i)`.
 #[derive(Clone, Debug)]
 enum Pick {
-    Schedule(u64,bool),Board,CancelSchedule(usize),Swarm,Compare(String,Vec<AgentConfigChoice>),
+    Schedule(u64,bool),Board,Swarm,
+    Page(&'static str),
+    Rename(String),
+    Fork(String),
+    Archive(String, bool),
+    Handoff(String, String),
+    AllChanges(String),
+    Apply(String),
+    Integrate(String, bool),
+    RemoveMember(String, String),
+    MoveMember(String, String, Option<String>),Compare(String,Vec<AgentConfigChoice>),
     MemoryMode(ide_core::settings::AutoMemoryMode),
     SkillMode(String,ide_core::settings::AgentSkillMode),
     Catalog(bool),
@@ -187,6 +223,7 @@ struct CompItem {
 
 type CmdResult = (String, Result<Vec<ide_agent::AgentCommand>, String>);
 type DiffResult = (String, std::path::PathBuf, Result<Option<String>, String>);
+type AllDiffs = Result<(String, Vec<super::diff::DiffRequest>), String>;
 
 pub struct Agents {
     hub: Option<Arc<Hub>>,
@@ -223,6 +260,20 @@ pub struct Agents {
     cmd_loading: HashSet<String>,
     cmd_chan: (std::sync::mpsc::Sender<CmdResult>, std::sync::mpsc::Receiver<CmdResult>),
     diff_chan: (std::sync::mpsc::Sender<DiffResult>, std::sync::mpsc::Receiver<DiffResult>),
+    all_chan: (std::sync::mpsc::Sender<AllDiffs>, std::sync::mpsc::Receiver<AllDiffs>),
+    /// Archived tasks are listed too.
+    show_archived: bool,
+    board_scroll: f32,
+    auto_scroll: f32,
+    /// A fork in flight (its key in `Store::started`).
+    forking: Option<u64>,
+    swarm_sel: Option<String>,
+    swarm_input: TextField,
+    swarm_input_r: R,
+    swarm_scroll: f32,
+    swarm_follow: bool,
+    /// Last status seen per task, for the Windows notifications on changes.
+    statuses: HashMap<String, AgentStatus>,
 }
 
 impl Default for Agents {
@@ -255,6 +306,17 @@ impl Default for Agents {
             cmd_loading: HashSet::new(),
             cmd_chan: std::sync::mpsc::channel(),
             diff_chan: std::sync::mpsc::channel(),
+            all_chan: std::sync::mpsc::channel(),
+            show_archived: false,
+            board_scroll: 0.0,
+            auto_scroll: 0.0,
+            forking: None,
+            swarm_sel: None,
+            swarm_input: TextField::default().multiline().placeholder("Post to the board. @name to address a member, @all for everyone"),
+            swarm_input_r: R::default(),
+            swarm_scroll: 0.0,
+            swarm_follow: true,
+            statuses: HashMap::new(),
         }
     }
 }
@@ -554,7 +616,8 @@ impl Agents {
         let t = app.theme;
         let w = app.gfx.measure(label, Font::Ui12);
         let r = R::new(x, y, w, 20.0);
-        app.gfx.text(label, r, Font::Ui12, t.link, Align::Left);
+        // A little slack: text measured to its exact width is sometimes trimmed with "…".
+        app.gfx.text(label, R::new(x, y, w + 8.0, 20.0), Font::Ui12, t.link, Align::Left);
         if app.hover_is(h) {
             app.gfx.fill(R::new(x, y + 16.0, w, 1.0), t.link);
         }
@@ -658,7 +721,9 @@ impl Agents {
         app.button_bg(cr,toggle,4.);
         app.gfx.text("Changes",cr,Font::Ui13,t.accent,Align::Center);
         app.hit(cr,toggle);
-        app.gfx.text(&meta, R::new(x+w*0.42,head.y,w*0.58-80.,36.),Font::Ui12,t.fg_muted,Align::Right);
+        let more=self.target(Target::TaskMenu);
+        app.ui_icon_button(x+w-110.,head.y+6.,icons::MORE_V,more,true);
+        app.gfx.text(&meta, R::new(x+w*0.42,head.y,w*0.58-116.,36.),Font::Ui12,t.fg_muted,Align::Right);
         if let Some(u)=&tv.task.usage && u.size>0{
             let ratio=(u.used as f32/u.size as f32).clamp(0.,1.);
             let meter=R::new(x+w-162.,head.b()-5.,80.,3.);
@@ -668,7 +733,28 @@ impl Agents {
         // Composer docked at the bottom.
         let comp_h = 96.0;
         let comp = R::new(x, body.b() - comp_h - 12.0, w, comp_h);
-        let stream = R::new(body.x, head.b(), body.w, comp.y - 8.0 - head.b());
+        // Out of quota (or failed): offer the other agents, which continue the conversation.
+        let others: Vec<(String, String)> = if matches!(tv.task.status, AgentStatus::Limited | AgentStatus::Failed) {
+            hub.store.lock().providers.iter().filter(|p| p.installed && p.id != tv.task.provider).map(|p| (p.id.clone(), p.name.clone())).take(4).collect()
+        } else {
+            Vec::new()
+        };
+        let banner_h = if others.is_empty() { 0.0 } else { 34.0 };
+        if banner_h > 0.0 {
+            let br = R::new(x, comp.y - banner_h - 4.0, w, banner_h - 4.0);
+            app.gfx.fill_round(br, 6.0, t.elev);
+            app.gfx.stroke_round(br, 6.0, t.warning, 1.0);
+            let msg = if tv.task.status == AgentStatus::Limited { "Usage limit reached. Continue with:" } else { "Continue with another agent:" };
+            let mw = app.gfx.measure(msg, Font::Ui12);
+            app.gfx.text(msg, R::new(br.x + 10.0, br.y, mw + 4.0, br.h), Font::Ui12, t.fg, Align::Left);
+            let mut lx = br.x + 20.0 + mw;
+            for (pid, name) in others {
+                app.gfx.icon(provider_icon(&pid), t.dark, lx, br.y + (br.h - 16.0) / 2.0, 16.0);
+                let h = self.target(Target::Handoff(pid));
+                lx += 20.0 + self.link(app, lx + 20.0, br.y + (br.h - 20.0) / 2.0, &name, h) + 14.0;
+            }
+        }
+        let stream = R::new(body.x, head.b(), body.w, comp.y - 8.0 - banner_h - head.b());
         self.session(id);
         let s=self.sessions.get_mut(id).unwrap();
         if let Some(rx)=&s.changes{
@@ -1132,15 +1218,18 @@ impl Agents {
             app.ui_empty(body, "Open a project to use agents", &[]);
             return;
         };
-        let tasks: Vec<TaskView> = hub.store.lock().tasks.iter().map(TaskView::summary).collect();
-        if tasks.is_empty() {
+        let all: Vec<TaskView> = hub.store.lock().tasks.iter().map(TaskView::summary).collect();
+        let archived = all.iter().filter(|v| v.task.status == AgentStatus::Archived).count();
+        let tasks: Vec<TaskView> =
+            all.into_iter().filter(|v| self.show_archived || v.task.status != AgentStatus::Archived).collect();
+        if tasks.is_empty() && archived == 0 {
             let h = self.target(Target::ListNew);
             app.ui_empty(body, "No agent tasks yet", &[("New Agent Task", h)]);
             return;
         }
         let active = app.agent_page();
         app.gfx.clip(body);
-        let content = tasks.len() as f32 * 28.0 + 8.0;
+        let content = tasks.len() as f32 * 28.0 + 8.0 + if archived > 0 { 28.0 } else { 0.0 };
         self.list_scroll = self.list_scroll.clamp(0.0, (content - body.h).max(0.0));
         let mut y = body.y + 4.0 - self.list_scroll;
         for tv in &tasks {
@@ -1150,6 +1239,11 @@ impl Agents {
                 self.task_row(app, R::new(body.x + 6.0, y, body.w - 12.0, 28.0), tv, h, sel);
             }
             y += 28.0;
+        }
+        if archived > 0 {
+            let label = if self.show_archived { "Hide archived".to_string() } else { format!("Show archived ({archived})") };
+            let h = self.target(Target::ShowArchived);
+            self.link(app, body.x + 14.0, y + 4.0, &label, h);
         }
         app.gfx.unclip();
         app.ui_vscroll(body, content, self.list_scroll, None);
@@ -1293,15 +1387,18 @@ impl Agents {
                 if !targets.is_empty(){items.push(MenuItem::sub("Compare Models · send to two worktrees",targets));}
                 items.push(self.pick("Send as Swarm…",Pick::Swarm));
                 items.push(self.pick("Swarm Board",Pick::Board));
-                let mut menu=vec![];
+                let mut menu=vec![self.pick("New Automation from This Task…",Pick::Page("new-automation")),MenuItem::sep()];
                 for minutes in [5,15,30,60,120]{
-                    menu.push(self.pick(format!("Run once in {minutes} min · while project is open"),Pick::Schedule(minutes,false)));
-                    menu.push(self.pick(format!("Repeat every {minutes} min while open"),Pick::Schedule(minutes,true)));
+                    menu.push(self.pick(format!("Run once in {minutes} min"),Pick::Schedule(minutes,false)));
                 }
-                for (i,label) in hub.scheduled(){
-                    menu.push(self.pick(format!("Cancel · {label}"),Pick::CancelSchedule(i)));
+                menu.push(MenuItem::sep());
+                for minutes in [15,30,60,120]{
+                    menu.push(self.pick(format!("Repeat every {minutes} min"),Pick::Schedule(minutes,true)));
                 }
+                menu.push(MenuItem::sep());
+                menu.push(self.pick("Manage Automations…",Pick::Page(board::AUTOS)));
                 items.push(MenuItem::sub("Automations",menu));
+                items.push(self.pick("Agent Tasks Overview",Pick::Page(board::MANAGER)));
             }
         }
         app.open_menu(items, x, y);
@@ -1312,6 +1409,19 @@ impl Agents {
         for m in hub.take_messages() {
             app.notice("Agents", m, 1, vec![]);
         }
+        if std::mem::take(&mut hub.store.lock().integrated) {
+            app.reload_all();
+        }
+        if let Some(key) = self.forking
+            && let Some(r) = { hub.store.lock().started.remove(&key) }
+        {
+            self.forking = None;
+            match r {
+                Ok(id) => open_page(app, format!("agent:{id}")),
+                Err(e) => app.notice("Fork", e, 2, vec![]),
+            }
+        }
+        self.notify_changes(app, &hub);
         if let Some(key) = self.starting
             && let Some(r) = { hub.store.lock().started.remove(&key) }
         {
@@ -1626,6 +1736,16 @@ impl Agents {
                 _ => None,
             })
             .collect();
+        while let Ok(r) = self.all_chan.1.try_recv() {
+            match r {
+                Ok((_, files)) if files.is_empty() => app.flash("This task changed no files"),
+                Ok((title, files)) => super::diff::open_diff(
+                    app,
+                    super::diff::DiffSet { title: format!("Agent changes · {title}"), files, selected: 0 },
+                ),
+                Err(e) => app.notice("Changes", e, 2, vec![]),
+            }
+        }
         for (id, r) in done {
             match r {
                 Ok(()) => {
@@ -1636,6 +1756,33 @@ impl Agents {
                     }
                 }
                 Err(e) => app.notice("Rollback", e, 2, vec![]),
+            }
+        }
+    }
+}
+
+impl Agents {
+    /// A Windows notification when a task needs the user, finished or stopped, while Osiris
+    /// is in the background (the Agents list shows it otherwise).
+    fn notify_changes(&mut self, app: &mut App, hub: &Arc<Hub>) {
+        let now: Vec<(String, String, AgentStatus)> =
+            hub.store.lock().tasks.iter().map(|v| (v.task.id.clone(), v.task.title.clone(), v.task.status)).collect();
+        let first = self.statuses.is_empty();
+        for (id, title, status) in now {
+            let before = self.statuses.insert(id, status);
+            if first || before.is_none() || before == Some(status) {
+                continue;
+            }
+            let was_busy = before.is_some_and(busy);
+            let msg = match status {
+                AgentStatus::NeedsInput => Some("needs your answer"),
+                AgentStatus::Ready if was_busy => Some("is done"),
+                AgentStatus::Failed if was_busy => Some("failed"),
+                AgentStatus::Limited => Some("reached its usage limit"),
+                _ => None,
+            };
+            if let Some(m) = msg {
+                super::sys::os_notify(app.hwnd, &title, &format!("The agent {m}."));
             }
         }
     }
@@ -1726,6 +1873,12 @@ pub fn new_task(app: &mut App) {
     open_page(app, HOME.into());
 }
 
+/// Opens the New Automation dialog (tests and snapshots).
+#[cfg(test)]
+pub fn new_automation_dialog(app: &mut App) {
+    app.panel::<Agents, _>(Tool::Agents, |p, app| p.edit_automation(app, None));
+}
+
 /// The ▾ next to New Task: choose the agent, then open the page.
 pub fn choose_agent_menu(app: &mut App, x: f32, y: f32) {
     if app.project.is_none() {
@@ -1737,7 +1890,12 @@ pub fn choose_agent_menu(app: &mut App, x: f32, y: f32) {
 
 /// The title of an agent page tab.
 pub fn tab_title(app: &App, page: &str) -> String {
-    if page=="swarm-board"{return "Swarm Board".into()}
+    match page {
+        board::SWARM => return "Swarm Board".into(),
+        board::MANAGER => return "Agent Tasks".into(),
+        board::AUTOS => return "Automations".into(),
+        _ => {}
+    }
     if page == HOME {
         return "New Agent Task".into();
     }
@@ -1749,7 +1907,13 @@ pub fn tab_title(app: &App, page: &str) -> String {
 }
 
 pub fn tab_icon(page: &str) -> Icon {
-    if page == HOME {
+    if page == board::AUTOS {
+        return icons::HISTORY;
+    }
+    if page == board::MANAGER {
+        return icons::LAYOUT;
+    }
+    if page == HOME || page == board::SWARM {
         return AGENTS_16;
     }
     let id = page.trim_start_matches("agent:");
@@ -1767,34 +1931,13 @@ pub fn paint_page(app: &mut App, page: &str, body: R) {
     app.panel::<Agents, _>(Tool::Agents, |p, app| {
         p.targets.clear();
         p.page_r = body;
-        if page=="swarm-board"{
-            let Some(h)=p.hub.clone() else{return};
-            let mut y=body.y+16.;
-            let x=body.x+18.;
-            let runs=h.mgr.swarms();
-            app.ui_label(R::new(x,y,body.w-36.,28.),&format!("Swarm Board   /   {} teams",runs.len()));y+=36.;
-            for run in runs{
-                if y>body.b()-32.{break}
-                app.gfx.fill_round(R::new(x,y,body.w-36.,30.),5.,app.theme.tree_selected);
-                app.ui_label(R::new(x+8.,y,body.w-150.,30.),&format!("{}    {:?}",run.title,run.state));
-                let state=format!("{:?}",run.state);
-                if state!="Done"{
-                    let stop=state=="Running";
-                    let hit=p.target(Target::BoardToggle(run.id,stop));
-                    p.link(app,body.r()-92.,y+4.,if stop{"Stop"}else{"Resume"},hit);
-                }
-                y+=36.;
-                let hit=p.target(Target::BoardTask(run.coordinator));
-                p.link(app,x+8.,y,"Coordinator",hit);y+=26.;
-                for m in run.members.into_iter().filter(|m|!m.removed){
-                    if y>body.b()-28.{break}
-                    let label=format!("{}   /   {}   /   {}",m.name,m.provider,m.owns);
-                    if let Some(id)=m.task{let hit=p.target(Target::BoardTask(id));p.link(app,x+16.,y,&label,hit);}
-                    else{app.ui_label(R::new(x+16.,y,body.w-54.,24.),&label);}
-                    y+=26.;
-                }
-            }
-        }else if page == HOME {
+        if page == board::SWARM {
+            p.paint_swarm(app, body);
+        } else if page == board::MANAGER {
+            p.paint_manager(app, body);
+        } else if page == board::AUTOS {
+            p.paint_autos(app, body);
+        } else if page == HOME {
             p.paint_home(app, body);
         } else {
             let id = page.trim_start_matches("agent:").to_string();
@@ -1820,7 +1963,7 @@ impl App {
 
 impl Panel for Agents {
     fn actions(&self, _app: &App) -> Vec<(u32, Icon, &'static str)> {
-        vec![(1, icons::ADD, "New Agent Task")]
+        vec![(1, icons::ADD, "New Agent Task"), (2, icons::LAYOUT, "Agent Tasks Overview"), (3, icons::HISTORY, "Automations")]
     }
 
     fn paint(&mut self, app: &mut App, _tool: Tool, body: R) {
@@ -1895,7 +2038,6 @@ impl Panel for Agents {
                 ];
                 app.open_menu(items, x, y + 12.0);
             }
-            Target::BoardTask(id)=>open_page(app,format!("agent:{id}")),
             Target::BoardToggle(id,stop)=>if let Some(h)=self.hub.clone(){
                 let result=if stop{h.mgr.swarm_stop(&id)}else{h.mgr.swarm_resume(&id)};
                 if let Err(e)=result{app.flash(e.to_string());}
@@ -1946,26 +2088,81 @@ impl Panel for Agents {
             }
             Target::Row(t) => open_page(app, format!("agent:{t}")),
             Target::ListNew => new_task(app),
+            Target::OpenPage(p) => open_page(app, p),
+            Target::ShowArchived => self.show_archived = !self.show_archived,
+            Target::Card(t) => open_page(app, format!("agent:{t}")),
+            Target::CardMenu(t) => self.task_menu(app, &t, x, y + 12.0),
+            Target::CardAct(t, act) => self.card_act(app, &t, act),
+            Target::TaskMenu => {
+                if let Some(t) = task {
+                    self.task_menu(app, &t, x, y + 12.0);
+                }
+            }
+            Target::Handoff(pid) => {
+                if let (Some(t), Some(h)) = (task, self.hub.clone()) {
+                    let text = self.session(&t).input.take();
+                    self.session(&t).follow = true;
+                    h.handoff(&t, &pid, text);
+                }
+            }
+            Target::SwarmPick(id) => {
+                self.swarm_sel = Some(id);
+                self.swarm_follow = true;
+            }
+            Target::SwarmPosts => {}
+            Target::SwarmInput => {
+                self.field = Some(board::SWARM.into());
+                let r = self.swarm_input_r;
+                let mut f = std::mem::take(&mut self.swarm_input);
+                f.click(app, r, x, y, super::input::mods().shift, clicks);
+                self.swarm_input = f;
+            }
+            Target::SwarmSend => self.swarm_post(app),
+            Target::Member(swarm, name) => self.member_menu(app, &swarm, &name, x, y + 12.0),
+            Target::Machine(id, on) => self.machine_setting(app, &id, Some(on), 0),
+            Target::MachineParallel(id, d) => self.machine_setting(app, &id, None, d),
+            Target::OpenSsh => app.pending_action = Some(Action::Settings(Some("SSH Configurations".into()))),
+            Target::AutoNew => self.edit_automation(app, None),
+            Target::AutoEdit(id) => self.edit_automation(app, Some(id)),
+            Target::AutoImport => self.import_automation(app),
+            Target::AutoExport(id) => self.export_automation(app, &id),
+            Target::AutoToggle(id, on) => {
+                if let Some(h) = self.hub.clone() {
+                    h.autos.set_enabled(&id, on);
+                    h.automations_changed();
+                }
+            }
+            Target::AutoRun(id) => {
+                if let Some(h) = self.hub.clone() {
+                    h.run_automation(&id);
+                }
+            }
+            Target::AutoLast(id) => {
+                if let Some(t) = self.hub.as_ref().and_then(|h| h.autos.get(&id)).and_then(|a| a.last_task_id) {
+                    open_page(app, format!("agent:{t}"));
+                }
+            }
+            Target::AutoDelete(id) => {
+                let Some(h) = self.hub.clone() else { return };
+                let name = h.autos.get(&id).map(|a| a.name).unwrap_or_default();
+                app.open_dialog(Box::new(super::dialogs::ConfirmDialog::new(
+                    "Delete Automation",
+                    &format!("Delete the automation \"{name}\"?\n\nTasks it already started stay."),
+                    "Delete",
+                    move |_app| {
+                        h.autos.remove(&id);
+                        h.automations_changed();
+                    },
+                )));
+            }
         }
     }
 
     fn context(&mut self, app: &mut App, id: u32, x: f32, y: f32) {
         let Some(tg) = self.target_of(id) else { return };
         match tg {
-            Target::Row(t) => {
-                let running = self
-                    .hub
-                    .as_ref()
-                    .and_then(|h| h.store.lock().task(&t).map(|v| busy(v.task.status)))
-                    .unwrap_or(false);
-                let mut items = vec![self.pick("Open", Pick::OpenTask(t.clone()))];
-                if running {
-                    items.push(self.pick("Stop", Pick::StopTask(t.clone())).icon(icons::STOP));
-                }
-                items.push(MenuItem::sep());
-                items.push(self.pick("Delete Task", Pick::DeleteTask(t)).icon(icons::DELETE));
-                app.open_menu(items, x, y);
-            }
+            Target::Row(t) | Target::Card(t) | Target::CardMenu(t) => self.task_menu(app, &t, x, y),
+            Target::Member(swarm, name) => self.member_menu(app, &swarm, &name, x, y),
             Target::Stream => {
                 let Some(t) = app.agent_page().map(|p| p.trim_start_matches("agent:").to_string()) else { return };
                 let hit_entry = self
@@ -2001,27 +2198,90 @@ impl Panel for Agents {
     }
 
     fn action(&mut self, app: &mut App, id: u32) {
-        if id == 1 {
-            new_task(app);
-            return;
+        match id {
+            1 => return new_task(app),
+            2 => return open_page(app, board::MANAGER.into()),
+            3 => return open_page(app, board::AUTOS.into()),
+            _ => {}
         }
         let Some(p) = id.checked_sub(MENU).and_then(|i| self.picks.get(i as usize)).cloned() else { return };
         self.picks.clear();
         match p {
             Pick::MemoryMode(m)=>self.memory.auto_memory=Some(m),
             Pick::SkillMode(name,m)=>{self.skills.insert(name,m);}
-            Pick::CancelSchedule(i)=>if let Some(h)=self.hub(app){h.unschedule(i);},
-            Pick::Board=>open_page(app,"swarm-board".into()),
+            Pick::Board=>open_page(app,board::SWARM.into()),
+            Pick::Page("new-automation")=>self.edit_automation(app,None),
+            Pick::Page(p)=>open_page(app,p.into()),
             Pick::Schedule(minutes,repeat)=>{
                 if self.home.text.trim().is_empty(){app.flash("Enter a task first");return}
-                if let Some(h)=self.hub(app){
-                    let req=NewAgentTask{
-                        prompt:ide_agent::AgentPrompt{text:self.home.text.clone(),files:self.files_for(&self.home.text).into_iter().map(ide_core::IpcPath).collect(),..Default::default()},
-                        provider:self.provider.clone(),config:self.config.clone(),isolation:self.isolation,
-                        skill_overrides:self.skills.clone(),memory_overrides:Some(self.memory.clone()),..Default::default()
-                    };
-                    h.schedule_job(minutes,repeat,req);app.flash(format!("Task scheduled in {minutes} minutes · keep this project open"));
+                let (Some(h),Some(root))=(self.hub(app),app.project.clone()) else{return};
+                let text=self.home.text.trim().to_string();
+                let mut a=automations::blank(&root,&self.provider);
+                a.name=format!("{}{}",if repeat{"Every "}else{"Once: "},text.chars().take(40).collect::<String>());
+                if repeat{a.name=format!("Every {minutes} min: {}",text.chars().take(40).collect::<String>());}
+                a.prompt=ide_agent::AgentPrompt{text,files:self.files_for(&self.home.text).into_iter().map(ide_core::IpcPath).collect(),..Default::default()};
+                a.config=self.config.clone();
+                automations::set_isolation(&mut a,&root,self.isolation);
+                a.skill_overrides=self.skills.clone();a.memory_overrides=Some(self.memory.clone());
+                a.trigger=if repeat{automations::every_minutes(minutes)}else{ide_agent::AutomationTrigger::OneShot{run_at_ms:automations::now_ms()+minutes as f64*60_000.0}};
+                match h.autos.upsert(a){
+                    Ok(a)=>{
+                        h.automations_changed();
+                        self.home.take();
+                        let when=a.next_run_ms.map(automations::format_local).unwrap_or_default();
+                        app.flash(format!("Scheduled \"{}\" · next run {when} · see Automations",a.name));
+                    }
+                    Err(e)=>app.flash(e),
                 }
+            }
+            Pick::Rename(t)=>{
+                let Some(h)=self.hub.clone() else{return};
+                let cur=h.store.lock().task(&t).map(|v|v.task.title.clone()).unwrap_or_default();
+                app.open_dialog(Box::new(super::dialogs::InputDialog::new("Rename Task","New name:",&cur,move|app,name|{h.rename(&t,&name);app.refresh_title();})));
+            }
+            Pick::Fork(t)=>self.card_act(app,&t,board::Act::Fork),
+            Pick::Archive(t,a)=>self.card_act(app,&t,board::Act::Archive(a)),
+            Pick::AllChanges(t)=>self.card_act(app,&t,board::Act::Changes),
+            Pick::Integrate(t,pr)=>self.confirm_integrate(app,&t,pr),
+            Pick::Handoff(t,pid)=>{
+                if let Some(h)=self.hub.clone(){
+                    let text=self.session(&t).input.take();
+                    self.session(&t).follow=true;
+                    h.handoff(&t,&pid,text);
+                    open_page(app,format!("agent:{t}"));
+                }
+            }
+            Pick::Apply(t)=>{
+                let Some(h)=self.hub.clone() else{return};
+                let notify=app.notify();
+                let mgr=h.mgr.clone();let store=h.store.clone();
+                h.rt.spawn(async move{
+                    let msg=match mgr.accept_changes(&t,None).await{
+                        Ok(o) if o.skipped.is_empty()=>format!("Applied {} files to the project (uncommitted)",o.accepted.len()),
+                        Ok(o)=>format!("Applied {} files; left {} with your own edits alone: {}",o.accepted.len(),o.skipped.len(),
+                            o.skipped.iter().map(|s|s.path.as_str()).collect::<Vec<_>>().join(", ")),
+                        Err(e)=>e.to_string(),
+                    };
+                    let mut s=store.lock();s.messages.push(msg);s.integrated=true;drop(s);
+                    notify();
+                });
+            }
+            Pick::RemoveMember(sw,name)=>{
+                let Some(h)=self.hub.clone() else{return};
+                app.open_dialog(Box::new(super::dialogs::ConfirmDialog::new("Remove Member",
+                    &format!("Take {name} (and the helpers it added) off the swarm and stop its turn?\n\nIts task and branch stay."),"Remove",
+                    move|app|{if let Err(e)=h.mgr.swarm_remove_member(&sw,&name){app.flash(e.to_string());}})));
+            }
+            Pick::MoveMember(sw,name,machine)=>{
+                let Some(h)=self.hub.clone() else{return};
+                let store=h.store.clone();let notify=app.notify();let mgr=h.mgr.clone();
+                h.rt.spawn(async move{
+                    let msg=match mgr.swarm_move_member(&sw,&name,machine.as_deref()).await{
+                        Ok(())=>format!("{name} moves when its turn ends"),
+                        Err(e)=>e.to_string(),
+                    };
+                    store.lock().messages.push(msg);notify();
+                });
             }
             Pick::Swarm|Pick::Compare(_,_) if self.home.text.trim().is_empty()=>app.flash("Enter a task first"),
             Pick::Swarm=>self.launch(app,true,None),
@@ -2096,8 +2356,19 @@ impl Panel for Agents {
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
         let page = app.agent_page();
         let Some(page) = page else { return false };
-        let task = (page != HOME).then(|| page.trim_start_matches("agent:").to_string());
         let key = VIRTUAL_KEY(vk);
+        if page == board::SWARM {
+            if key == VK_RETURN && !m.shift && !m.ctrl && !m.alt {
+                self.swarm_post(app);
+                return true;
+            }
+            let hwnd = app.hwnd;
+            return self.swarm_input.key(vk, m, hwnd);
+        }
+        if page == board::MANAGER || page == board::AUTOS {
+            return false;
+        }
+        let task = (page != HOME).then(|| page.trim_start_matches("agent:").to_string());
         if let Some(c) = self.comp.as_mut().filter(|c| c.page == page) {
             let n = c.items.len();
             match key {
@@ -2170,6 +2441,12 @@ impl Panel for Agents {
         if ch == '\r' || ch == '\n' {
             return true;
         }
+        if page == board::SWARM {
+            return self.swarm_input.char(ch);
+        }
+        if page == board::MANAGER || page == board::AUTOS {
+            return false;
+        }
         let used = if page == HOME {
             self.home.char(ch)
         } else {
@@ -2184,6 +2461,12 @@ impl Panel for Agents {
 
     fn wheel(&mut self, app: &mut App, _x: f32, _y: f32, lines: f32) {
         match app.agent_page().filter(|p| p != HOME) {
+            Some(p) if p == board::MANAGER && self.page_r.contains(_x, _y) => self.board_scroll += lines * 40.0,
+            Some(p) if p == board::AUTOS && self.page_r.contains(_x, _y) => self.auto_scroll += lines * 40.0,
+            Some(p) if p == board::SWARM && self.page_r.contains(_x, _y) => {
+                self.swarm_scroll += lines * 40.0;
+                self.swarm_follow = false;
+            }
             Some(p) if self.page_r.contains(_x, _y) => {
                 let t = p.trim_start_matches("agent:").to_string();
                 let s = self.session(&t);
@@ -2211,7 +2494,7 @@ impl Panel for Agents {
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-        matches!(self.target_of(id), Some(Target::HomeInput | Target::SessionInput))
+        matches!(self.target_of(id), Some(Target::HomeInput | Target::SessionInput | Target::SwarmInput))
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

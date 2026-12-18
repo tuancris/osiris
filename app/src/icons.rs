@@ -90,6 +90,7 @@ pub const PROJECT_STRUCTURE: Icon = icon!("expui/general/projectStructure");
 pub const SETTINGS16: Icon = icon!("expui/general/settings");
 pub const EXTERNAL_TOOLS: Icon = icon!("expui/general/externalTools");
 pub const HISTORY: Icon = icon!("expui/general/history");
+pub const LAYOUT: Icon = icon!("expui/general/layout");
 pub const APPEARANCE: Icon = icon!("expui/meetNewUi/lightTheme");
 pub const ARROW_UP: Icon = icon!("expui/general/up");
 pub const ARROW_DOWN: Icon = icon!("expui/general/down");

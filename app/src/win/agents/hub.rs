@@ -39,6 +39,8 @@ pub struct Store {
     pub messages: Vec<String>,
     /// Ids of tasks whose start is in flight, by the key the page used.
     pub started: HashMap<u64, Result<String, String>>,
+    /// A merge or pull request changed the project's files: the editor reloads them.
+    pub integrated: bool,
 }
 
 impl TaskView {
@@ -168,7 +170,10 @@ impl EnvSecrets for Secrets {
 mod login;
 
 pub struct Hub {
-    scheduled:Mutex<std::collections::BTreeMap<usize,(String,tokio::task::AbortHandle)>>,
+    /// Scheduled tasks of this project (see `automations.rs`).
+    pub autos: Arc<super::automations::Automations>,
+    /// Wakes the automation scheduler after an edit.
+    auto_kick: Arc<tokio::sync::Notify>,
     signing: Mutex<std::collections::HashSet<String>>,
     cancel: ide_core::CancellationToken,
     pub root: PathBuf,
@@ -271,10 +276,30 @@ impl Hub {
             let secrets = secrets.clone();
             mgr.set_mcp_servers_hook(Box::new(move || super::mcp::session_servers(&secrets)));
         }
+        {
+            // Swarm members on other machines: the SSH configurations of Tools › SSH, enabled in
+            // the Swarm Board's Machines list (Settings › Agents › Swarm).
+            let root = root.to_path_buf();
+            let ssh = Arc::new(ide_ssh::SshManager::new(data.join("ssh-passwords.json")));
+            mgr.set_machines(Arc::new(super::machines::SshMachines::new(
+                ssh,
+                Box::new(move || {
+                    let s = ide_workspace::settings::SettingsStore::load(
+                        &crate::win::settings::form::config_dir(),
+                        Some(&root),
+                    )
+                    .effective();
+                    (s.ssh.configs, s.agents.swarm)
+                }),
+            )));
+        }
+        let autos = Arc::new(super::automations::Automations::load(&data.join("agents").join(&key)));
         let store: Arc<Mutex<Store>> = Arc::default();
         let version = Arc::new(AtomicU64::new(1));
         let hub = Self {
-            scheduled:Default::default(),signing: Default::default(),
+            autos,
+            auto_kick: Default::default(),
+            signing: Default::default(),
             cancel: ide_core::CancellationToken::new(),
             root: root.to_path_buf(),
             rt: std::mem::ManuallyDrop::new(rt),
@@ -286,6 +311,7 @@ impl Hub {
         };
         hub.subscribe();
         hub.refresh_providers();
+        hub.start_scheduler();
         Ok(hub)
     }
 
@@ -389,45 +415,6 @@ impl Hub {
         });
     }
 
-    /// Starts a task; the result lands in `Store::started[key]`.
-    pub fn scheduled(&self)->Vec<(usize,String)>{
-        self.scheduled.lock().iter().map(|(i,(s,_))|(*i,s.clone())).collect()
-    }
-    pub fn unschedule(&self,i:usize){
-        if let Some((_,h))=self.scheduled.lock().remove(&i){h.abort();}
-    }
-    pub fn schedule(self:&Arc<Self>,minutes:u64,req:NewAgentTask){self.schedule_job(minutes,false,req)}
-    pub fn schedule_job(self:&Arc<Self>,minutes:u64,repeat:bool,req:NewAgentTask){
-        static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(1);
-        let id=NEXT.fetch_add(1,Ordering::Relaxed);
-        let label=format!("{} · {}",req.provider,req.prompt.text.chars().take(42).collect::<String>());
-        let label=if repeat{format!("Every {minutes} min - {label}")}else{label};
-        let weak=Arc::downgrade(self);
-        let job=self.rt.spawn(async move{
-            // A repeating job skips a tick while its previous run is still working, so a slow
-            // run does not pile up CLI processes and worktrees.
-            let mut last:Option<String>=None;
-            loop{tokio::time::sleep(std::time::Duration::from_secs(minutes*60)).await;
-            // Only the manager and store are held across the await, never the Hub itself.
-            let Some((mgr,store,live))=weak.upgrade().map(|me|{
-                let live=me.scheduled.lock().contains_key(&id)&&!me.cancel.is_cancelled();
-                if live&&!repeat{me.scheduled.lock().remove(&id);}
-                (me.mgr.clone(),me.store.clone(),live)
-            }) else{return};
-            if !live{return}
-            let busy=last.as_deref().and_then(|t|mgr.task_snapshot(t)).is_some_and(|t|matches!(t.status,
-                ide_agent::AgentStatus::Starting|ide_agent::AgentStatus::Running|ide_agent::AgentStatus::NeedsInput));
-            if !busy{
-                match mgr.create(req.clone()).await{
-                    Ok(t)=>last=Some(t.id),
-                    Err(e)=>store.lock().messages.push(e.to_string()),
-                }
-                if let Some(me)=weak.upgrade(){me.wake();}
-            }
-            if !repeat{return}}
-        });
-        self.scheduled.lock().insert(id,(label,job.abort_handle()));
-    }
     pub fn compare(self:&Arc<Self>,key:u64,req:NewAgentTask,provider:String,config:Vec<ide_agent::AgentConfigChoice>){
         let me=self.clone();
         self.rt.spawn(async move{
@@ -507,6 +494,162 @@ impl Hub {
         let _ = self.mgr.rename(id, title);
     }
 
+    // ---------------------------------------------------- task management
+
+    /// Sends `text` to `target`, which takes the conversation over (handoff): the next turn
+    /// starts a session of that agent with the conversation so far, in the same checkout.
+    pub fn handoff(self: &Arc<Self>, id: &str, target: &str, text: String) {
+        let me = self.clone();
+        let (id, target) = (id.to_string(), target.to_string());
+        self.rt.spawn(async move {
+            let text = if text.trim().is_empty() {
+                "Continue the task from where the previous agent stopped.".to_string()
+            } else {
+                text
+            };
+            let prompt = AgentPrompt { text, target_provider: Some(target), ..Default::default() };
+            if let Err(e) = me.mgr.prompt(&id, prompt, false).await {
+                me.store.lock().messages.push(e.to_string());
+                me.wake();
+            }
+        });
+    }
+
+    /// Copies the task into a new one (the conversation so far); its id lands in `started[key]`.
+    pub fn fork(self: &Arc<Self>, key: u64, id: &str) {
+        let me = self.clone();
+        let id = id.to_string();
+        self.rt.spawn(async move {
+            let r = me.mgr.fork(&id, None).await.map(|t| t.id).map_err(|e| e.to_string());
+            me.store.lock().started.insert(key, r);
+            me.wake();
+        });
+    }
+
+    pub fn archive(&self, id: &str, archived: bool) {
+        let r = if archived { self.mgr.archive(id) } else { self.mgr.unarchive(id) };
+        if let Err(e) = r {
+            self.store.lock().messages.push(e.to_string());
+        }
+        self.wake();
+    }
+
+    /// Runs automation `id` now, outside its schedule.
+    pub fn run_automation(self: &Arc<Self>, id: &str) {
+        let Some(a) = self.autos.count_run(id) else { return };
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let msg = match super::automations::fire(&me.mgr, &a, true).await {
+                Ok(Some(task)) => {
+                    me.autos.set_last_task(&a.id, &task);
+                    format!("Automation \"{}\" started", a.name)
+                }
+                Ok(None) => format!("\"{}\" is still running its previous task", a.name),
+                Err(e) => format!("Automation \"{}\": {e}", a.name),
+            };
+            me.store.lock().messages.push(msg);
+            me.wake();
+        });
+    }
+
+    /// Wakes the scheduler after automations were edited.
+    pub fn automations_changed(&self) {
+        self.auto_kick.notify_one();
+        self.wake();
+    }
+
+    fn start_scheduler(&self) {
+        let mgr = Arc::downgrade(&self.mgr);
+        let autos = self.autos.clone();
+        let kick = self.auto_kick.clone();
+        let store = self.store.clone();
+        let version = self.version.clone();
+        let notify = self.notify.clone();
+        let cancel = self.cancel.clone();
+        self.rt.spawn(async move {
+            loop {
+                let now = super::automations::now_ms();
+                let wait = autos.next_due().map(|t| (t - now).max(0.0)).unwrap_or(30_000.0).min(30_000.0);
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(wait as u64 + 50)) => {}
+                    _ = kick.notified() => {}
+                    _ = cancel.cancelled() => return,
+                }
+                let Some(mgr) = mgr.upgrade() else { return };
+                let due = autos.take_due(super::automations::now_ms());
+                for a in due {
+                    let msg = match super::automations::fire(&mgr, &a, false).await {
+                        Ok(Some(task)) => {
+                            autos.set_last_task(&a.id, &task);
+                            format!("Automation \"{}\" started ({})", a.name, a.trigger.summary())
+                        }
+                        Ok(None) => format!("Automation \"{}\" skipped: its previous run is still working", a.name),
+                        Err(e) => format!("Automation \"{}\" didn't start: {e}", a.name),
+                    };
+                    store.lock().messages.push(msg);
+                    version.fetch_add(1, Ordering::Relaxed);
+                    notify();
+                }
+            }
+        });
+    }
+
+    /// Every file the task changed, before the task ↔ now, for one diff window.
+    pub fn all_changes(
+        self: &Arc<Self>,
+        id: &str,
+        tx: std::sync::mpsc::Sender<Result<(String, Vec<super::super::diff::DiffRequest>), String>>,
+    ) {
+        let me = self.clone();
+        let id = id.to_string();
+        let notify = self.notify.clone();
+        self.rt.spawn(async move {
+            let r = async {
+                let title = me.mgr.task_snapshot(&id).map(|t| t.title).unwrap_or_default();
+                let changes = me.mgr.changes(&id).await.map_err(|e| e.to_string())?;
+                let mut files = Vec::new();
+                for c in changes {
+                    let path = c.path.0.clone();
+                    let before = me
+                        .mgr
+                        .base_text(&id, path.clone(), ide_agent::AgentChangesView::SinceStart)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let now =
+                        std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    files.push(super::super::diff::DiffRequest {
+                        right_editable: path.is_file(),
+                        path,
+                        left: super::super::diff::DiffSide { title: "Before the task".into(), text: before.unwrap_or_default() },
+                        right: super::super::diff::DiffSide { title: "Now".into(), text: now },
+                    });
+                }
+                Ok((title, files))
+            }
+            .await;
+            let _ = tx.send(r);
+            notify();
+        });
+    }
+
+    /// Merges a worktree task into the project's current branch (after committing what the
+    /// agent left uncommitted), or pushes its branch and opens a pull request.
+    pub fn integrate(self: &Arc<Self>, id: &str, pr: bool) {
+        let Some(task) = self.mgr.task_snapshot(id) else { return };
+        let me = self.clone();
+        let root = self.root.clone();
+        std::thread::spawn(move || {
+            let r = if pr { create_pr(&task, &root) } else { merge_task(&task, &root) };
+            let msg = match r {
+                Ok(m) => m,
+                Err(e) => format!("{}: {e}", if pr { "Pull request" } else { "Merge" }),
+            };
+            me.store.lock().messages.push(msg);
+            me.store.lock().integrated = true;
+            me.wake();
+        });
+    }
+
     pub fn take_messages(&self) -> Vec<String> {
         std::mem::take(&mut self.store.lock().messages)
     }
@@ -557,6 +700,137 @@ impl Hub {
     pub fn secrets(&self) -> &Arc<ide_ssh::secrets::SecretFile> {
         &self.secrets
     }
+}
+
+// ------------------------------------------------------------ merge, pull requests
+
+fn run_tool(program: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|e| format!("could not start {program}: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() {
+        Ok(stdout)
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let msg = err.lines().chain(stdout.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("failed");
+        Err(msg.to_string())
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    run_tool("git", cwd, args)
+}
+
+/// The worktree task's branch, with what the agent left uncommitted committed on it.
+fn commit_task(task: &AgentTask) -> Result<String, String> {
+    if task.isolation != ide_agent::Isolation::Worktree {
+        return Err("only tasks that work in their own worktree have a branch to merge".into());
+    }
+    let branch = task.branch.clone().ok_or("the task has no branch")?;
+    let wt = &task.cwd.0;
+    if !wt.is_dir() {
+        return Err(format!("the task's worktree {} is gone", wt.display()));
+    }
+    if !git(wt, &["status", "--porcelain"])?.is_empty() {
+        git(wt, &["add", "-A"])?;
+        let msg = format!("{}\n\nAgent task {} ({})", task.title, task.id, task.provider);
+        git(wt, &["commit", "-q", "-m", &msg])?;
+    }
+    Ok(branch)
+}
+
+pub fn merge_task(task: &AgentTask, root: &Path) -> Result<String, String> {
+    let branch = commit_task(task)?;
+    let current = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if current == branch {
+        return Err("the project is on the task's own branch".into());
+    }
+    let ahead = git(root, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
+    if ahead.trim() == "0" {
+        return Ok(format!("Nothing to merge: {current} already has everything on {branch}"));
+    }
+    let msg = format!("Merge agent task \"{}\" ({branch})", task.title);
+    match git(root, &["merge", "--no-ff", "-m", &msg, &branch]) {
+        Ok(_) => Ok(format!("Merged {branch} into {current} ({ahead} commits)")),
+        Err(e) => {
+            let conflicts = git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+            let _ = git(root, &["merge", "--abort"]);
+            if conflicts.is_empty() {
+                Err(e)
+            } else {
+                Err(format!(
+                    "conflicts in {}; nothing was changed. Merge {branch} by hand (Git › Merge) to resolve them.",
+                    conflicts.lines().collect::<Vec<_>>().join(", ")
+                ))
+            }
+        }
+    }
+}
+
+/// `https://host/owner/repo` of a Git remote URL (`git@host:owner/repo.git` or `https://…`).
+pub fn web_url(remote: &str) -> Option<String> {
+    let r = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    if let Some(rest) = r.strip_prefix("git@") {
+        let (host, path) = rest.split_once(':')?;
+        return Some(format!("https://{host}/{path}"));
+    }
+    if let Some(rest) = r.strip_prefix("ssh://") {
+        let rest = rest.split_once('@').map(|(_, h)| h).unwrap_or(rest);
+        let (host, path) = rest.split_once('/')?;
+        let host = host.split(':').next().unwrap_or(host);
+        return Some(format!("https://{host}/{path}"));
+    }
+    if r.starts_with("https://") || r.starts_with("http://") {
+        let (scheme, rest) = r.split_once("://")?;
+        let rest = rest.split_once('@').map(|(_, h)| h).unwrap_or(rest);
+        return Some(format!("{scheme}://{rest}"));
+    }
+    None
+}
+
+/// The page that opens a pull (merge) request of `branch` into `base`.
+pub fn compare_url(web: &str, base: &str, branch: &str) -> String {
+    if web.contains("gitlab") {
+        format!("{web}/-/merge_requests/new?merge_request[source_branch]={branch}&merge_request[target_branch]={base}")
+    } else if web.contains("bitbucket") {
+        format!("{web}/pull-requests/new?source={branch}&dest={base}")
+    } else {
+        format!("{web}/compare/{base}...{branch}?expand=1")
+    }
+}
+
+fn create_pr(task: &AgentTask, root: &Path) -> Result<String, String> {
+    let branch = commit_task(task)?;
+    let wt = task.cwd.0.clone();
+    let remote = git(root, &["remote"])?.lines().next().map(str::to_string).ok_or("the repository has no remote")?;
+    let base = task
+        .base
+        .clone()
+        .filter(|b| !b.is_empty() && !b.chars().all(|c| c.is_ascii_hexdigit()))
+        .or_else(|| git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok())
+        .unwrap_or_else(|| "main".into());
+    git(&wt, &["push", "-u", &remote, &branch])?;
+    // GitHub CLI when it is there and signed in; else the host's "new pull request" page.
+    let title = task.title.clone();
+    let body = format!("Created by agent task \"{}\" ({}) in Osiris.", task.title, task.provider);
+    if let Ok(url) = run_tool("gh", &wt, &["pr", "create", "--head", &branch, "--base", &base, "--title", &title, "--body", &body])
+        && let Some(u) = url.lines().rev().find(|l| l.starts_with("http"))
+    {
+        super::super::update::open_url(u);
+        return Ok(format!("Pull request created: {u}"));
+    }
+    let url = git(root, &["remote", "get-url", &remote])?;
+    let web = web_url(&url).ok_or_else(|| format!("pushed {branch}, but {url} is not a web host"))?;
+    let page = compare_url(&web, &base, &branch);
+    super::super::update::open_url(&page);
+    Ok(format!("Pushed {branch} to {remote}; opened the pull request page"))
 }
 
 /// The environment variable each well-known agent reads its API key from.
@@ -715,9 +989,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         hub.mgr.start_swarms();assert!(hub.mgr.swarm_available());
-        hub.schedule(5,NewAgentTask::default());
-        let jobs=hub.scheduled();assert_eq!(jobs.len(),1);
-        hub.unschedule(jobs[0].0);assert!(hub.scheduled().is_empty());
         let p = hub.store.lock().provider(&provider).cloned().expect("provider listed");
         eprintln!("{} installed={} program={} args={:?}", p.name, p.installed, p.program, p.args);
         assert!(p.installed, "{provider} CLI not found");
@@ -825,10 +1096,177 @@ mod tests {
                 }
             };
             wait(3);
-            hub.schedule(0,req.clone());wait(4);
+            let mut auto=super::super::automations::blank(&dir,&provider);
+            auto.name="Read notes".into();auto.prompt=req.prompt.clone();auto.trigger=ide_agent::AutomationTrigger::Manual;
+            let auto=hub.autos.upsert(auto).unwrap();
+            hub.run_automation(&auto.id);wait(4);
             hub.start(3,NewAgentTask{swarm:true,..req});wait(5);
             assert_eq!(hub.mgr.swarms().len(),1);
         }
+        hub.mgr.shutdown();
+        drop(hub);
+    }
+
+    #[test]
+    fn pull_request_urls() {
+        assert_eq!(web_url("git@github.com:acme/odoo.git").as_deref(), Some("https://github.com/acme/odoo"));
+        assert_eq!(web_url("https://user@gitlab.com/acme/odoo.git").as_deref(), Some("https://gitlab.com/acme/odoo"));
+        assert_eq!(web_url("ssh://git@git.example.org:2222/team/app.git").as_deref(), Some("https://git.example.org/team/app"));
+        assert_eq!(web_url("C:/repos/local"), None);
+        assert_eq!(compare_url("https://github.com/a/b", "main", "osiris/x"), "https://github.com/a/b/compare/main...osiris/x?expand=1");
+        assert!(compare_url("https://gitlab.com/a/b", "main", "x").contains("/-/merge_requests/new?merge_request[source_branch]=x"));
+    }
+
+    /// Task management against a real ACP agent (a Python fixture): worktree task → Archive and
+    /// Unarchive → Fork → Handoff to another agent → Merge into the project's branch (with the
+    /// uncommitted edit committed) → an automation run → a swarm with a post from the user.
+    /// `python app/tools/hidden_tests.py <test exe> agent_management_e2e --ignored`
+    #[test]
+    #[ignore = "starts Python agent processes and git"]
+    fn agent_management_e2e() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("projet đa năng");
+        std::fs::create_dir_all(dir.join(".data/agents/custom")).unwrap();
+        // SAFETY: set before any thread of this test reads the environment.
+        unsafe {
+            std::env::set_var("OSIRIS_AGENT_DATA", dir.join(".data"));
+            std::env::set_var("USERPROFILE", dir.join(".data/home"));
+        }
+        for name in ["local-test", "local-two"] {
+            std::fs::write(
+                dir.join(format!(".data/agents/custom/{name}.toml")),
+                format!("name='{name}'\ncommand='python'\nargs=['-u','fixture.py']\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.join("fixture.py"), include_str!("fixture.py")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "the secret word is mango\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), ".data/\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&dir).args(args).status().unwrap().success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "init"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.org"]);
+        let hub = Arc::new(Hub::new(&dir, Arc::new(|| {})).unwrap());
+        let t0 = std::time::Instant::now();
+        while hub.store.lock().provider("local-two").is_none() && t0.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let status = |id: &str| hub.store.lock().task(id).map(|t| t.task.status);
+        let wait_ready = |id: &str, what: &str| {
+            let t = std::time::Instant::now();
+            loop {
+                let s = hub.store.lock().task(id).map(|t| (t.task.status, t.task.error.clone()));
+                match s {
+                    Some((ide_agent::AgentStatus::Ready, _)) => break,
+                    Some((ide_agent::AgentStatus::Failed, e)) => panic!("{what} failed: {e:?}"),
+                    _ => {}
+                }
+                assert!(t.elapsed().as_secs() < 60, "{what}: {s:?}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let started = |key: u64| {
+            let t = std::time::Instant::now();
+            loop {
+                if let Some(r) = hub.store.lock().started.remove(&key) {
+                    break r.expect("started");
+                }
+                assert!(t.elapsed().as_secs() < 60, "start {key} timed out");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        hub.start(
+            1,
+            NewAgentTask {
+                prompt: AgentPrompt { text: "Read notes.txt".into(), ..Default::default() },
+                provider: "local-test".into(),
+                isolation: ide_agent::Isolation::Worktree,
+                ..Default::default()
+            },
+        );
+        let id = started(1);
+        wait_ready(&id, "first turn");
+        let task = hub.mgr.task_snapshot(&id).unwrap();
+        assert_eq!(task.isolation, ide_agent::Isolation::Worktree);
+        let branch = task.branch.clone().expect("worktree branch");
+        // The "agent" leaves an uncommitted edit in its worktree.
+        std::fs::write(task.cwd.0.join("result.txt"), "mango\n").unwrap();
+        // Archive and back.
+        hub.archive(&id, true);
+        assert_eq!(status(&id), Some(ide_agent::AgentStatus::Archived));
+        hub.archive(&id, false);
+        assert_eq!(status(&id), Some(ide_agent::AgentStatus::Ready));
+        // Fork: a new task with the conversation so far.
+        hub.fork(2, &id);
+        let fork = started(2);
+        assert_ne!(fork, id);
+        assert!(hub.mgr.task_snapshot(&fork).is_some());
+        // Handoff: the next turn runs on the other agent, in the same task.
+        hub.handoff(&id, "local-two", String::new());
+        let t = std::time::Instant::now();
+        while hub.mgr.task_snapshot(&id).unwrap().provider != "local-two" {
+            assert!(t.elapsed().as_secs() < 30, "handoff didn't switch the agent");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        wait_ready(&id, "handoff turn");
+        assert_eq!(hub.mgr.task_snapshot(&id).unwrap().previous_agents.len(), 1);
+        // All changes, for one diff window.
+        let (tx, rx) = std::sync::mpsc::channel();
+        hub.all_changes(&id, tx);
+        let (_, files) = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap().unwrap();
+        assert!(files.iter().any(|f| f.path.ends_with("result.txt")), "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
+        // Merge: commits the edit on the branch, merges it into main.
+        let msg = merge_task(&hub.mgr.task_snapshot(&id).unwrap(), &dir).unwrap();
+        assert!(msg.starts_with("Merged"), "{msg}");
+        assert_eq!(std::fs::read_to_string(dir.join("result.txt")).unwrap().trim_end(), "mango");
+        assert!(merge_task(&hub.mgr.task_snapshot(&id).unwrap(), &dir).unwrap().starts_with("Nothing to merge"));
+        let log = std::process::Command::new("git").current_dir(&dir).args(["log", "--oneline", "-3"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&log.stdout).contains(&branch), "merge commit names the branch");
+        // A local task has no branch to merge.
+        assert!(merge_task(&hub.mgr.task_snapshot(&fork).unwrap(), &dir).is_err() || hub.mgr.task_snapshot(&fork).unwrap().isolation == ide_agent::Isolation::Worktree);
+        // Automations: Run Now starts a task linked to the automation.
+        let mut auto = super::super::automations::blank(&dir, "local-test");
+        auto.name = "Đọc ghi chú".into();
+        auto.prompt.text = "Read notes.txt".into();
+        auto.trigger = ide_agent::AutomationTrigger::Manual;
+        let auto = hub.autos.upsert(auto).unwrap();
+        hub.run_automation(&auto.id);
+        let t = std::time::Instant::now();
+        let run = loop {
+            if let Some(task) = hub.autos.get(&auto.id).and_then(|a| a.last_task_id) {
+                break task;
+            }
+            assert!(t.elapsed().as_secs() < 30, "automation didn't start");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        wait_ready(&run, "automation run");
+        let meta = hub.mgr.task_snapshot(&run).unwrap().automation.expect("automation provenance");
+        assert_eq!(meta.automation_id, auto.id);
+        // A scheduled one fires by itself (one-shot two seconds from now).
+        let mut once = super::super::automations::blank(&dir, "local-test");
+        once.name = "Once".into();
+        once.prompt.text = "Read notes.txt".into();
+        once.trigger = ide_agent::AutomationTrigger::OneShot { run_at_ms: super::super::automations::now_ms() + 2000.0 };
+        let once = hub.autos.upsert(once).unwrap();
+        hub.automations_changed();
+        let t = std::time::Instant::now();
+        while hub.autos.get(&once.id).and_then(|a| a.last_task_id).is_none() {
+            assert!(t.elapsed().as_secs() < 30, "scheduled run didn't fire");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!hub.autos.get(&once.id).unwrap().enabled, "a one-shot ends after its run");
+        // Swarm: the user posts on the board.
+        hub.start(3, NewAgentTask { swarm: true, provider: "local-test".into(), prompt: AgentPrompt { text: "Read notes.txt".into(), ..Default::default() }, ..Default::default() });
+        started(3);
+        let swarm = hub.mgr.swarms().first().expect("swarm").id.clone();
+        let seq = hub.mgr.swarm_user_post(&swarm, "Ưu tiên module HR trước nhé").unwrap();
+        let board = hub.mgr.swarm(&swarm).unwrap();
+        let post = board.posts.iter().find(|p| p.seq == seq).unwrap();
+        assert_eq!(post.author, "you");
+        assert!(post.text.starts_with("@coordinator "), "{}", post.text);
+        assert!(hub.mgr.swarm_user_post(&swarm, "   ").is_err());
         hub.mgr.shutdown();
         drop(hub);
     }
