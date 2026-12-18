@@ -347,6 +347,7 @@ pub struct Terminal {
     want_spare: bool,
     size: (usize, usize),
     shells: Vec<String>,
+    ssh_ids: Vec<String>,
     pub git: bool,
     watch: bool,
 }
@@ -391,6 +392,43 @@ impl Terminal {
         if self.spare.as_ref().is_some_and(|(_, _, at)| at.elapsed() > SPARE_TTL) {
             self.spare = None;
         }
+    }
+    pub fn ssh_tab(&mut self,a:&mut App,id:String,cwd:Option<String>){
+        let Ok(c)=super::ssh::manager().config(&id) else{return};
+        if super::ssh::manager().needs_secret(&c){
+            super::ssh::prompt_password(a,c,move|a|{
+                a.panel::<Terminal,_>(Tool::Terminal,|p,a|p.ssh_tab(a,id,cwd));
+            });
+            return
+        }
+        let name=if c.name.is_empty(){c.label()}else{c.name};
+        let (cols,rows)=self.size();
+        let wake=a.notify();
+        let (tx,rx)=std::sync::mpsc::channel();
+        super::ssh::runtime().spawn(async move{
+            let screen=Arc::new(Mutex::new(Screen{cols,rows,..Default::default()}));
+            let end=screen.clone();let done=wake.clone();
+            let result=super::ssh::channel(&id,cwd.as_deref(),cols as u16,rows as u16,Arc::new(move||{end.lock().closed=true;done()})).await.and_then(|(title,ch,feed)|{
+                let manager=Arc::new(TerminalManager::new());
+                let dst=screen.clone();let notify=wake.clone();
+                let parser=std::cell::RefCell::new(vte::Parser::new());
+                let link:Link=Default::default();let answer=link.clone();
+                let info=manager.attach(title,(cols as u16,rows as u16),ch,feed,("native".into(),"win".into()),Arc::new(|_|{}),Box::new(move|s|{
+                    let mut sc=dst.lock();parser.borrow_mut().advance(&mut *sc,s.as_bytes());
+                    if !sc.reply.is_empty() && let Some((m,id))=answer.get() && let Some(m)=m.upgrade(){let _=m.write(*id,&std::mem::take(&mut sc.reply));}
+                    drop(sc);notify()
+                }))?;
+                let _=link.set((Arc::downgrade(&manager),info.id));
+                let queued=std::mem::take(&mut screen.lock().reply);
+                if !queued.is_empty(){let _=manager.write(info.id,&queued);}
+                Ok(Session{manager,info,screen,scroll:0})
+            }).map_err(|e|format!("{e} — Check SSH Configurations › Test Connection"));
+            let _=tx.send(result);wake()
+        });
+        self.search=None;self.match_row=None;self.git=false;
+        self.tabs.push(Tab{name,state:State::Starting(rx),input:String::new()});
+        self.active=self.tabs.len()-1;
+        a.focus=Focus::Panel(Tool::Terminal);
     }
     fn new_tab(&mut self, a: &mut App, shell: Option<String>, name: Option<String>) {
         self.search=None;self.match_row=None;
@@ -591,6 +629,7 @@ impl Panel for Terminal {
     fn action(&mut self, a: &mut App, id: u32) {
         let t = Tool::Terminal;
         match id {
+            90000.. => if let Some(id)=self.ssh_ids.get((id-90000)as usize).cloned(){self.ssh_tab(a,id,None)},
             A_NEW => self.new_tab(a, None, None),
             A_OPTIONS => {
                 let items = self.options_menu(t);
@@ -746,6 +785,16 @@ impl Panel for Terminal {
                     })
                     .collect();
                 items.push(MenuItem::sep());
+                self.ssh_ids.clear();
+                let mut hosts=Vec::new();
+                for c in super::ssh::manager().configs(){
+                    let label=if c.name.is_empty(){c.label()}else{format!("{} ({})",c.name,c.label())};
+                    hosts.push(MenuItem::new(label,Action::Panel(t,90000+self.ssh_ids.len()as u32)));
+                    self.ssh_ids.push(c.id);
+                }
+                hosts.push(MenuItem::new("SSH Configurations…",Action::Settings(Some("SSH Configurations".into()))));
+                items.push(MenuItem::sub("SSH Session…",hosts));
+                items.push(MenuItem::new("Browse SSH Host…",Action::Tool(Tool::RemoteHost)));
                 items.push(MenuItem::new("Settings", Action::Settings(Some("Terminal".into()))).icon(icons::SETTINGS16));
                 let r = a.hit_rect(Hit::Panel(t, H_SESSIONS));
                 a.open_menu(items, r.x, r.b() + 2.0);

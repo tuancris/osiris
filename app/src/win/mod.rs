@@ -23,6 +23,7 @@ mod runconfigs;
 mod runchooser;
 mod typepicker;
 mod settings;
+mod ssh;
 mod single;
 mod sys;
 mod tools;

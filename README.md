@@ -114,3 +114,15 @@ Apache License 2.0. Osiris dựa trên OpenIDEA (Apache-2.0) và dùng icon củ
 
 Osiris không liên kết với, không được JetBrains s.r.o. bảo trợ hay tài trợ. IntelliJ và IntelliJ IDEA
 là nhãn hiệu của JetBrains s.r.o.
+
+
+## SSH trên Windows
+
+Trong **Tools → SSH Configurations…**, bấm **+**, nhập host, cổng và tên người dùng. Chọn Password, Key pair hoặc OpenSSH config and authentication agent. OpenSSH có thể lấy thông tin từ alias trong `~/.ssh/config`.
+
+Bấm **Test Connection**. Với máy mới, kiểm tra fingerprint qua quản trị viên hoặc một kênh tin cậy trước khi chọn **Trust and Retry**. Bấm **Apply** để lưu cấu hình chung. Mật khẩu và passphrase nằm ngoài `settings.toml`. Bỏ chọn **Save password** để chỉ giữ mật khẩu trong phiên Osiris hiện tại.
+
+- **Terminal → ⌄ → SSH Session…** hoặc **Tools → Start SSH Session…** mở shell của máy đã chọn.
+- **Tools → Browse SSH Host…** mở Remote Host. Chọn máy để duyệt SFTP. Nhấp đúp thư mục để vào, bấm đường dẫn để nhập vị trí khác. Chuột phải để mở shell tại thư mục, tạo thư mục, tải file, đổi tên, xóa hoặc sao chép đường dẫn.
+- **Open** tải bản làm việc về thư mục tạm. **Ctrl+S** lưu cục bộ. Để ghi lên máy chủ, nhấp phải trong editor, chọn **Upload to SSH Host…**, kiểm tra đích và xác nhận. Osiris kiểm tra nội dung từ xa trước khi ghi. Nếu có thay đổi, giữ bản cục bộ và mở lại file trên server để đối chiếu. Việc ghi qua SFTP không có khóa độc quyền.
+- File trên 16 MiB dùng **Download to…**. **Upload Files…** dùng để thêm file mới. Thao tác xóa thư mục trên server bao gồm nội dung bên trong và không qua Recycle Bin.

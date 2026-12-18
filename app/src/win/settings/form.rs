@@ -264,7 +264,7 @@ impl Form {
         self.get(scope, key).as_bool().unwrap_or(false)
     }
 
-    fn stage(&mut self, scope: SettingsScope, key: &'static str, v: Value) {
+    pub(super) fn stage(&mut self, scope: SettingsScope, key: &'static str, v: Value) {
         self.staged.retain(|(s, k, _)| !(*s == scope && *k == key));
         self.staged.push((scope, key, v));
     }

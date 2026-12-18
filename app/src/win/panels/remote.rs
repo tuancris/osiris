@@ -70,6 +70,7 @@ fn spec(t: Tool) -> (&'static str, &'static str, &'static str) {
     }
 }
 pub fn create(t: Tool) -> Option<Box<dyn Panel>> {
+    if t==RemoteHost{return Some(Box::new(super::super::ssh::Browser::default()))}
     if !EXTRA.contains(&t) {
         return None;
     }

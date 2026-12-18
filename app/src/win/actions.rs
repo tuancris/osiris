@@ -226,7 +226,9 @@ impl App {
                     m("Database", Action::Tool(Tool::Database)),
                     m("Terminal", Action::Tool(Tool::Terminal)).key("Alt+F12"),
                     m("GraphQL", Action::Tool(Tool::GraphQL)),
-                    m("Remote Host", Action::Tool(Tool::RemoteHost)),
+                    m("Start SSH Session…", Action::Panel(Tool::RemoteHost, 80)),
+                    m("Browse SSH Host…", Action::Tool(Tool::RemoteHost)),
+                    m("SSH Configurations…", Action::Settings(Some("SSH Configurations".into()))),
                 ],
             ),
             MenuItem::sub(
@@ -462,6 +464,10 @@ impl App {
             m("Select All",Action::Menu(id::SELECT_ALL)).key("Ctrl+A"),
             m("Duplicate Line or Selection",Action::Menu(id::DUPLICATE)).key("Ctrl+D"),
         ];
+        if self.doc().and_then(|d|d.doc.path.as_deref()).and_then(|p|p.parent()?.file_name()?.to_str()).is_some_and(|s|s.starts_with("osiris-ssh-")){
+            items.insert(0,m("Upload to SSH Host…",Action::Panel(Tool::RemoteHost,81)));
+        }
+
         items.extend(self.file_items());
         items
     }

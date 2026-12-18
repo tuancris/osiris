@@ -177,6 +177,7 @@ fn keymap_roundtrip(){
     assert!(!keys.iter().any(|k|k=="A"));
 }
 pub struct SettingsDialog {
+    ssh:Option<super::ssh::Page>,
     creating:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
     detecting:Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     interpreters:Vec<PathBuf>,
@@ -256,7 +257,7 @@ impl SettingsDialog {
             keymap_scroll: 0.0,
             done: false,
             project,
-            agents: None,
+            ssh:None, agents: None,
         };
         let start = page.as_deref().and_then(|p| d.find_page(p)).or_else(|| d.roots.first().copied()).unwrap_or(0);
         // A group folder opens on its first page, like OpenIDEA.
@@ -342,6 +343,7 @@ impl SettingsDialog {
     }
 
     /// Whether the selected page is drawn entirely by native code (no option sections).
+    fn ssh_page(&self)->bool{self.spec().is_some_and(|p|p.id=="tools.sshConfigurations")}
     fn full_native(&self) -> bool {
         matches!(self.page, 3 | 10 | 11 | 12)
     }
@@ -366,6 +368,9 @@ impl SettingsDialog {
         if !self.plugins.changed.is_empty(){self.plugins.apply(app);}
         let interpreter_key_before = interpreter_key(self.project.as_deref());
         let old_interpreter = state::get(&interpreter_key_before);
+        if let Some(p)=self.ssh.as_mut() && p.dirty{
+            match p.values(){Ok(v)=>self.form.stage(ide_workspace::settings::SettingsScope::Global,"ssh.configs",v),Err(e)=>{app.flash(e);return}}
+        }
         let form_changed = self.form.dirty();
         if self.page==12 && !self.touched && !form_changed{return}
         self.touched=false;
@@ -382,6 +387,7 @@ impl SettingsDialog {
             state::set(k, if self.checks[i] { "1" } else { "0" });
         }
         let errors = self.form.apply();
+        if errors.is_empty() && let Some(p)=self.ssh.as_mut() && p.dirty && let Err(e)=p.saved(){app.flash(e);return}
         if let Some(e) = errors.first() {
             app.flash(if errors.len() > 1 { format!("{e} (and {} more)", errors.len() - 1) } else { e.clone() });
         }
@@ -612,7 +618,7 @@ impl Dialog for SettingsDialog {
                 y += 10.0;
             }
             let (fx, fw) = if self.page == 4 { (px + 4.0, (pw * 0.5).clamp(300.0, 470.0) - 20.0) } else { (px, pw) };
-            let h = self.form.paint_options(app, spec, fx, y, fw, content);
+            let h = if self.ssh_page(){self.ssh.get_or_insert_with(super::ssh::Page::new).paint(app,fx,y,fw,content)}else{self.form.paint_options(app, spec, fx, y, fw, content)};
             self.form.set_extent(y - start + h, content.h);
             app.gfx.unclip();
             app.ui_vscroll(content, y - start + h, self.form.scroll, None);
@@ -635,6 +641,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
+        if self.ssh_page() && id>=90000 && let Some(p)=self.ssh.as_mut(){self.search_focus=false;p.click(app,id,x,y,clicks);return}
         self.capture=None;
         if self.page==3 && (3100..3100+KEYMAP.len() as u32).contains(&id){
             if clicks>=2{self.capture=Some((id-3100) as usize);self.search_focus=false;}
@@ -710,7 +717,7 @@ impl Dialog for SettingsDialog {
         match id {
             OK => {
                 self.apply(app);
-                self.done = !self.form.dirty();
+                self.done = !self.form.dirty() && !self.ssh.as_ref().is_some_and(|p|p.dirty);
             }
             CANCEL => self.done = true,
             APPLY => self.apply(app),
@@ -775,6 +782,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn poll(&mut self,app:&mut App){
+        if let Some(p)=self.ssh.as_mut(){p.poll(app)}
         if let Some(rx)=&self.creating && let Ok(result)=rx.try_recv(){
             self.creating=None;
             match result{
@@ -792,6 +800,7 @@ impl Dialog for SettingsDialog {
         }
     }
     fn action(&mut self, _app: &mut App, id: u32) {
+        if self.ssh_page() && id>=90000 && let Some(p)=self.ssh.as_mut(){p.click(_app,id,0.,0.,1);return}
         if id >= form::PICK {
             if let Some(spec) = self.spec() {
                 self.form.action(spec, id);
@@ -820,6 +829,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut() && p.key(app,vk,m){return true}
         if let Some(i)=self.capture{
             if vk==VK_ESCAPE.0{self.capture=None;return true}
             let key=combo(vk,m);
@@ -860,7 +870,7 @@ impl Dialog for SettingsDialog {
         match VIRTUAL_KEY(vk) {
             VK_RETURN => {
                 self.apply(app);
-                self.done = !self.form.dirty();
+                self.done = !self.form.dirty() && !self.ssh.as_ref().is_some_and(|p|p.dirty);
                 true
             }
             VK_TAB => {
@@ -893,6 +903,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn char(&mut self, _app: &mut App, ch: char) -> bool {
+        if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut(){return p.input(ch)}
         if self.page==12 && !self.search_focus{return self.plugins.market.input(ch)}
         if !self.search_focus
             && self.form.focus.is_some()
@@ -932,7 +943,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-        id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
+        (90010..90016).contains(&id) || id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
     }
 
     fn done(&self) -> bool {
@@ -1311,5 +1322,40 @@ fn settings_tree_pages_paint() {
         }
         assert!(d.form.dirty(), "{}", maven_page.id);
         let _ = DestroyWindow(h);
+    }
+}
+
+#[test]
+fn ssh_settings_controls(){
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), windows::core::w!("STATIC"), windows::core::w!("SSH settings"), WS_POPUP, 0, 0, 1440, 900, None, None, None, None).unwrap();
+        let mut a = App::new(h, super::gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.width = 1440.;
+        a.height = 900.;
+        let mut d=SettingsDialog::new(Some("SSH Configurations".into()),None);
+        let draw=|d:&mut SettingsDialog,a:&mut App|{
+            a.hits.clear();assert!(a.gfx.begin());
+            d.paint(a,R::new(10.,50.,980.,676.));a.gfx.end();
+        };
+        let click=|d:&mut SettingsDialog,a:&mut App,id|{
+            let r=a.hit_rect(Hit::Dialog(id));assert!(r.w>0.,"missing {id}");
+            d.click(a,id,r.x+3.,r.y+5.,1);
+        };
+        draw(&mut d,&mut a);click(&mut d,&mut a,90000);
+        for c in "Odoo".chars(){assert!(d.char(&mut a,c))}
+        draw(&mut d,&mut a);click(&mut d,&mut a,90011);
+        for c in "localhost".chars(){assert!(d.char(&mut a,c))}
+        d.action(&mut a,90030);draw(&mut d,&mut a);click(&mut d,&mut a,90015);
+        for c in "test".chars(){assert!(d.char(&mut a,c))}
+        assert!(a.hit_rect(Hit::Dialog(90009)).w>0.);
+        if let Some(out)=std::env::var_os("OSIRIS_SNAPSHOT_DIR"){
+            a.open_dialog(Box::new(d));a.paint();
+            a.snapshot(&PathBuf::from(out).join("ssh-settings.png")).unwrap();
+            a.close_dialog();
+        }
+        let _=DestroyWindow(h);
     }
 }

@@ -42,6 +42,8 @@ impl InputDialog {
         Self { title: title.into(), label: label.into(), field, on_ok: Some(Box::new(on_ok)), done: false, field_r: R::default() }
     }
 
+    pub fn masked(mut self) -> Self { self.field.password=true; self }
+
     fn accept(&mut self, app: &mut App) {
         if let Some(f) = self.on_ok.take() {
             f(app, self.field.text.clone());
