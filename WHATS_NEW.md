@@ -3,6 +3,10 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.1
+
+The Windows menu bar and main menu now display **Git** consistently. Git commands and shortcuts are unchanged.
+
 ## 0.2.0
 
 Osiris 0.2.0 is the first public release: a JetBrains-style IDE drawn natively,

@@ -1537,7 +1537,7 @@ fn title_menu_navigation() {
         crate::state::install_options((*opts).clone());
         let groups=a.main_menu();
         assert_eq!(groups.iter().map(|g|g.label.as_str()).collect::<Vec<_>>(),
-            ["File","Edit","View","Navigate","Code","Refactor","Build","Run","Git(S)","Tools","Window","Help"]);
+            ["File","Edit","View","Navigate","Code","Refactor","Build","Run","Git","Tools","Window","Help"]);
         let (n,b)=counts(&groups);
         println!("Menu commands available in sample project: {b}/{n}");
         fn unresolved(items:&[MenuItem],group:&str){

@@ -45,9 +45,8 @@ impl App {
                             v.push(m(t.title(), Action::Tool(t)).key(t.shortcut()))
                         }
                     }
-                    let label = if *id == "git" { "Git(S)" } else { label };
                     if !v.is_empty() {
-                        out.push(MenuItem::sub(label, v))
+                        out.push(MenuItem::sub(*label, v))
                     }
                 }
                 Entry::Action { id, label, hint, .. } => out.push(self.binding(id, label, hint.unwrap_or(""))),
@@ -305,8 +304,8 @@ impl App {
         let mut x = 5.;
         let mut v = vec![];
         for e in roots() {
-            if let Entry::Submenu { id, label, .. } = e {
-                let label = if *id == "git" { "Git(S)" } else { *label };
+            if let Entry::Submenu { label, .. } = e {
+                let label = *label;
                 let w = self.gfx.measure(label, Font::Ui13).ceil() + 16.;
                 v.push((label, R::new(x, 6., w, 30.)));
                 x += w;

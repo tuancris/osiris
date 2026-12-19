@@ -37,7 +37,7 @@ The initial build resolved 185 of 422 menu rows in a fresh profile. The second p
 | Refactor | 15 | 16 |
 | Build | 4 | 5 |
 | Run | 23 | 35 |
-| Git(S) | 65 | 67 |
+| Git | 65 | 67 |
 | Tools | 24 | 27 |
 | Window | 30 | 38 |
 | Help | 5 | 6 |

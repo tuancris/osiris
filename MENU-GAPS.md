@@ -72,8 +72,8 @@ The sample project has 364/424 bound leaves. Entries include repeats and dynamic
 | Run > Toggle Temporary Line Breakpoint | debug.toggleTemporaryBreakpoint | ID in src/features/debugger/actions.ts#1418 |
 | Run > Toggle Method Breakpoint | debug.toggleMethodBreakpoint | ID in src/features/debugger/actions.ts#1433 |
 | Run > Toggle Field Watchpoint | debug.toggleFieldWatchpoint | ID in src/features/debugger/actions.ts#1456 |
-| Git(S) > Subversion > Configure Branches… | svn.configureBranches | ID in src/features/vcs/actions.tsx#1460 |
-| Git(S) > Subversion > Copy URL | svn.copyUrl | ID in src/features/vcs/actions.tsx#1542 |
+| Git > Subversion > Configure Branches… | svn.configureBranches | ID in src/features/vcs/actions.tsx#1460 |
+| Git > Subversion > Copy URL | svn.copyUrl | ID in src/features/vcs/actions.tsx#1542 |
 | Tools > Vim | vim.toggle | ID in src/features/vim/index.ts#82 |
 | Tools > Install 'osiris' Command | app.installCli | ID in src/features/app/cliCommand.ts#59 |
 | Tools > Uninstall 'osiris' Command | app.uninstallCli | ID in src/features/app/cliCommand.ts#66 |
