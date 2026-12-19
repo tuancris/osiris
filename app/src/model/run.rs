@@ -196,6 +196,11 @@ impl Runner {
         }
         for handle in self.children.lock().iter() {
             if let Some(c) = handle.lock().as_mut() {
+                #[cfg(target_os = "macos")]
+                if let Ok(group) = i32::try_from(c.id()) {
+                    // The child was started as leader of its own process group.
+                    unsafe { libc::kill(-group, libc::SIGKILL) };
+                }
                 let _ = c.kill();
             }
         }
@@ -367,6 +372,11 @@ impl Runner {
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
             match cmd.spawn() {
                 Err(e) => {
                     let mut c = self.console.lock();
@@ -490,10 +500,18 @@ pub fn command_for(project: &Path, file: &Path) -> Option<(PathBuf, Vec<String>)
     if ext == "py" || name == "odoo-bin" {
         let mut args = vec![f];
         if name == "odoo-bin" {
-            for conf in ["odoo.conf", "debian/odoo.conf", "../odoo.conf"] {
-                if project.join(conf).is_file() {
+            let script_dir = file.parent().unwrap_or(project);
+            for conf in [
+                project.join("odoo.conf"),
+                project.join("conf/odoo.conf"),
+                script_dir.join("odoo.conf"),
+                script_dir.join("../conf/odoo.conf"),
+                script_dir.join("../odoo.conf"),
+                script_dir.join("debian/odoo.conf"),
+            ] {
+                if conf.is_file() {
                     args.push("-c".into());
-                    args.push(project.join(conf).to_string_lossy().into_owned());
+                    args.push(conf.to_string_lossy().into_owned());
                     break;
                 }
             }
@@ -616,8 +634,11 @@ fn compound_stop_restart_and_failed_spawn() {
 #[test]
 #[ignore = "requires JDK 11+, PHP, Node, npm, Ruby, Go, .NET 8 SDK and Cargo on PATH"]
 fn polyglot_live() {
-    let dir = std::env::temp_dir().join(format!("osiris live {}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new().prefix("osiris live ").tempdir().unwrap();
+    let dir = tmp.path();
+    let selected = std::env::var("OSIRIS_SMOKE_LANGUAGES").ok();
+    let includes = |language: &str| selected.as_deref().is_none_or(|list| list.split(',').any(|item| item.trim() == language));
+    let mut exercised = 0;
     let run = |prog: PathBuf, args: Vec<String>| {
         let r = Runner::new();
         r.start("smoke".into(), prog.clone(), args, &dir, Arc::new(|| {}));
@@ -651,6 +672,11 @@ fn polyglot_live() {
         ("main.go", "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"probe42\")}"),
         ("main.rs", "fn main(){println!(\"probe42\");}"),
     ] {
+        if !includes(name.rsplit_once('.').unwrap().1) {
+            continue;
+        }
+        eprintln!("Run fixture {name}");
+        exercised += 1;
         std::fs::write(
             dir.join("Cargo.toml"),
             "[package]\nname='probe'\nversion='0.1.0'\n[[bin]]\nname='probe'\npath='main.rs'\n",
@@ -661,15 +687,21 @@ fn polyglot_live() {
         let (exe, args) = command_for(&dir, &file).unwrap();
         run(exe, args);
     }
-    std::fs::write(dir.join("package.json"), r#"{"scripts":{"build":"node test.cjs"}}"#).unwrap();
-    run("npm".into(), vec!["run".into(), "build".into()]);
-    std::fs::write(
-        dir.join("probe.csproj"),
-        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>"#,
-    ).unwrap();
-    std::fs::write(dir.join("Program.cs"), r#"System.Console.WriteLine("probe" + (41 + 1));"#).unwrap();
-    run("dotnet".into(), vec!["run".into(), "--disable-build-servers".into(), "--project".into(), "probe.csproj".into()]);
-    std::fs::remove_dir_all(dir).unwrap();
+    if includes("npm") {
+        exercised += 1;
+        std::fs::write(dir.join("package.json"), r#"{"scripts":{"build":"node test.cjs"}}"#).unwrap();
+        run("npm".into(), vec!["run".into(), "build".into()]);
+    }
+    if includes("dotnet") {
+        exercised += 1;
+        std::fs::write(
+            dir.join("probe.csproj"),
+            r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>"#,
+        ).unwrap();
+        std::fs::write(dir.join("Program.cs"), r#"System.Console.WriteLine("probe" + (41 + 1));"#).unwrap();
+        run("dotnet".into(), vec!["run".into(), "--disable-build-servers".into(), "--project".into(), "probe.csproj".into()]);
+    }
+    assert!(exercised > 0, "no smoke fixtures selected");
 }
 
 #[test]

@@ -201,7 +201,7 @@ fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Jo
                 return Err("Enter a GraphQL query".into());
             }
             cmd(
-                "curl.exe",
+                if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" },
                 &[
                     "-q",
                     "--globoff",
@@ -232,7 +232,7 @@ fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Jo
                 Some(rest) if rest.starts_with('/') => format!("\"$HOME\"{}", quote(rest)),
                 _ => quote(dir),
             };
-            cmd("ssh.exe", &["-oBatchMode=yes", "-oConnectTimeout=10", q, &format!("ls -1ApL -- {target}")])
+            cmd(if cfg!(windows) { "ssh.exe" } else { "/usr/bin/ssh" }, &["-oBatchMode=yes", "-oConnectTimeout=10", q, &format!("ls -1ApL -- {target}")])
         }
         NuGet => {
             if q.is_empty() {

@@ -20,7 +20,7 @@ pub fn execute(a: &mut App, c: &'static str) {
                 move |a| {
                     let root = root.clone();
                     spawn(a, move || {
-                        use std::os::windows::process::CommandExt;
+                        use crate::compat::CommandExt;
                         let r = std::process::Command::new("devcontainer")
                             .args(["up", "--workspace-folder"])
                             .arg(&root)

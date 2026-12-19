@@ -1,19 +1,24 @@
 //! Osiris — a native IDE. Rust + Win32 on Windows, Rust + AppKit on macOS.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+extern crate osiris_win32_appkit as windows;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod compat;
 mod model;
 mod state;
 mod theme;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod icons;
-#[cfg(windows)]
+/// The workbench. On macOS the same code runs on AppKit through `crates/win32-appkit`.
+#[cfg(any(windows, target_os = "macos"))]
 mod win;
 
-#[cfg(target_os = "macos")]
-mod mac;
-
 fn main() {
+    #[cfg(target_os = "macos")]
+    configure_tool_path();
     // `osiris --prewarm` (run hidden by the installer and updater right after copying the
     // files): maps the executable and the grammar DLL once, so Windows Defender scans the new
     // binaries then and the user's first click starts in milliseconds instead of seconds.
@@ -26,7 +31,7 @@ fn main() {
     #[cfg(windows)]
     win::run(arg);
     #[cfg(target_os = "macos")]
-    mac::run(arg);
+    win::run(arg);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = arg;
@@ -51,5 +56,34 @@ fn prewarm_grammars() {
         if !m.is_null() {
             FreeLibrary(m);
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_tool_path() {
+    use std::path::PathBuf;
+
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<_> = std::env::split_paths(&inherited).collect();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let tool_dirs = home
+        .iter()
+        .flat_map(|home| [home.join(".cargo/bin"), home.join(".local/bin")])
+        .chain([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+    let mut system_start = paths.iter().position(|dir| dir == std::path::Path::new("/usr/bin")).unwrap_or(paths.len());
+    for dir in tool_dirs {
+        if dir.is_dir() && !paths.contains(&dir) {
+            paths.insert(system_start, dir);
+            system_start += 1;
+        }
+    }
+    // Finder does not inherit the PATH that ChatGPT gives its integrated terminal.
+    let bundled_codex = PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin");
+    if bundled_codex.join("codex").is_file() && !paths.contains(&bundled_codex) {
+        paths.push(bundled_codex);
+    }
+    if let Ok(path) = std::env::join_paths(paths) {
+        // Set it before AppKit, plugins and the workbench can start worker threads.
+        unsafe { std::env::set_var("PATH", path) };
     }
 }

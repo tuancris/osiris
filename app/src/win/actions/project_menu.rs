@@ -725,9 +725,8 @@ fn disk_revision(path:&Path,current:&str)->Option<(String,String)>{
     })
 }
 fn plain(path: &Path) -> io::Result<bool> {
-    use std::os::windows::fs::MetadataExt;
     let m = path.symlink_metadata()?;
-    if m.file_attributes() & 0x400 != 0 {
+    if crate::compat::is_link(&m) {
         return Err(io::Error::other("Links and junctions are not supported"));
     }
     Ok(m.is_dir())

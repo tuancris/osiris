@@ -86,7 +86,7 @@ impl MenuItem {
         Self { children, ..Self::new(label, Action::None) }
     }
     pub fn key(mut self, s: &str) -> Self {
-        self.shortcut = s.into();
+        self.shortcut = super::settings::shortcut_label(s);
         self
     }
     pub fn icon(mut self, i: Icon) -> Self {

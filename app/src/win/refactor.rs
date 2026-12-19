@@ -54,7 +54,7 @@ impl Default for Refactor {
 fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::compat::CommandExt;
         cmd.creation_flags(NO_WINDOW);
     }
     cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())

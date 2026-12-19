@@ -1317,6 +1317,39 @@ fn builtin() -> Vec<RunType> {
         },
     ];
     v.extend(more::types());
+    #[cfg(target_os = "macos")]
+    v.push(RunType {
+        id: "swiftpm",
+        label: "Swift Package",
+        icon: "swift",
+        group: None,
+        description: "Build and run an executable Swift package product",
+        defaults: no_defaults,
+        fields: vec![
+            f("product", "Executable product").req(),
+            f("packageDir", "Package directory").dir().ph("Working directory"),
+            f("arguments", "Program arguments").args(),
+        ],
+        command_line: |pp| {
+            let mut args = vec!["run".into(), "--".into(), t(pp, "product").into()];
+            args.extend(parse_args(p(pp, "arguments")));
+            let dir = t(pp, "packageDir");
+            if dir.is_empty() { line("swift", args) } else { line_in("swift", args, dir) }
+        },
+        params_from: |c| {
+            if c.args.first().is_none_or(|arg| arg != "run") {
+                return None;
+            }
+            let at = if c.args.get(1).is_some_and(|arg| matches!(arg.as_str(), "--" | "--skip-build")) { 2 } else { 1 };
+            Some(params(&[
+                ("product", c.args.get(at)?),
+                ("packageDir", &dir_of(c)),
+                ("arguments", &format_args(&c.args[at + 1..])),
+            ]))
+        },
+        owns_cwd: true,
+        debug_adapter: Some("lldb-dap"),
+    });
     v
 }
 

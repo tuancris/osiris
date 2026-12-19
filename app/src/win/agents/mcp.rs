@@ -189,7 +189,7 @@ fn failed(error: String, duration_ms: u32) -> McpProbeResult {
 /// bearer tokens) go through a temporary file, never the command line other processes see.
 fn probe_remote(url: &str, headers: &std::collections::BTreeMap<String, String>, sse: bool) -> McpProbeResult {
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
+    use crate::compat::CommandExt;
     let start = std::time::Instant::now();
     let ms = || start.elapsed().as_millis().min(u32::MAX as u128) as u32;
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -214,7 +214,7 @@ fn probe_remote(url: &str, headers: &std::collections::BTreeMap<String, String>,
     if file.write_all(lines.as_bytes()).and_then(|_| file.flush()).is_err() {
         return failed("Cannot write request headers".into(), 0);
     }
-    let mut cmd = std::process::Command::new("curl.exe");
+    let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" });
     cmd.args(["-q", "-sS", "--globoff", "--max-time", "10", "--max-filesize", "1048576", "-H"])
         .arg(format!("@{}", file.path().display()))
         .creation_flags(0x0800_0000)

@@ -790,7 +790,8 @@ mod tests {
         ] {
             assert!(ids.contains(&id), "missing {id}");
         }
-        assert_eq!(ids.len(), 46);
+        assert_eq!(ids.contains(&"swiftpm"), cfg!(target_os = "macos"));
+        assert_eq!(ids.len(), 46 + usize::from(cfg!(target_os = "macos")));
     }
 
     #[test]

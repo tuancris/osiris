@@ -5,8 +5,8 @@ use ide_language::SyntaxHighlightKind as K;
 
 /// Every token is kept, even those no native view paints yet, so themes stay complete.
 #[allow(dead_code)]
-/// Windows "app mode" (Settings > Personalization > Colors).
-#[cfg(windows)]
+/// Windows "app mode" (Settings > Personalization > Colors); the macOS appearance on a Mac.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn system_dark() -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::w;
@@ -16,7 +16,7 @@ pub fn system_dark() -> bool {
     r.is_ok() && v == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn system_dark() -> bool {
     false
 }

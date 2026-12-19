@@ -116,6 +116,15 @@ pub fn netcoredbg() -> std::io::Result<PathBuf> {
     exe(NETCOREDBG, "netcoredbg", &[])
 }
 
+#[cfg(target_os = "macos")]
+pub fn lldb_dap() -> Option<PathBuf> {
+    on_path("lldb-dap").or_else(|| {
+        let output = std::process::Command::new("/usr/bin/xcrun").args(["--find", "lldb-dap"]).output().ok()?;
+        let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
+        (output.status.success() && path.is_file()).then_some(path)
+    })
+}
+
 pub fn codelldb() -> std::io::Result<PathBuf> {
     let vscode: Vec<PathBuf> = home()
         .map(|h| {
@@ -176,7 +185,7 @@ pub fn ruby() -> std::io::Result<PathBuf> {
 }
 
 pub fn php() -> std::io::Result<PathBuf> {
-    runtime("php", "PHP", "https://windows.php.net/download", &[])
+    runtime("php", "PHP", "https://www.php.net/downloads.php", &[])
 }
 
 /// `java` of `JAVA_HOME`, else on `PATH`. `javac` alongside is needed for the Java debugger.
@@ -231,8 +240,8 @@ pub fn install(tool: &str, progress: &(dyn Fn(String) + Sync)) -> Result<(), Str
     tools.install(tool, &[], &cancel, &emit).map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Bump when `OsirisJava.java` changes so installed copies are rebuilt.
-pub const JAVA_BRIDGE_VERSION: u32 = 2;
+/// Bump when the bridge source or build target changes so installed copies are rebuilt.
+pub const JAVA_BRIDGE_VERSION: u32 = 3;
 const JAVA_BRIDGE_SOURCE: &str = include_str!("../../../java/osiris-debug/OsirisJava.java");
 /// Maven Central artifacts of java-debug core and its dependencies, with their SHA-256.
 const JAVA_BRIDGE_JARS: &[(&str, &str)] = &[
@@ -303,7 +312,7 @@ fn install_java_bridge(progress: &(dyn Fn(String) + Sync)) -> Result<(), String>
         let src = staging.join("OsirisJava.java");
         std::fs::write(&src, JAVA_BRIDGE_SOURCE).map_err(|e| e.to_string())?;
         let out = quiet(&mut std::process::Command::new(&javac))
-            .args(["-encoding", "UTF-8", "-nowarn", "-cp"])
+            .args(["--release", "17", "-encoding", "UTF-8", "-nowarn", "-cp"])
             .arg(staging.join("*"))
             .arg("-d")
             .arg(&staging)

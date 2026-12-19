@@ -188,35 +188,51 @@ pub struct Hub {
     secrets: Arc<ide_ssh::secrets::SecretFile>,
 }
 
+#[cfg(windows)]
 static HUB: Mutex<Option<Arc<Hub>>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static HUBS: std::cell::RefCell<std::collections::HashMap<usize, Arc<Hub>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(target_os = "macos")]
+fn hub_key() -> usize {
+    crate::win::workspaces::current().0 as usize
+}
 
 /// The hub of `root`, created on first use.
 pub fn hub(root: &Path, notify: &Notify) -> IdeResult<Arc<Hub>> {
-    let mut slot = HUB.lock();
-    if let Some(h) = slot.as_ref()
-        && h.root == root
-    {
-        return Ok(h.clone());
+    if let Some(hub) = existing().filter(|hub| hub.root == root) {
+        return Ok(hub);
     }
-    if let Some(old) = slot.take() {
-        old.cancel.cancel();
-        old.mgr.shutdown();
-    }
-    let h = Arc::new(Hub::new(root, notify.clone())?);
-    *slot = Some(h.clone());
-    Ok(h)
+    shutdown();
+    let hub = Arc::new(Hub::new(root, notify.clone())?);
+    #[cfg(windows)]
+    { *HUB.lock() = Some(hub.clone()); }
+    #[cfg(target_os = "macos")]
+    HUBS.with(|hubs| hubs.borrow_mut().insert(hub_key(), hub.clone()));
+    Ok(hub)
 }
 
 /// The hub if one is running (never creates one).
 pub fn existing() -> Option<Arc<Hub>> {
-    HUB.lock().clone()
+    #[cfg(windows)]
+    return HUB.lock().clone();
+    #[cfg(target_os = "macos")]
+    HUBS.with(|hubs| hubs.borrow().get(&hub_key()).cloned())
 }
 
-/// Stops the agents' processes (app exit).
+/// Stops the agents' processes for this workbench.
 pub fn shutdown() {
-    if let Some(h) = HUB.lock().take() {
-        h.cancel.cancel();
-        h.mgr.shutdown();
+    #[cfg(windows)]
+    let hub = HUB.lock().take();
+    #[cfg(target_os = "macos")]
+    let hub = HUBS.with(|hubs| hubs.borrow_mut().remove(&hub_key()));
+    if let Some(hub) = hub {
+        hub.cancel.cancel();
+        hub.mgr.shutdown();
     }
 }
 
@@ -705,7 +721,7 @@ impl Hub {
 // ------------------------------------------------------------ merge, pull requests
 
 fn run_tool(program: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
+    use crate::compat::CommandExt;
     let out = std::process::Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -861,7 +877,7 @@ pub fn api_key_url(id: &str) -> Option<&'static str> {
 
 fn codex_login_with_key(hub: &Hub, key: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
+    use crate::compat::CommandExt;
     let program = hub
         .store
         .lock()
@@ -884,7 +900,7 @@ fn codex_login_with_key(hub: &Hub, key: &str) -> Result<(), String> {
     // If the CLI waits for more input, end it after a minute instead of hanging this thread
     // and leaving a hidden process behind.
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if let Some(job) = ide_core::process::Job::for_child(&child) {
+    if let Some(job) = crate::compat::Job::for_child(&child) {
         let done = done.clone();
         std::thread::spawn(move || {
             for _ in 0..600 {
@@ -908,8 +924,9 @@ fn codex_login_with_key(hub: &Hub, key: &str) -> Result<(), String> {
 }
 
 /// Runs `program args` in a new console window.
+#[cfg(windows)]
 pub fn open_console(program: &Path, args: &[String], env: &BTreeMap<String, String>, cwd: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+    use crate::compat::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     let mut cmd = std::process::Command::new(program);
     cmd.args(args).envs(env).current_dir(cwd).creation_flags(CREATE_NEW_CONSOLE);
@@ -920,6 +937,50 @@ pub fn open_console(program: &Path, args: &[String], env: &BTreeMap<String, Stri
         cmd.arg("/k").arg(program).args(args).envs(env).current_dir(cwd).creation_flags(CREATE_NEW_CONSOLE);
     }
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not start {}: {e}", program.display()))
+}
+
+/// Runs `program args` in a new Terminal window (a `.command` script Terminal opens).
+#[cfg(not(windows))]
+pub fn open_console(program: &Path, args: &[String], env: &BTreeMap<String, String>, cwd: &Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    fn quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+
+    let directory = tempfile::Builder::new().prefix("osiris-console-").tempdir().map_err(|e| e.to_string())?;
+    let path = directory.path().join("Agent Sign In.command");
+    let mut script = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    (|| -> std::io::Result<()> {
+        writeln!(script, "#!/bin/zsh -l")?;
+        writeln!(script, "trap '/bin/rm -f -- \"$0\"; /bin/rmdir -- \"${{0:h}}\"' EXIT")?;
+        writeln!(script, "cd -- {} || exit", quote(&cwd.to_string_lossy()))?;
+        for (key, value) in env {
+            writeln!(script, "export -- {} || exit", quote(&format!("{key}={value}")))?;
+        }
+        write!(script, "{}", quote(&program.to_string_lossy()))?;
+        for arg in args {
+            write!(script, " {}", quote(arg))?;
+        }
+        writeln!(script)
+    })().map_err(|e| e.to_string())?;
+    drop(script);
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(["-a", "Terminal"])
+        .arg(&path)
+        .status()
+        .map_err(|e| format!("could not open Terminal: {e}"))?;
+    if !status.success() {
+        return Err(format!("could not open Terminal: {status}"));
+    }
+    let _ = directory.keep();
+    Ok(())
 }
 
 #[cfg(test)]

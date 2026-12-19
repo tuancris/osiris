@@ -408,12 +408,7 @@ impl App {
         if let Some(Hit::Tab(i))=was && (x<0.||y<0.||x>=self.width||y>=self.height)
             && let Some(d)=self.docs.get(i) && let Some(path)=d.doc.path.as_ref(){
             if d.doc.dirty(){self.flash("Save changes before moving to a new window");}
-            else if let Err(e)=std::env::current_exe().and_then(|exe|{
-                // The new window opens the file inside this window's project, not the last one used.
-                let mut cmd=std::process::Command::new(exe);cmd.arg(path);
-                if let Some(p)=&self.project{cmd.arg(p);}
-                cmd.spawn()
-            }){self.flash(e.to_string())}
+            else if let Err(e)=super::open_workbench(path.clone(), self.project.clone()){self.flash(e.to_string())}
             else{self.close_tab(i)}
             return Command::Repaint
         }
@@ -871,6 +866,11 @@ impl App {
                 use super::runchooser::Mode;
                 self.open_config_chooser(if key==VK_F9{Mode::Debug}else{Mode::Run});
                 return (Command::Repaint,true)
+            }
+            #[cfg(target_os = "macos")]
+            (true, true, false, VK_F9 | VK_F10) => {
+                if key == VK_F9 { self.debug_current(); } else { self.run_current(); }
+                return (Command::Repaint, true);
             }
             (false, true, false, VK_F10) => {
                 self.run_selected(false);

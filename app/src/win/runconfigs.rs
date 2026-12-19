@@ -61,12 +61,13 @@ pub(super) fn debuggable(c: &RunConfig) -> bool {
             true
         } else {
             (c.kind=="program" && c.values.get("program").is_some_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"dotnet"|"dotnet.exe")) && c.values.get("arguments").is_some_and(|v|parse_args(v).first().is_some_and(|a|a.to_ascii_lowercase().ends_with(".dll"))))
-            || (c.kind=="program" && c.values.get("program").is_some_and(|p|p.to_lowercase().ends_with(".exe") && !p.eq_ignore_ascii_case("dotnet.exe") && std::path::Path::new(p).is_absolute()))
+            || (c.kind=="program" && c.values.get("program").is_some_and(|p|crate::model::dap::is_native_program(std::path::Path::new(p))))
             || (c.kind=="node" && c.values.get("nodeOptions").is_none_or(|v|v.trim().is_empty()) && c.values.get("interpreter").is_none_or(|v|matches!(v.trim(),"node"|"node.exe"|"")) && c.values.get("file").is_some_and(|p|matches!(p.rsplit('.').next(),Some("js"|"ts"|"cjs"|"mjs"|"mts"|"cts"))))
             || (c.kind=="go" && c.values.get("target").is_some_and(|v|v.ends_with(".go")) && c.values.get("toolArgs").is_none_or(|v|v.trim().is_empty()) && c.values.get("runAfterBuild").is_some_and(|v|v=="true"))
             || c.kind == "python" && c.values.get("runnerArgs").is_none_or(|v| v.trim().is_empty())
             || (crate::model::runtypes::debug_only(&c.kind) && c.kind != "unity-editor")
             || matches!(c.kind.as_str(), "application" | "spring-boot")
+            || (cfg!(target_os = "macos") && c.kind == "swiftpm")
         }
 }
 fn icon(t: &RunType) -> icons::Icon {
@@ -662,7 +663,8 @@ impl RunConfigsDialog {
 
 /// `odoo17` for `C:\Dev\odoo17\.venv\Scripts\python.exe`: the virtualenv's project, else its folder.
 fn env_name(python: &str) -> String {
-    let p = std::path::Path::new(python);
+    let normalized = python.replace('\\', "/");
+    let p = std::path::Path::new(&normalized);
     let Some(env) = p.parent().and_then(|b| if b.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Scripts") || n == "bin") { b.parent() } else { Some(b) }) else {
         return String::new();
     };
@@ -1276,7 +1278,7 @@ impl Dialog for RunConfigsDialog {
                                     let default=crate::model::run::python_for(root);
                                     labels[0]=format!("Project default - {}",default.display());
                                     let mut paths=vec![default];
-                                    paths.extend([".venv","venv","env",".env"].map(|dir|root.join(dir).join("Scripts/python.exe")));
+                                    paths.extend([".venv","venv","env",".env"].map(|dir|root.join(dir).join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" })));
                                     for p in paths {
                                         let path=p.to_string_lossy().into_owned();
                                         if p.is_file() && !self.choices.contains(&path) {
@@ -1567,8 +1569,15 @@ impl App {
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        if debug && c.kind == "swiftpm" && debuggable(c) {
+            let product = c.values.get("product").map_or("", |value| value.trim());
+            self.note_config_started(c);
+            self.debug_swift_package(i, cwd, product.to_owned(), args.split_off(3), env);
+            return;
+        }
         if debug && !debuggable(&c) {
-            self.flash("Debug a local Python script, Node file with default options, Go file, dotnet DLL or absolute native .exe without stream redirection");
+            self.flash("Debug a local Python script, Node file with default options, Go file, dotnet DLL or absolute native executable without stream redirection");
             return;
         }
         if debug {
@@ -1668,7 +1677,8 @@ fn debug_routes_preserve_runtime_and_target(){
     assert!(!debuggable(&c));
     c.values.clear();
     c.kind="program".into();
-    c.values.insert("program".into(),r"C:\sample app\test.exe".into());
+    let native = if cfg!(windows) { std::path::PathBuf::from(r"C:\sample app\test.exe") } else { std::env::current_exe().unwrap() };
+    c.values.insert("program".into(),native.to_string_lossy().into_owned());
     assert!(debuggable(&c));
     c.values.insert("$target".into(),"docker".into());
     assert!(!debuggable(&c));

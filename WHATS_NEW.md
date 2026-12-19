@@ -3,6 +3,21 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.2
+
+### Osiris for macOS
+
+- Open the same Islands workbench on Apple Silicon and Intel. Use the native window controls or group project windows into tabs.
+- Build with **Control + Command + B**. Run with **Control + R** or debug with **Control + D**. Add Shift to target the current file.
+- Use Terminal, Git, Database, Docker Services and Agents alongside the editor. Control + R and Control + D go to the shell when Terminal has focus.
+- Configure Swift packages for Run and Debug. The Java debugger bridge now targets JDK 17 for projects using different JDK versions.
+
+### Updates and performance
+
+- Choose **Help → Check for Updates** to check GitHub Releases. On macOS, Update and Restart verifies the Universal disk image and stages the app before closing the project.
+- Read changes in **Help → What's New**. The tab opens once after an upgrade unless disabled in Settings.
+- Osiris streams macOS updates to disk, limits the Core Text cache and skips caret redraws when browsing the project tree.
+
 ## 0.2.1
 
 The Windows menu bar and main menu now display **Git** consistently. Git commands and shortcuts are unchanged.

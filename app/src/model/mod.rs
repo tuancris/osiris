@@ -42,5 +42,5 @@ pub mod runtypes;
 
 pub mod nav;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod plugins;

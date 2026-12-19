@@ -32,7 +32,7 @@ pub(super) fn plan(t: Tool, root: &Path, q: &str, b: &str) -> Result<Job, String
             args.extend(["-H", "Content-Type: application/json", "--data-raw", b]);
         }
         args.extend(["--url", q]);
-        return Ok(("curl.exe".into(), args.into_iter().map(str::to_owned).collect()));
+        return Ok(((if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" }).into(), args.into_iter().map(str::to_owned).collect()));
     }
     let has = |f: &str| root.join(f).is_file();
     let (t, q) = if t == Dependencies {

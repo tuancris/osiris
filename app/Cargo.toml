@@ -19,6 +19,8 @@ ide-language.workspace = true
 ide-run.workspace = true
 ide-workspace.workspace = true
 ide-remote.workspace = true
+ide-tools.workspace = true
+sha2 = "0.10"
 ropey.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
@@ -26,7 +28,8 @@ regex = "1"
 ignore = "0.4"
 memchr = "2"
 
-[target.'cfg(windows)'.dependencies]
+# The workbench (app/src/win) and the backends it drives, on both platforms.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 ide-analysis.workspace = true
 ide-plugin.workspace = true
 ide-extension.workspace = true
@@ -42,14 +45,14 @@ ide-db.workspace = true
 ide-ssh.workspace = true
 ide-vcs.workspace = true
 ide-terminal.workspace = true
-ide-tools.workspace = true
 tempfile.workspace = true
 jiff.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-sha2 = "0.10"
 vte = "0.15"
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -78,9 +81,23 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Win32 on AppKit: main.rs names it `windows`, so the workbench's `windows::Win32::…` paths resolve here.
+osiris-win32-appkit = { path = "../crates/win32-appkit" }
 objc2 = "0.6"
 objc2-foundation = "0.3"
-objc2-app-kit = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation",
+    "NSAlert", "NSApplication", "NSAttributedString", "NSButton", "NSButtonCell", "NSCell",
+    "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSLayoutConstraint",
+    "NSLayoutManager", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSResponder", "NSRunningApplication",
+    "NSRulerView", "NSSavePanel", "NSScrollView", "NSSearchField", "NSSplitView",
+    "NSStringDrawing", "NSTabView", "NSTabViewItem", "NSTableColumn", "NSTableHeaderView", "NSTableView",
+    "NSText", "NSTextContainer", "NSTextField", "NSTextFinder", "NSTextInputClient",
+    "NSTextView", "NSView", "NSWindow", "NSWorkspace", "NSUserInterfaceItemIdentification", "NSUserInterfaceLayout",
+    "NSAffineTransform", "NSAppearance", "NSBezierPath", "NSClipView", "NSCursor", "NSGradient", "NSGraphicsContext",
+    "NSPasteboard", "NSScroller", "NSBitmapImageRep", "NSImageRep", "NSDragging", "NSPasteboardItem", "NSTextStorage", "NSTrackingArea", "NSWindowScripting",
+] }
+libc = "0.2"
 
 [dev-dependencies]
 ide-ssh = { workspace = true, features = ["testing"] }

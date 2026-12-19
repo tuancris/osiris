@@ -233,11 +233,18 @@ impl App {
         let strength = (o.appearance.project_color_strength.clamp(10, 70) as f32 / 100.0 * 255.0).round() as u32;
         // Centred on the Project widget's badge (main menu 5+30+4+10, badge +10..+30); the widget
         // is replaced by the menu titles while the merged menu is open, so the glow keeps the corner.
-        let cx = if self.menu.as_ref().is_some_and(|m| m.title.is_some()) { 0.0 } else { PROJECT_ICON_CX };
+        let cx = if self.menu.as_ref().is_some_and(|m| m.title.is_some()) { 0.0 } else { PROJECT_ICON_CX + self.titlebar_inset() };
         self.gfx.radial(R::new(0.0, 0.0, self.width, PROJECT_FADE_H), cx, 0.0, 600.0, PROJECT_FADE_H, (color & 0xffffff00) | strength);
     }
 
     // ------------------------------------------------------------- titlebar
+
+    pub(super) fn titlebar_inset(&self) -> f32 {
+        #[cfg(target_os = "macos")]
+        { windows::mac::traffic_lights_width(self.hwnd) }
+        #[cfg(windows)]
+        { 0.0 }
+    }
 
     fn paint_titlebar(&mut self) {
         let t = self.theme;
@@ -246,7 +253,7 @@ impl App {
         // The whole bar drags the window unless a widget sits on top.
         self.hit(R::new(0.0, 0.0, w, TITLE_H), Hit::Caption);
         let by = 6.0; // 2px top padding, 30px buttons centred in 40px.
-        let mut x = 5.0;
+        let mut x = self.titlebar_inset() + 5.0;
         if self.paint_titles() { return; }
         let menu = R::new(x, by, 30.0, 30.0);
         self.button_bg(menu, Hit::MainMenu, 8.0);
@@ -282,8 +289,13 @@ impl App {
         }
 
         // Right side: window controls, settings, search, run widget.
+        #[cfg(target_os = "macos")]
+        let mut rx = w;
+        #[cfg(windows)]
         let mut rx = w - 3.0 * CAPTION_W;
+        #[cfg(windows)]
         let caps = [(Hit::Minimize, icons::WIN_MIN), (Hit::Maximize, if self.maximized { icons::WIN_RESTORE } else { icons::WIN_MAX }), (Hit::Close, icons::WIN_CLOSE)];
+        #[cfg(windows)]
         for (i, (h, ic)) in caps.into_iter().enumerate() {
             let r = R::new(rx + i as f32 * CAPTION_W, 0.0, CAPTION_W, TITLE_H);
             let hot = self.is_hover(h);
@@ -705,7 +717,7 @@ impl App {
                 self.gfx.text(a, R::new(r.x, y, r.w, 24.0), Font::Ui13, t.fg_muted, Align::Center);
             } else {
                 self.gfx.text(a, R::new(r.x, y, cx - r.x - 8.0, 24.0), Font::Ui13, t.fg_muted, Align::Right);
-                self.gfx.text(b, R::new(cx + 8.0, y, r.w / 2.0 - 8.0, 24.0), Font::Ui13, t.link, Align::Left);
+                self.gfx.text(&super::settings::shortcut_label(b), R::new(cx + 8.0, y, r.w / 2.0 - 8.0, 24.0), Font::Ui13, t.link, Align::Left);
             }
         }
     }

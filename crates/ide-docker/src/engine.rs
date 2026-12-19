@@ -477,7 +477,11 @@ pub(crate) fn container_op(
                 ContainerOp::Unpause => format!("/containers/{}/unpause", path_segment(id)),
                 ContainerOp::Kill => format!("/containers/{}/kill", path_segment(id)),
             };
-            check(request(&addr, "POST", &path, timeout)?)?;
+            let response = request(&addr, "POST", &path, timeout)?;
+            // Docker returns 304 when Start or Stop has already reached its target state.
+            if response.status != 304 || !matches!(op, ContainerOp::Start | ContainerOp::Stop) {
+                check(response)?;
+            }
         }
         Ok(())
     })())
@@ -1591,6 +1595,35 @@ mod tests {
         assert_eq!(path_segment("postgres:16"), "postgres%3A16");
         assert_eq!(path_segment("a/b"), "a%2Fb");
         assert_eq!(path_segment(" sha256:ab "), "sha256%3Aab");
+    }
+
+    #[test]
+    fn engine_start_and_stop_accept_an_already_reached_state() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = DockerEndpoint::Tcp { host: listener.local_addr().unwrap().to_string(), tls_cert_dir: None };
+        let server = std::thread::spawn(move || {
+            for path in ["start", "stop?t=10", "pause"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request_line = String::new();
+                use std::io::BufRead;
+                let mut request = std::io::BufReader::new(&mut socket);
+                request.read_line(&mut request_line).unwrap();
+                assert_eq!(request_line, format!("POST /containers/c1/{path} HTTP/1.1\r\n"));
+                loop {
+                    let mut header = String::new();
+                    if request.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                socket.write_all(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n").unwrap();
+            }
+        });
+        let ids = ["c1".to_owned()];
+        let timeout = Duration::from_secs(5);
+        assert!(container_op(&endpoint, &ids, ContainerOp::Start, timeout).unwrap().is_ok());
+        assert!(container_op(&endpoint, &ids, ContainerOp::Stop, timeout).unwrap().is_ok());
+        assert!(container_op(&endpoint, &ids, ContainerOp::Pause, timeout).unwrap().is_err());
+        server.join().unwrap();
     }
 
     #[test]

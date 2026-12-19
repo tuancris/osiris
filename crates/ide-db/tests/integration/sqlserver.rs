@@ -263,6 +263,13 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
         .unwrap();
     pool.rows("CREATE VIEW dbo.Kids AS SELECT Id FROM dbo.Child", 1).await.unwrap();
     pool.rows("CREATE PROCEDURE dbo.Touch AS SELECT 1", 1).await.unwrap();
+    pool.rows(
+        "EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'Child records', \
+         @level0type=N'SCHEMA', @level0name=N'dbo', @level1type=N'TABLE', @level1name=N'Child'",
+        1,
+    )
+    .await
+    .unwrap();
     let d = DbDriver::SqlServer;
     let cells = |rows: Vec<Vec<Option<String>>>| -> Vec<Vec<String>> {
         rows.into_iter().map(|r| r.into_iter().map(Option::unwrap_or_default).collect()).collect()
@@ -275,7 +282,7 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
     );
     assert_eq!(
         cells(pool.rows(&sql::tables(d, "dbo"), 100).await.unwrap()),
-        [["Child", "table"], ["Kids", "view"], ["Parent", "table"]]
+        [["Child", "table", "Child records"], ["Kids", "view", ""], ["Parent", "table", ""]]
     );
     assert_eq!(
         cells(pool.rows(&sql::columns(d, "dbo", "Child"), 100).await.unwrap())
