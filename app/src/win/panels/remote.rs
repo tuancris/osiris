@@ -107,6 +107,20 @@ pub fn create(t: Tool) -> Option<Box<dyn Panel>> {
         build: Default::default(),
     }))
 }
+fn artifact_command(root:&Path)->&'static str{
+    let cmd=detect(root);
+    match cmd{
+        "cargo build"=>"cargo build --release",
+        "mvn compile" if root.join("mvnw.cmd").is_file()=>r".\mvnw.cmd package -DskipTests",
+        "mvn compile"=>"mvn.cmd package -DskipTests",
+        "gradle build" if root.join("gradlew.bat").is_file()=>r".\gradlew.bat assemble",
+        "gradle build"=>"gradle.bat assemble",
+        "go build ./..."=>"go build -o dist/ ./...",
+        "cmake --build build"=>"cmake --build build --config Release --target package",
+        "" if root.join("setup.py").is_file()=>"python -m build",
+        _=>cmd
+    }
+}
 fn detect(root: &Path) -> &'static str {
     [
         ("Cargo.toml", "cargo build"),
@@ -140,7 +154,10 @@ fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Jo
             j
         }
         Coverage | Profiler | Plots | JupyterVariables => {
+            // A saved cProfile snapshot (Run › Open Profiler Snapshot) is read, not run.
+            let snapshot = t == Profiler && snapshot_path(Path::new(q));
             let mode = match t {
+                Profiler if snapshot => "snapshot",
                 Coverage => "coverage",
                 Profiler => "profile",
                 Plots => "plots",
@@ -153,7 +170,8 @@ fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Jo
                 PathBuf::from(q)
             } else {
                 let p = if q.is_empty() { file.ok_or("Select a Python file")?.to_owned() } else { root.join(q) };
-                if !p.is_file() || p.extension().is_none_or(|s| s != "py") {
+                if snapshot && p.is_file() {
+                } else if !p.is_file() || p.extension().is_none_or(|s| s != "py") {
                     return Err("Select a saved .py file".into());
                 }
                 p
@@ -429,6 +447,20 @@ impl View {
     }
 }
 
+pub(crate) fn open_snapshot(a:&mut App,p:&Path){
+    if a.project.is_none(){a.flash("Open a project to select its Python interpreter");return}
+    if !p.is_file() || !snapshot_path(p){a.flash("Select a cProfile .prof or .pstats file");return}
+    a.show_tool(Profiler);
+    a.panel::<View,_>(Profiler,|v,a|{
+        if v.run.is_running(){a.flash("Profiler is already running");return}
+        v.fields[0].set(p.to_string_lossy().into_owned());
+        v.detail=None;
+        v.launch(a);
+    });
+}
+fn snapshot_path(p:&Path)->bool{
+    p.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("prof") || e.eq_ignore_ascii_case("pstats"))
+}
 impl Panel for View {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -463,6 +495,22 @@ impl Panel for View {
                             panel.launch(a);
                         });
                     },
+                )));
+            }
+            4 if self.t==Build => {
+                let Some(root)=a.project.clone() else{return};
+                let cmd=artifact_command(&root);
+                a.open_dialog(Box::new(super::super::dialogs::InputDialog::new(
+                    "Build Artifacts","Packaging command (runs project scripts)",cmd,move |a,command|{
+                        if a.project.as_ref()!=Some(&root){return}
+                        a.panel::<View,_>(Build,|panel,a|{
+                            if panel.run.is_running(){a.flash("Build already in progress");return}
+                            let old=panel.fields[0].text.clone();
+                            panel.fields[0].set(&command);
+                            panel.launch(a);
+                            panel.fields[0].set(&old);
+                        });
+                    }
                 )));
             }
             1 => self.launch(a),
@@ -1024,8 +1072,23 @@ mod tests {
         }
     }
     #[test]
+    fn artifact_commands(){
+        let temp=tempfile::tempdir().unwrap();
+        let root=temp.path();
+        std::fs::write(root.join("pom.xml"),"").unwrap();
+        assert_eq!(artifact_command(root),"mvn.cmd package -DskipTests");
+        std::fs::write(root.join("Cargo.toml"),"").unwrap();
+        assert_eq!(artifact_command(root),"cargo build --release");
+        assert_eq!(detect(root),"cargo build");
+        let p=root.join("sample.PSTATS");
+        std::fs::write(&p,"").unwrap();
+        let (_,args)=job(Profiler,root,None,p.to_str().unwrap(),"").unwrap();
+        assert_eq!(args[3],"snapshot");
+        assert!(!snapshot_path(Path::new("script.py")));
+    }
+    #[test]
     fn plans() {
-        let p = Path::new(".");
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"));
         for t in EXTRA {
             if matches!(t, Notebook | Endpoints) {
                 continue;

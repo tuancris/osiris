@@ -31,8 +31,10 @@ mod sys;
 mod tools;
 mod ui;
 mod update;
+mod whatsnew;
 mod vcs;
 mod terminal;
+pub(crate) mod vim;
 
 use app::{App, Focus, Hit, WM_FILES_INDEXED, WM_RUN_OUTPUT};
 use input::Command;
@@ -315,6 +317,8 @@ fn flush_pending(hwnd: HWND) {
 use actions::id::*;
 
 pub(super) fn on_menu(hwnd: HWND, id: usize) {
+    if let Some(op)=match id{CUT=>Some("cut"),COPY=>Some("copy"),PASTE=>Some("paste"),SELECT_ALL=>Some("selectAll"),_=>None}
+        &&with_app(|a|actions::gaps::edit(a,op)).unwrap_or(false){return}
     match id {
         OPEN_PROJECT => run_command(hwnd, Command::OpenProject),
         OPEN_FILE => run_command(hwnd, Command::OpenFile),
@@ -326,11 +330,9 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
         }
         CLOSE_PROJECT => {
             with_app(|a| {
-                a.save_all();
-                // Like open_project: never drop an edit that could not be saved.
-                if a.docs.iter().any(|d| d.doc.path.is_some() && d.doc.dirty()) {
-                    return;
-                }
+                if !a.save_before_leaving() { return; }
+                a.nav = Default::default();
+                a.menu_history = Default::default();
                 a.deploy=Default::default();
                 a.panels.remove(&tools::Tool::Agents);
                 agents::hub::shutdown();
@@ -662,7 +664,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = dips(hwnd, pt.x, pt.y);
                 let cursor = with_app(|a| match a.hit_at(x, y) {
                     Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::FindReplace) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
-                    Some(Hit::ConsoleLink(_)) => IDC_HAND,
+                    Some(Hit::ConsoleLink(_)) | Some(Hit::Page(_)) => IDC_HAND,
                     Some(Hit::Panel(t, id)) => {
                         if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
                     }
@@ -850,11 +852,13 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         return LRESULT(0);
                     }
                 }
+                if with_app(|a| a.save_before_leaving()) != Some(true) {
+                    return LRESULT(0);
+                }
                 with_app(|a| {
                     crate::state::set("right_w", &format!("{}", a.right_w as i32));
                     a.stop_debug_sessions();
                     a.ide.dap = None;
-                    a.save_all();
                     a.stop_runs();
                     a.terminal.stop();
                     let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
@@ -1438,6 +1442,38 @@ fn ui_snapshots() {
     }
 }
 
+/// The project colour tint behind the main toolbar (OpenIDEA `Workbench.module.css` `.framed`).
+/// `OSIRIS_SNAPSHOT_DIR=<dir> cargo test -p osiris project_tint_snapshot -- --ignored`.
+#[test]
+#[ignore = "writes PNGs to OSIRIS_SNAPSHOT_DIR"]
+fn project_tint_snapshot() {
+    let out = std::path::PathBuf::from(std::env::var_os("OSIRIS_SNAPSHOT_DIR").expect("OSIRIS_SNAPSHOT_DIR"));
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("odoo17");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("bom.py");
+    std::fs::write(&file, "from odoo import fields, models\n").unwrap();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris tint"), WS_POPUP,
+            0,0,1440,900,None,None,None,None).unwrap();
+        let mut a = App::new(h, gfx::Gfx::new(h, 96.).unwrap(), true);
+        a.theme = crate::theme::Theme::by_id("dark");
+        a.width = 1440.;
+        a.height = 900.;
+        a.project = Some(root.clone());
+        a.branch = Some("tuannv".into());
+        a.open_file(&file);
+        a.paint();
+        a.snapshot(&out.join("project-tint-dark.png")).unwrap();
+        a.theme = crate::theme::Theme::by_id("light");
+        a.paint();
+        a.snapshot(&out.join("project-tint-light.png")).unwrap();
+        let _ = DestroyWindow(h);
+    }
+}
+
 
 #[test]
 fn title_menu_navigation() {
@@ -1461,8 +1497,44 @@ fn title_menu_navigation() {
         let file=tmp.path().join("example.py");
         std::fs::write(&file,"\u{feff}b\r\na\r\n").unwrap();
         a.project=Some(tmp.path().into());
-        a.open_file(&file);
+        let cold=a.main_menu();
+        fn active(items:&[MenuItem]){
+            for i in items.iter().filter(|i|!i.separator){
+                assert!(i.enabled,"disabled without a tab: {}",i.label);
+                active(&i.children);
+            }
+        }
+        unresolved(&cold,"No document");
+        let (total, bound) = counts(&cold);
+        assert_eq!(total,bound,"menu lost bindings with no document");
+        fn check_targets(app:&mut App,items:&[MenuItem],file:&std::path::Path){
+            for i in items {
+                if let Action::ChooseSource(id) = i.action {
+                    assert!(app.source_action(id,file).is_some(),"no action after choosing source for {id}");
+                }
+                check_targets(app,&i.children,file);
+            }
+        }
+        active(&cold[4].children);
+        assert!(cold[4].children.iter().any(|i|matches!(&i.action,Action::PathCmd("project.format",p) if p==tmp.path())));
+        assert!(a.source_action("code.deleteLine",&tmp.path().join("missing")).is_none());
+        check_targets(&mut a,&cold,&file);
+        assert_eq!(a.source_action("code.parameterInfo",&file),Some(Action::Cmd("code.parameterInfo")));
         a.width=1274.;a.height=797.;a.gfx.resize(1274,797);
+        let opts=crate::state::options();
+        for pos in [ide_core::settings::NavigationBarPosition::Top,ide_core::settings::NavigationBarPosition::StatusBar,ide_core::settings::NavigationBarPosition::Hidden]{
+            let mut current=(*opts).clone();
+            current.appearance.navigation_bar=pos;
+            current.appearance.compact_mode=true;
+            current.appearance.show_status_bar=true;
+            crate::state::install_options(current);
+            a.status=None;
+            a.paint();
+            assert_eq!(a.project_row_height(),20.);
+            assert_eq!(a.top_navigation(),pos==ide_core::settings::NavigationBarPosition::Top);
+            assert_eq!(a.hits.iter().any(|(_,h)|matches!(h,Hit::StatusCrumb(_))),pos!=ide_core::settings::NavigationBarPosition::Hidden);
+        }
+        crate::state::install_options((*opts).clone());
         let groups=a.main_menu();
         assert_eq!(groups.iter().map(|g|g.label.as_str()).collect::<Vec<_>>(),
             ["File","Edit","View","Navigate","Code","Refactor","Build","Run","Git(S)","Tools","Window","Help"]);
@@ -1472,11 +1544,62 @@ fn title_menu_navigation() {
             for i in items{
                 if i.separator{continue}
                 if !i.children.is_empty(){unresolved(&i.children,&format!("{group} > {}",i.label))}
-                else if i.action==Action::None{println!("UNBOUND {group} > {}",i.label)}
+                else if i.action==Action::None{println!("UNBOUND {group} > {}",i.label)} else if !i.enabled {println!("DISABLED {group} > {}",i.label)}
             }
         }
         unresolved(&groups,"Menu");
-        assert!(b>=285,"unexpected menu coverage {b}/{n}");
+        assert_eq!(b,n,"unbound main menu actions in sample project");
+        fn enabled(items:&[MenuItem],id:&str)->bool{
+            items.iter().any(|i|matches!(i.action, Action::Cmd(c) if c==id && i.enabled) || enabled(&i.children,id))
+        }
+        assert!(!enabled(&groups,"nav.back") && !enabled(&groups,"nav.forward"));
+        a.doc_mut().unwrap().doc.caret=0;
+        a.nav_mark();
+        a.doc_mut().unwrap().doc.caret=2;
+        assert!(enabled(&a.main_menu(),"nav.back"));
+        a.nav_go(true);
+        assert_eq!(a.doc().unwrap().doc.caret,0);
+        assert!(enabled(&a.main_menu(),"nav.forward"));
+        a.nav_go(false);
+        assert_eq!(a.doc().unwrap().doc.caret,2);
+        assert!(!enabled(&a.main_menu(),"nav.forward"));
+        let second=tmp.path().join("second.py");
+        let third=tmp.path().join("third.py");
+        for path in [&second,&third] {
+            std::fs::write(path,"abcd").unwrap();
+            a.open_file(path);
+            a.doc_mut().unwrap().doc.caret=3;
+        }
+        for (back,path,pos) in [(true,&second,3),(true,&file,2),(false,&second,3),(false,&third,3)] {
+            assert!(enabled(&a.main_menu(),if back {"nav.back"} else {"nav.forward"}));
+            a.nav_go(back);
+            let point=a.here().unwrap();
+            assert_eq!((&point.path,point.pos),(path,pos));
+        }
+        assert!(!enabled(&a.main_menu(),"nav.forward"));
+        let i=a.docs.iter().position(|d| d.doc.path.as_ref()==Some(&second)).unwrap();
+        a.close_tab(i);
+        std::fs::remove_file(&second).unwrap();
+        a.nav_go(true);
+        assert_eq!(a.here().unwrap().path,file);
+        assert!(enabled(&a.main_menu(),"nav.forward"));
+        let (line,col)=a.doc().unwrap().doc.line_col(a.here().unwrap().pos);
+        a.goto(&file,line,col);
+        assert!(enabled(&a.main_menu(),"nav.forward"));
+        a.nav_go(false);
+        assert_eq!(a.here().unwrap().path,third);
+        a.doc_mut().unwrap().doc.type_char('x');
+        a.nav_go(true);
+        assert_eq!(a.here().unwrap().path,file);
+        a.nav_go(false);
+        assert_eq!(a.doc().unwrap().doc.rope.to_string(),"abcxd");
+        assert_eq!(std::fs::read_to_string(&third).unwrap(),"abcd");
+        a.doc_mut().unwrap().doc.undo();
+        a.nav_go(true);
+        a.open_file(&third);
+        assert!(!enabled(&a.main_menu(),"nav.forward"));
+        a.close_tab(a.active);
+        a.nav=Default::default();
         for group in &groups{println!("{} {:?}",group.label,counts(&group.children));}
         a.paint();
         assert_eq!(a.hit_at(19.,20.),Some(Hit::MainMenu));
@@ -1529,6 +1652,12 @@ fn title_menu_navigation() {
         let before=a.doc().unwrap().doc.rope.len_chars();
         macros::run(&mut a,"macro.playBack",None);
         assert_eq!(a.doc().unwrap().doc.rope.len_chars(),before+1);
+        a.nav_mark();
+        let next = tmp.path().join("other-project");
+        std::fs::create_dir(&next).unwrap();
+        a.open_project(&next);
+        assert!(a.docs.is_empty());
+        assert!(!a.nav.can(true) && !a.nav.can(false));
 
 
         drop(a);

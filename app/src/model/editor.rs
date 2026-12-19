@@ -74,6 +74,8 @@ pub struct Document {
     last_kind: EditKind,
     last_time: Option<Instant>,
     pub crlf: bool,
+    /// Classic Mac OS line separators (`\r`); `crlf` is then false.
+    pub cr: bool,
     pub indent: String,
     /// Secondary carets (Alt+Shift+click, Alt+J, column selection); the primary one is `caret`/`anchor`.
     pub whole_words: bool,
@@ -110,7 +112,8 @@ impl Document {
 
     pub fn from_text(path: Option<PathBuf>, text: &str) -> Self {
         let crlf = text.contains("\r\n");
-        let normalized = if crlf { text.replace("\r\n", "\n") } else { text.to_owned() };
+        let cr = !crlf && text.contains('\r');
+        let normalized = if crlf { text.replace("\r\n", "\n") } else if cr { text.replace('\r', "\n") } else { text.to_owned() };
         let indent = if crate::state::options().editor.code_style.detect_indents { detect_indent(&normalized) } else { crate::state::default_indent() };
         Self {
             path,
@@ -128,6 +131,7 @@ impl Document {
             last_kind: EditKind::Other,
             last_time: None,
             crlf,
+            cr,
             indent,
             whole_words:false, extra: Vec::new(),
             folds: Vec::new(),
@@ -160,6 +164,7 @@ impl Document {
         self.disk_stamp = fresh.disk_stamp;
         self.bom = fresh.bom;
         self.crlf = fresh.crlf;
+        self.cr = fresh.cr;
         if self.rope == fresh.rope { return false; }
         fresh.caret = self.caret.min(fresh.rope.len_chars());
         fresh.anchor = self.anchor.min(fresh.rope.len_chars());
@@ -225,7 +230,7 @@ impl Document {
     pub fn write_copy(&self,path:&Path)->std::io::Result<()> {
         let mut text=self.rope.to_string();
         if self.bom{text.insert(0,'\u{feff}');}
-        if self.crlf{text=text.replace('\n',"\r\n");}
+        if self.crlf{text=text.replace('\n',"\r\n");}else if self.cr{text=text.replace('\n',"\r");}
         std::fs::write(path,text)
     }
     pub fn save(&mut self) -> std::io::Result<()> {

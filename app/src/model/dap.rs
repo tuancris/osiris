@@ -54,6 +54,10 @@ pub enum Event {
     Continued,
     Ended,
     Error(String),
+    /// Smart Step Into: the calls on the current line (target id, label).
+    StepTargets(Vec<(i64, String)>),
+    /// A short status message.
+    Info(String),
 }
 
 enum Req {
@@ -67,6 +71,11 @@ enum Req {
     Hover,
     Threads,
     Other,
+    /// A request whose failure is reported by name.
+    Named(&'static str),
+    StepTargets,
+    /// Field watchpoint lookup for this expression.
+    DataInfo(String),
 }
 
 pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
@@ -92,6 +101,23 @@ pub fn condition(path: &Path, line: usize) -> Option<String> {
 }
 
 /// The `setBreakpoints` entries for a file's lines, with their conditions.
+static FUNCTION_BPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Method breakpoints (function names), shared by every debug session.
+pub fn function_breakpoints() -> Vec<String> {
+    FUNCTION_BPS.lock().map(|v| v.clone()).unwrap_or_default()
+}
+/// Adds `name`, or removes it when present. Returns whether it is now set.
+pub fn toggle_function_breakpoint(name: &str) -> bool {
+    let mut v = FUNCTION_BPS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = v.iter().position(|n| n == name) {
+        v.remove(i);
+        false
+    } else {
+        v.push(name.to_owned());
+        true
+    }
+}
+
 pub fn breakpoint_args(path: &Path, lines: &BTreeSet<usize>) -> Vec<Value> {
     lines
         .iter()
@@ -133,6 +159,12 @@ pub struct Dap {
     run_to: Option<PathBuf>,
     /// Mouse hover over an expression while paused: (expression, value once evaluated).
     pub hover_value: Option<(String, Option<Var>)>,
+    /// The adapter's `initialize` capabilities.
+    pub caps: Value,
+    /// Breakpoints muted for a Force step / Force Run to Cursor; all are sent again on the next stop.
+    muted: bool,
+    /// Data breakpoints (field watchpoints) set this session.
+    data_bps: Vec<Value>,
 }
 
 /// A Java project's build output for debugging a file inside it.
@@ -628,6 +660,9 @@ impl Dap {
             watches: Vec::new(),
             run_to: None,
             hover_value: None,
+            caps: Value::Null,
+            muted: false,
+            data_bps: Vec::new(),
             partial: String::new(),
             started_ok: false,
             adapter_python: python.to_path_buf(),
@@ -686,6 +721,89 @@ impl Dap {
     }
     pub fn step_out(&mut self) {
         self.step("stepOut");
+    }
+
+    pub fn cap(&self, name: &str) -> bool {
+        self.caps.get(name).and_then(Value::as_bool).unwrap_or(false)
+    }
+    fn frame_id(&self) -> Option<i64> {
+        (self.state == State::Stopped).then(|| self.frames.get(self.frame).map(|f| f.id)).flatten()
+    }
+    /// Sends every breakpoint file an empty set until the next stop (Force Step / Force Run to Cursor).
+    fn mute(&mut self) {
+        if !self.configured {
+            return;
+        }
+        for p in self.breakpoints.keys().cloned().collect::<Vec<_>>() {
+            self.send_breakpoints(p, BTreeSet::new());
+        }
+        self.muted = true;
+    }
+    /// Force Step Over / Into: the step ignores breakpoints in calls it passes.
+    pub fn force_step(&mut self, into: bool) {
+        if self.state != State::Stopped {
+            return;
+        }
+        self.mute();
+        self.step(if into { "stepIn" } else { "next" });
+    }
+    /// Force Run to Cursor: continue to `line`, ignoring breakpoints on the way.
+    pub fn force_run_to_line(&mut self, path: &Path, line: usize) {
+        if self.state != State::Stopped || !self.configured {
+            return;
+        }
+        self.mute();
+        self.send_breakpoints(path.to_path_buf(), BTreeSet::from([line]));
+        self.resume();
+    }
+    /// Reset Frame: drop the selected frame and re-enter it (DAP `restartFrame`).
+    pub fn restart_frame(&mut self) -> Result<(), &'static str> {
+        if !self.cap("supportsRestartFrame") {
+            return Err("This debugger can't reset frames");
+        }
+        let id = self.frame_id().ok_or("Pause the debugger first")?;
+        self.request("restartFrame", json!({ "frameId": id }), Req::Named("Reset Frame"));
+        self.running();
+        Ok(())
+    }
+    /// Smart Step Into: asks for the calls on the current line (answered by [`Event::StepTargets`]).
+    pub fn step_in_targets(&mut self) -> Result<(), &'static str> {
+        let id = self.frame_id().ok_or("Pause the debugger first")?;
+        if !self.cap("supportsStepInTargetsRequest") {
+            return Err("This debugger has no Smart Step Into; use Step Into");
+        }
+        self.request("stepInTargets", json!({ "frameId": id }), Req::StepTargets);
+        Ok(())
+    }
+    pub fn step_into_target(&mut self, target: i64) {
+        if let Some(t) = self.thread.filter(|_| self.state == State::Stopped) {
+            self.request("stepIn", json!({ "threadId": t, "targetId": target }), Req::Named("Smart Step Into"));
+            self.running();
+        }
+    }
+    /// Reload Changed Classes (HotSwap): the Java adapter's `redefineClasses`.
+    pub fn redefine_classes(&mut self) -> Result<(), &'static str> {
+        if self.launch["type"] != "java" {
+            return Err("Reload Changed Classes applies to JVM debug sessions");
+        }
+        self.request("redefineClasses", json!({}), Req::Named("Reload Changed Classes"));
+        Ok(())
+    }
+    /// Sends the method breakpoints from [`function_breakpoints`] when the adapter takes them.
+    pub fn send_function_breakpoints(&mut self) {
+        if self.cap("supportsFunctionBreakpoints") {
+            let bps: Vec<Value> = function_breakpoints().into_iter().map(|n| json!({ "name": n })).collect();
+            self.request("setFunctionBreakpoints", json!({ "breakpoints": bps }), Req::Named("Method breakpoint"));
+        }
+    }
+    /// Field watchpoint on `expr` in the selected frame (DAP data breakpoints).
+    pub fn watch_field(&mut self, expr: &str) -> Result<(), &'static str> {
+        if !self.cap("supportsDataBreakpoints") {
+            return Err("This debugger has no field watchpoints; use a conditional breakpoint instead");
+        }
+        let id = self.frame_id().ok_or("Pause the debugger first")?;
+        self.request("dataBreakpointInfo", json!({ "name": expr, "frameId": id }), Req::DataInfo(expr.to_owned()));
+        Ok(())
     }
 
     /// Run to Cursor: a one-shot breakpoint at `line` (0-based), then continue. Any stop removes it.
@@ -1021,6 +1139,8 @@ impl Dap {
                             Req::Variables(r) => {
                                 self.vars.insert(r, Vec::new());
                             }
+                            Req::Named(n) => out.push(Event::Error(format!("{n}: {m}"))),
+                            Req::StepTargets | Req::DataInfo(_) => out.push(Event::Error(m.clone())),
                             _ => {}
                         }
                         continue;
@@ -1085,6 +1205,7 @@ impl Dap {
     fn response(&mut self, req: Req, body: Value, out: &mut Vec<Event>) {
         match req {
             Req::Initialize => {
+                self.caps = body.clone();
                 let launch = self.launch.clone();
                 self.request(if self.launch["request"] == "attach" { "attach" } else { "launch" }, launch, Req::Launch);
             }
@@ -1185,7 +1306,26 @@ impl Dap {
                     c.push(Stream::Out, l.to_owned());
                 }
             }
-            Req::Other => {}
+            Req::Other | Req::Named(_) => {}
+            Req::StepTargets => {
+                let t: Vec<(i64, String)> = body["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| Some((t["id"].as_i64()?, t["label"].as_str()?.to_owned())))
+                    .collect();
+                out.push(if t.is_empty() { Event::Info("No calls to step into on this line".into()) } else { Event::StepTargets(t) });
+            }
+            Req::DataInfo(expr) => match body["dataId"].as_str() {
+                Some(id) => {
+                    self.data_bps.retain(|b| b["dataId"] != id);
+                    self.data_bps.push(json!({ "dataId": id, "accessType": "write" }));
+                    let bps = Value::Array(self.data_bps.clone());
+                    self.request("setDataBreakpoints", json!({ "breakpoints": bps }), Req::Named("Field watchpoint"));
+                    out.push(Event::Info(format!("Watchpoint on {expr}")));
+                }
+                None => out.push(Event::Info(body["description"].as_str().unwrap_or("This value can't be watched").to_owned())),
+            },
         }
     }
 
@@ -1198,6 +1338,7 @@ impl Dap {
                 if self.launch["type"] == "python" {
                     self.request("setExceptionBreakpoints", json!({ "filters": ["uncaught"] }), Req::Other);
                 }
+                self.send_function_breakpoints();
                 self.request("configurationDone", json!({}), Req::Other);
                 self.configured = true;
             }
@@ -1223,6 +1364,12 @@ impl Dap {
                 self.partial = rest.to_owned();
             }
             "stopped" => {
+                if std::mem::take(&mut self.muted) {
+                    for (p, l) in self.breakpoints.clone() {
+                        self.send_breakpoints(p, l);
+                    }
+                    self.run_to = None;
+                }
                 if let Some(p) = self.run_to.take() {
                     let set = self.breakpoints.get(&p).cloned().unwrap_or_default();
                     self.send_breakpoints(p, set);

@@ -56,14 +56,17 @@ impl App {
         if body.w <= 0. || body.h <= 0. { return None; }
         let line_h = self.gfx.line_h;
         let line = ((y - body.y) / line_h + d.scroll_line).floor().max(0.0) as usize;
-        let line=d.row_to_line(line);
+        let wrap=d.path.as_deref().is_some_and(super::actions::gaps::soft_wrap);
+        let (line,start,end)=if wrap{super::actions::gaps::wrap_row(line.saturating_sub(d.scroll_line as usize))?}else{(d.row_to_line(line),0,usize::MAX)};
+        if line>=d.line_count(){return None}
         let text = d.line_text(line);
+        let text=if wrap{text.chars().skip(start).take(end-start).collect::<String>()}else{text};
         let layout = self.gfx.layout(&wide(&text), super::gfx::Font::Code, line_h)?;
         let mut trailing = windows::core::BOOL(0);
         let mut inside = windows::core::BOOL(0);
         let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
         unsafe {
-            let _ = layout.HitTestPoint(x - self.text_x + d.scroll_x, line_h / 2.0, &mut trailing, &mut inside, &mut m);
+            let _ = layout.HitTestPoint(x - self.text_x + if wrap{0.}else{d.scroll_x}, line_h / 2.0, &mut trailing, &mut inside, &mut m);
         }
         let pos16 = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
         let mut col = 0;
@@ -75,7 +78,7 @@ impl App {
             acc += c.len_utf16() as u32;
             col += 1;
         }
-        Some(d.pos(line, col))
+        Some(d.pos(line, start+col))
     }
 
     pub fn ensure_caret_visible(&mut self) {
@@ -114,7 +117,10 @@ impl App {
                 if let Some(p) = self.pos_at(x, y)
                     && let Some(od) = self.doc_mut()
                 {
-                    od.doc.caret = p;
+                    if super::actions::gaps::column_mode() && let Some((l,c))=super::actions::gaps::pivot(){
+                        let (y,x)=od.doc.line_col(p);
+                        od.doc.column_select(l,c,y,x,4);
+                    }else{od.doc.caret=p;}
                 }
                 if y < self.editor_rect.y || y > self.editor_rect.b() {
                     self.ensure_caret_visible();
@@ -234,6 +240,24 @@ impl App {
             self.focus = Focus::Editor;
         }
         match h {
+            Some(Hit::StatusCrumb(n)) => {
+                if let Some(root)=self.project.clone(){
+                    let target=self.doc().and_then(|d|d.doc.path.clone()).or_else(||self.rows.get(self.tree_sel).map(|r|r.path.clone())).unwrap_or(root.clone());
+                    let mut p=root.clone();
+                    self.show_tool(Tool::Project);
+                    if let Ok(rel)=target.strip_prefix(&root){
+                        for c in rel.components().take(n){
+                            if let Some(i)=self.rows.iter().position(|r|r.path==p && !r.expanded && r.is_dir){self.set_expanded(i,true);}
+                            p.push(c);
+                        }
+                    }
+                    if let Some(i)=self.rows.iter().position(|r|r.path==p){
+                        self.select_tree_row(i,false);
+                        self.scroll_tree_to_sel();
+                        self.focus=Focus::Tree;
+                    }
+                }
+            }
             Some(Hit::TreeRow(i)) => {
                 self.focus = Focus::Tree;
                 let extend = mods().shift;
@@ -307,6 +331,7 @@ impl App {
                 if let Some(p) = self.pos_at(x, y) {
                     let shift = mods().shift;
                     if let Some(od) = self.doc_mut() {
+                        super::actions::gaps::set_pivot(Some(od.doc.line_col(p)));
                         match clicks {
                             2 => od.doc.select_word_at(p),
                             3 => {
@@ -420,6 +445,7 @@ impl App {
             }
             Some(Hit::DialogClose) => self.close_dialog(),
             Some(Hit::BalloonClose) => self.balloon = None,
+            Some(Hit::Page(id)) => super::whatsnew::click(self, id),
             Some(Hit::BalloonAction(k)) => {
                 let a = self.balloon.and_then(|(i, _)| self.notices.get(i)).and_then(|n| n.actions.get(k as usize)).map(|(_, a)| a.clone());
                 self.balloon = None;
@@ -524,9 +550,14 @@ impl App {
             }
             Some(h @ (Hit::FindOpt(_) | Hit::FindAct(_))) => self.click_find(h, x, y, 1),
             Some(Hit::StatusSep) => {
-                if let Some(od) = self.doc_mut() {
-                    od.doc.crlf = !od.doc.crlf;
-                    od.doc.version += 1;
+                if let Some(d) = self.doc() {
+                    let (crlf, cr) = (d.doc.crlf, d.doc.cr);
+                    let items = vec![
+                        super::menu::MenuItem::new("CRLF - Windows (\\r\\n)", Action::Cmd("file.lineSeparators.crLf")).checked(crlf),
+                        super::menu::MenuItem::new("LF - Unix and macOS (\\n)", Action::Cmd("file.lineSeparators.lf")).checked(!crlf && !cr),
+                        super::menu::MenuItem::new("CR - Classic Mac OS (\\r)", Action::Cmd("file.lineSeparators.cr")).checked(cr),
+                    ];
+                    self.open_menu(items, x, y - 90.0);
                 }
             }
             Some(Hit::RunConfig) => {
@@ -564,6 +595,10 @@ impl App {
             self.with_panel(t, |p, app| p.wheel(app, x, y, l));
             return;
         }
+        if super::whatsnew::active(self).is_some() && lay.editor.contains(x, y) && self.popup.is_none() {
+            super::whatsnew::wheel(self, lines);
+            return;
+        }
         if self.agent_page().is_some() && lay.editor.contains(x, y) && self.popup.is_none() {
             self.with_panel(Tool::Agents, |p, app| p.wheel(app, x, y, lines));
             return;
@@ -576,7 +611,7 @@ impl App {
             return;
         }
         if lay.left.is_some_and(|r| r.contains(x, y)) {
-            self.tree_scroll = (self.tree_scroll + lines * 24.0).max(0.0);
+            self.tree_scroll = (self.tree_scroll + lines * self.project_row_height()).max(0.0);
         } else if lay.bottom.is_some_and(|r| r.contains(x, y)) {
             if self.bottom_tool==Some(Tool::Run) && (horizontal || mods().shift) {
                 self.run_horizontal=(self.run_horizontal + if horizontal {-lines*24.} else {lines*24.}).max(0.);
@@ -688,6 +723,8 @@ impl App {
             }
             return (Command::Repaint, true);
         }
+        if self.popup.is_none() && let Some(c)=super::actions::gaps::shortcut(self,vk,m.ctrl,m.shift,m.alt){return (if c.is_empty(){Command::Repaint}else{Command::Action(Action::Cmd(c))},true)}
+        if let Some(r) = super::vim::key(self, vk) { return r; }
         if self.focus==Focus::Tree && self.popup.is_none() && m.alt && m.ctrl && !m.shift && matches!(key,VK_L|VK_Y) && let Some(r)=self.rows.get(self.tree_sel){
             return (Command::Action(Action::PathCmd(if key==VK_L{"project.format"}else{"project.reload"},r.path.clone())),true);
         }
@@ -1022,6 +1059,13 @@ impl App {
         if self.ide.signature.is_some() && matches!(key, VK_ESCAPE | VK_UP | VK_DOWN | VK_RETURN | VK_PRIOR | VK_NEXT) {
             self.ide.signature = None;
         }
+        if self.focus == Focus::Panel(Tool::Agents) && super::whatsnew::active(self).is_some() {
+            let used = super::whatsnew::key(self, vk, &m);
+            if !used && key == VK_ESCAPE {
+                self.focus = Focus::Editor;
+            }
+            return (Command::Repaint, used || key == VK_ESCAPE);
+        }
         if let Focus::Panel(t) = self.focus {
             let used = self.with_panel(t, |p, app| p.key(app, vk, &m)).unwrap_or(false);
             if !used && key == VK_ESCAPE {
@@ -1308,7 +1352,9 @@ impl App {
             self.caret_on = true;
             return r;
         }
+        if super::vim::char(self, ch) { return true; }
         match self.focus {
+            Focus::Panel(Tool::Agents) if super::whatsnew::active(self).is_some() => return false,
             Focus::Panel(t) => {
                 let r = self.with_panel(t, |p, app| p.char(app, ch)).unwrap_or(false);
                 self.caret_on = true;

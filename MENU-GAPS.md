@@ -1,4 +1,26 @@
-# Windows menu gaps
+# Windows menu verification, 2026-12-19
+
+The Win32 test `title_menu_navigation` finds 424 bindings in the sample project.
+The count includes repeated actions and dynamic tool windows. It checks all bindings
+again before opening a document, verifies that every Code item is enabled, and
+resolves every file chooser action against a temporary Python file.
+
+| Context | Expected behavior |
+|---|---|
+| Project open, no tabs | Code commands request a file. Reformat Code uses the selected project paths. |
+| No selection or clipboard history | Clipboard operations depend on the focused pane and available content. |
+| No open tab | Tab switching and closing require an existing tab. |
+| No navigation history | Back and Forward become available after navigation. |
+| Project root selected | Safe Delete must not delete the root. |
+
+## Release blockers
+
+- Remote Development opens the SSH browser. It lacks a project backend session.
+- Stop Remote Backend lacks a shutdown request to a project backend. Reload Environment refreshes the file listing.
+- Reopen in Container starts a shell. The project services still run locally.
+- Binding tests cannot certify debugger, language server, Git and SVN behavior on every target.
+
+## Historical inventory before 0.2.0
 
 The sample project has 364/424 bound leaves. Entries include repeats and dynamic panels. A binding alone does not verify behavior. Unbound entries include commands requiring another context. Source matches identify files for review and do not prove upstream behavior.
 

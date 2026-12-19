@@ -1,0 +1,61 @@
+# What's New in Osiris
+
+Release notes, newest first. Each `## <version>` section is shown in the What's New tab
+of that version and is used as the body of its GitHub release.
+
+## 0.2.0
+
+Osiris 0.2.0 is the first public release: a JetBrains-style IDE drawn natively,
+with no browser engine inside.
+
+### Native and light
+
+- **Native Win32 + Direct2D UI.** Every pixel (tree, tabs, editor, popups, Settings) is drawn
+  by Osiris with Direct2D and DirectWrite. **No WebView, no Electron, no JVM, no JavaScript.**
+- **About 30 MB of RAM** observed for the IDE process in an Odoo session, in one process with no extra UI processes.
+- **Fast start:** the window appeared in about 150 ms on warm starts in local testing, with no splash screen.
+- Large grammars load on demand from `osiris_grammars.dll`; language servers, debuggers and
+  agents start only when needed.
+
+### A JetBrains-like workbench
+
+- Project tree, tabs and split editors, tool window stripes, **Search Everywhere** (Double Shift),
+  Find Action, Recent Files and the IntelliJ keymap.
+- Syntax highlighting for 60+ languages, LSP completion, navigation, find usages, rename,
+  quick fixes (Alt+Enter) and refactorings.
+- Local History, side-by-side diff, macros, live templates and Vim emulation.
+
+### Run and debug Python and Odoo
+
+- Run/Debug configurations for Python scripts and modules with automatic `.venv` detection;
+  `odoo-bin -c odoo.conf` works out of the box.
+- Run console with clickable tracebacks and stdin input; debugger with breakpoints, stepping,
+  frames, variables, watches and inline values.
+
+### Git and the Commit panel
+
+- **Commit tool window** with partial staging, amend, commit and push, stash, shelf and rollback.
+- Branches, log, blame, file history, merge and rebase, and nested repositories inside one workspace.
+
+### Remote development
+
+- **SSH configurations** (password, key pair or OpenSSH agent) and SSH terminal sessions.
+- **Remote Host** SFTP browser: open, edit, upload, download, rename and delete remote files.
+- **Deployment:** map local folders to a server, upload, download and compare, upload on save.
+
+### AI agent team
+
+- **Agent Tasks board:** run many coding agents in parallel, each in its own Git worktree,
+  then review, merge or open a pull request in one click.
+- **Swarm:** a coordinator splits a goal among member agents that talk on a shared board.
+- **Handoff:** continue a conversation with another agent when one runs out of quota.
+- **Automations:** schedule agents with cron expressions and time zones.
+
+### Settings, themes and updates
+
+- **Settings with about 650 options**, global or per project (`.osiris/settings.toml`).
+- Themes: Islands Light, Islands Dark, High Contrast, Solarized Light and Solarized Dark,
+  or follow the Windows theme.
+- **Automatic updates** from [GitHub Releases](https://github.com/tuancris/osiris/releases):
+  Osiris checks for new versions, installs them with **Update and Restart**, starts again
+  and shows this page.

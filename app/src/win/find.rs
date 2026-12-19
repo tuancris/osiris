@@ -93,7 +93,7 @@ impl NavHistory {
 }
 
 impl App {
-    fn here(&self) -> Option<NavPoint> {
+    pub(super) fn here(&self) -> Option<NavPoint> {
         let d = &self.doc()?.doc;
         Some(NavPoint { path: d.path.clone()?, pos: d.caret })
     }
@@ -107,13 +107,26 @@ impl App {
 
     pub fn nav_go(&mut self, back: bool) {
         let here = self.here();
-        let Some(p) = self.nav.go(back, here) else { return };
-        if !p.path.exists() {
-            return;
-        }
-        if self.doc().and_then(|d| d.doc.path.as_deref()) != Some(p.path.as_path()) {
-            self.open_file(&p.path);
-        }
+        // Only commit the history change once the destination opens.
+        let p = loop {
+            let stack = if back { &mut self.nav.back } else { &mut self.nav.fwd };
+            let Some(candidate) = stack.last().cloned() else { return };
+            if Some(&candidate) == here.as_ref() ||
+                (!self.docs.iter().any(|d| d.doc.path.as_ref() == Some(&candidate.path))
+                    && !candidate.path.is_file())
+            {
+                stack.pop();
+                continue;
+            }
+            if self.doc().and_then(|d| d.doc.path.as_ref()) != Some(&candidate.path) {
+                self.open_without_history(&candidate.path);
+                if self.doc().and_then(|d| d.doc.path.as_ref()) != Some(&candidate.path) {
+                    return;
+                }
+            }
+            let Some(target) = self.nav.go(back, here) else { return };
+            break target;
+        };
         if let Some(od) = self.doc_mut()
             && od.doc.path.as_deref() == Some(p.path.as_path())
         {
@@ -474,7 +487,9 @@ impl App {
         let label = format!("[Line] [:column] (1–{})", od.doc.line_count());
         self.open_dialog(Box::new(super::dialogs::InputDialog::new("Go to Line:Column", &label, &initial, |app, s| {
             let Some((line, col)) = search::parse_line_col(&s) else { return };
-            app.nav_mark();
+            if app.doc().is_some_and(|od| od.doc.pos(line, col) != od.doc.caret) {
+                app.nav_mark();
+            }
             if let Some(od) = app.doc_mut() {
                 let line = line.min(od.doc.line_count().saturating_sub(1));
                 let col = col.min(od.doc.line_len(line));

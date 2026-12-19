@@ -274,9 +274,9 @@ impl App {
     }
 
     pub fn goto(&mut self, path: &Path, line: usize, col: usize) {
-        self.nav_mark();
+        let origin = self.here();
         if self.doc().and_then(|d| d.doc.path.as_deref()) != Some(path) {
-            self.open_file(path);
+            self.open_without_history(path);
         }
         if let Some(od) = self.doc_mut() {
             if od.doc.path.as_deref() != Some(path) {
@@ -286,7 +286,11 @@ impl App {
             let p = od.doc.pos(line, col);
             od.doc.caret = p;
             od.doc.anchor = p;
+            od.doc.extra.clear();
             od.doc.scroll_line = (line as f32 - 10.0).max(0.0);
+            if let Some(point) = origin && (point.path != path || point.pos != p) {
+                self.nav.push(point);
+            }
         }
         self.focus = Focus::Editor;
     }
@@ -325,6 +329,7 @@ impl App {
                     self.ide.diags.insert(path, items);
                 }
                 lsp::Event::Completion { path, items, .. } => {
+                    let items=super::actions::gaps::filter_completion(self,items);
                     if self.doc().and_then(|d| d.doc.path.as_deref()) == Some(path.as_path()) && !items.is_empty() {
                         let start = self.ident_start();
                         self.ide.comp = Some(Comp { items, shown: Vec::new(), sel: 0, start });
@@ -333,6 +338,7 @@ impl App {
                 }
                 lsp::Event::Hover { path, pos, lines } => self.hover_answer(&path, pos, lines),
                 lsp::Event::Locations { kind:lsp::LocKind::Definition, items } => {
+                    if super::actions::gaps::on_definition(self,&items){continue}
                     if let Some(l)=items.first(){
                         self.goto(&l.path,l.line as usize,0);
                         if let Some(od)=self.doc_mut().filter(|d|d.doc.path.as_ref()==Some(&l.path)){
@@ -360,7 +366,8 @@ impl App {
                 match event {
                     dap::Event::Stopped{path,line}=>{*loc=path.map(|p|(p,line));alerts.push("Background debugger paused".to_owned());}
                     dap::Event::Continued=>*loc=None,
-                    dap::Event::Error(e)=>alerts.push(e),
+                    dap::Event::Error(e)|dap::Event::Info(e)=>alerts.push(e),
+                    dap::Event::StepTargets(_)=>{}
                     dap::Event::Ended=>return false,
                 }
             }
@@ -371,6 +378,7 @@ impl App {
         for e in devs {
             match e {
                 dap::Event::Stopped { path, line } => {
+                    super::actions::gaps_run::on_stopped(self, path.as_deref(), line);
                     if let Some(p) = path {
                         self.goto(&p, line, 0);
                         self.ide.exec_line = Some((p, line));
@@ -387,7 +395,8 @@ impl App {
                     }
                     self.flash("Debug session ended");
                 }
-                dap::Event::Error(m) => self.flash(m),
+                dap::Event::Error(m) | dap::Event::Info(m) => self.flash(m),
+                dap::Event::StepTargets(t) => super::actions::gaps_run::step_targets(self, t),
             }
         }
     }

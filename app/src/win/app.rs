@@ -34,6 +34,7 @@ impl OpenDoc {
     /// The tab's title: the file name, or the page's own.
     pub fn tab_title(&self, app: &App) -> String {
         match &self.page {
+            Some(p) if super::whatsnew::is_page(p) => super::whatsnew::tab_title(p),
             Some(p) => super::agents::tab_title(app, p),
             None => self.doc.title(),
         }
@@ -138,6 +139,8 @@ pub enum Hit {
     BalloonAction(u16),
     BalloonClose,
     Balloon,
+    /// A clickable area of a non-agent editor page (What's New).
+    Page(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -467,9 +470,10 @@ impl App {
     // ------------------------------------------------------------- project
 
     pub fn open_project(&mut self, dir: &Path) {
-        self.deploy=Default::default();self.menu_history=Default::default();
-        self.save_all();
-        if self.docs.iter().any(|d|d.doc.path.is_some()&&d.doc.dirty()){return}
+        if !self.save_before_leaving() { return; }
+        self.deploy=Default::default();
+        self.menu_history=Default::default();
+        self.nav=Default::default();
         let dir = dunce_canonical(dir);
         let mut root = Node::new(dir.clone(), true);
         root.toggle();
@@ -605,8 +609,8 @@ impl App {
     }
 
     pub fn scroll_tree_to_sel(&mut self) {
-        let row_h = 24.0;
-        let view_h = (self.height - 40.0 - 32.0 - 41.0 - 8.0 - if self.bottom_tool.is_some() { self.bottom_h + 6.0 } else { 0.0 }).max(row_h);
+        let row_h = self.project_row_height();
+        let view_h = (self.height - self.layout().editor.y - 32.0 - 41.0 - 8.0 - if self.bottom_tool.is_some() { self.bottom_h + 6.0 } else { 0.0 }).max(row_h);
         let y = self.tree_sel as f32 * row_h;
         if y < self.tree_scroll {
             self.tree_scroll = y;
@@ -666,9 +670,16 @@ impl App {
     }
 
     pub fn open_file(&mut self, path: &Path) {
-        if self.doc().is_some_and(|d| d.doc.path.as_deref() != Some(path)) {
-            self.nav_mark();
+        let origin = self.here().filter(|p| p.path != path);
+        self.open_without_history(path);
+        if self.doc().is_some_and(|d| d.doc.path.as_deref() == Some(path))
+            && let Some(point) = origin
+        {
+            self.nav.push(point);
         }
+    }
+
+    pub(super) fn open_without_history(&mut self, path: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.doc.path.as_deref() == Some(path)) {
             self.active = i;
         } else {
@@ -773,6 +784,11 @@ impl App {
                 }
             }
         }
+    }
+
+    pub(super) fn save_before_leaving(&mut self) -> bool {
+        self.save_all();
+        !self.docs.iter().any(|d| d.page.is_none() && d.doc.path.is_some() && d.doc.dirty())
     }
 
     pub fn save_all(&mut self) {

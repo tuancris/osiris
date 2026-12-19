@@ -16,6 +16,23 @@ Icon "${ROOT}\assets\osiris.ico"
 UninstallIcon "${ROOT}\assets\osiris.ico"
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
+
+!macro WaitForOsiris
+  StrCpy $1 100
+  waitForExit:
+  FindWindow $0 "OsirisWorkbench"
+  StrCmp $0 0 doneWaiting
+  Sleep 150
+  IntOp $1 $1 - 1
+  IntCmp $1 0 stillRunning stillRunning waitForExit
+  stillRunning:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Save your changes and close all Osiris windows before continuing." /SD IDOK
+  SetErrorLevel 2
+  Abort
+  doneWaiting:
+!macroend
 !define MUI_ICON "${ROOT}\assets\osiris.ico"
 !define MUI_UNICON "${ROOT}\assets\osiris.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\osiris.exe"
@@ -27,8 +44,8 @@ UninstallIcon "${ROOT}\assets\osiris.ico"
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install"
-  ; Close a running copy so the exe can be replaced (in-place update).
-  nsExec::Exec 'taskkill /F /IM osiris.exe'
+  ; Wait for a graceful exit. Never terminate another project.
+  !insertmacro WaitForOsiris
   SetOutPath "$INSTDIR"
   ; Leftovers from earlier manual updates.
   Delete "$INSTDIR\osiris.exe.bak"
@@ -54,10 +71,16 @@ Section "Install"
   ; Drop the shell's cached icon for osiris.exe so Start, taskbar and desktop show the new one.
   nsExec::Exec 'ie4uinit.exe -show'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\osiris.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'taskkill /F /IM osiris.exe'
+  !insertmacro WaitForOsiris
   nsExec::Exec 'schtasks /Delete /TN "Osiris Prewarm" /F'
   Delete "$INSTDIR\osiris.exe"
   Delete "$INSTDIR\osiris_grammars.dll"

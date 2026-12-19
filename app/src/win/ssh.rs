@@ -623,6 +623,14 @@ pub struct Browser {
     rx: Option<mpsc::Receiver<IdeResult<Listing>>>,
 }
 impl Browser {
+    pub(crate) fn remote_menu(&mut self,a:&mut App,c:&str){
+        if c=="remote.connect"{self.hosts(a,160.,70.,false);return}
+        if c=="remote.stopBackend"{a.flash("No remote project backend is attached to this window");return}
+        if self.id.is_empty(){a.flash("No SSH browser session is connected");return}
+        if c=="remote.reloadEnvironment"{self.run(a,self.root.clone(),Op::List);return}
+        manager().disconnect(&self.id);self.rx=None;self.items.clear();self.id.clear();self.target=None;self.sel=None;self.root.clear();self.status="Disconnected".into();
+        a.hide_tool(Tool::RemoteHost);
+    }
     fn run(&mut self, a: &mut App, root: String, op: Op) {
         if self.rx.is_some() {
             return;

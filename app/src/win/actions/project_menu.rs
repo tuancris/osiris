@@ -157,7 +157,7 @@ impl App {
                 "project.duplicate",
             ),
             sep(),
-            item("Safe Delete…", "tree.delete"),
+            item("Safe Delete…", "tree.safeDelete"),
         ]);
         v.extend([
             sub("Refactor", methods).enabled(!root),

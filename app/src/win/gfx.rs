@@ -430,6 +430,30 @@ impl Gfx {
         unsafe { self.t().FillRectangle(&r.d2d(), &self.brush(c)) };
     }
 
+    /// Fills `r` with an elliptical radial gradient from `c` at (`cx`, `cy`) to fully transparent
+    /// at radii `rx`×`ry` (CSS `radial-gradient(rx ry at cx cy, c, transparent)`).
+    pub fn radial(&self, r: R, cx: f32, cy: f32, rx: f32, ry: f32, c: u32) {
+        if c & 0xff == 0 {
+            return;
+        }
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color(c) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color(c & 0xffffff00) },
+        ];
+        unsafe {
+            let Ok(coll) = self.t().CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 { X: cx, Y: cy },
+                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                radiusX: rx,
+                radiusY: ry,
+            };
+            if let Ok(b) = self.t().CreateRadialGradientBrush(&props, None, &coll) {
+                self.t().FillRectangle(&r.d2d(), &b);
+            }
+        }
+    }
+
     pub fn fill_round(&self, r: R, radius: f32, c: u32) {
         if c & 0xff == 0 {
             return;

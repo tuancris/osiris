@@ -64,6 +64,30 @@ pub fn project_color(name: &str) -> (u32, u32) {
     PROJECT_COLORS[(h.unsigned_abs() % 9) as usize]
 }
 
+/// Horizontal centre of the Project widget's badge in the title bar.
+pub const PROJECT_ICON_CX: f32 = 69.0;
+/// `--project-fade-height`.
+pub const PROJECT_FADE_H: f32 = 300.0;
+
+/// The colour of a project: a per-root override (`project.color.<root>`, slot `1`–`9` or
+/// `#rrggbb`, as OpenIDEA's tab colour picker stores it) or the slot derived from its name.
+pub fn project_tint_color(root: &std::path::Path, name: &str) -> (u32, u32) {
+    let v = crate::state::get(&format!("project.color.{}", root.display()));
+    project_color_override(v.as_deref()).unwrap_or_else(|| project_color(name))
+}
+pub fn project_color_override(v: Option<&str>) -> Option<(u32, u32)> {
+    let v = v?.trim().to_ascii_lowercase();
+    if let Some(hex) = v.strip_prefix('#') {
+        if hex.len() != 6 {
+            return None;
+        }
+        let c = (u32::from_str_radix(hex, 16).ok()? << 8) | 0xff;
+        return Some((c, c));
+    }
+    let n: usize = v.parse().ok()?;
+    (1..=9).contains(&n).then(|| PROJECT_COLORS[n - 1])
+}
+
 pub struct Layout {
     pub left: Option<R>,
     pub right: Option<R>,
@@ -80,11 +104,20 @@ impl App {
         crate::state::options().appearance.show_status_bar && !self.distraction_free && !self.zen
     }
 
+    pub fn project_row_height(&self)->f32 {
+        if crate::state::options().appearance.compact_mode {20.0} else {ROW_H}
+    }
+
+    pub fn top_navigation(&self)->bool {
+        !self.zen && !self.distraction_free && self.project.is_some() &&
+            crate::state::options().appearance.navigation_bar==ide_core::settings::NavigationBarPosition::Top
+    }
+
     pub fn layout(&self) -> Layout {
         let sw = if self.stripes_visible() { STRIPE_W } else { GAP };
         let x0 = sw;
         let x1 = self.width - sw;
-        let y0 = TITLE_H;
+        let y0 = TITLE_H + if self.top_navigation(){STATUS_H}else{0.};
         let mut y1 = self.height - if self.status_visible() { STATUS_H } else { GAP };
         let mut bottom = None;
         if self.bottom_tool.is_some() {
@@ -146,6 +179,7 @@ impl App {
         self.console_links.clear();
         let t = self.theme;
         self.gfx.clear(t.frame);
+        self.paint_project_tint();
         self.paint_titlebar();
         let lay = self.layout();
         self.paint_stripes();
@@ -166,6 +200,7 @@ impl App {
             self.paint_bottom(r);
             self.hit(R::new(r.x, r.y - GAP, r.w, GAP), Hit::SplitBottom);
         }
+        if self.top_navigation() {self.paint_navigation(TITLE_H,self.width-12.);}
         if self.status_visible() {
             self.paint_status();
         }
@@ -179,7 +214,27 @@ impl App {
         if self.dialog.is_some() {
             self.paint_dialog();
         }
+        super::actions::gaps::paint_overlay(self);
         self.paint_menus();
+    }
+
+    /// The project colour glow on the window frame (OpenIDEA `Workbench.module.css` `.framed`):
+    /// `radial-gradient(600px 300px at <project icon centre> 0, color-mix(project colour
+    /// <strength>%, transparent), transparent)` under the title bar, tool stripes and island gaps.
+    /// Islands paint over it, so it shows only in the chrome — the warm cast of a project whose
+    /// colour slot is amber. Settings › Appearance › "Use project colors in main toolbar".
+    fn paint_project_tint(&mut self) {
+        let o = crate::state::options();
+        if !o.appearance.project_colors_in_toolbar || self.zen || self.distraction_free {
+            return;
+        }
+        let Some(root) = self.project.clone() else { return };
+        let (color, _) = project_tint_color(&root, &self.project_label());
+        let strength = (o.appearance.project_color_strength.clamp(10, 70) as f32 / 100.0 * 255.0).round() as u32;
+        // Centred on the Project widget's badge (main menu 5+30+4+10, badge +10..+30); the widget
+        // is replaced by the menu titles while the merged menu is open, so the glow keeps the corner.
+        let cx = if self.menu.as_ref().is_some_and(|m| m.title.is_some()) { 0.0 } else { PROJECT_ICON_CX };
+        self.gfx.radial(R::new(0.0, 0.0, self.width, PROJECT_FADE_H), cx, 0.0, 600.0, PROJECT_FADE_H, (color & 0xffffff00) | strength);
     }
 
     // ------------------------------------------------------------- titlebar
@@ -205,7 +260,7 @@ impl App {
         let pw = 10.0 + 20.0 + 6.0 + tw + 6.0 + 12.0 + 6.0;
         let pr = R::new(x, by, pw, 30.0);
         self.button_bg(pr, Hit::ProjectWidget, 6.0);
-        let (c1, _) = project_color(&name);
+        let (c1, _) = match &self.project { Some(root) => project_tint_color(root, &name), None => project_color(&name) };
         self.gfx.fill_round(R::new(x + 10.0, by + 5.0, 20.0, 20.0), 4.0, c1);
         self.gfx.text(&initials(&name), R::new(x + 10.0, by + 5.0, 20.0, 20.0), Font::Code, 0xffffffff, Align::Center);
         self.gfx.text(&name, R::new(x + 36.0, by, tw + 2.0, 30.0), Font::Ui13, t.fg_strong, Align::Left);
@@ -461,14 +516,15 @@ impl App {
             self.hit(br, Hit::WelcomeOpen);
             return;
         }
-        let max_scroll = (self.rows.len() as f32 * ROW_H + 8.0 - body.h).max(0.0);
+        let row_height=self.project_row_height();
+        let max_scroll = (self.rows.len() as f32 * row_height + 8.0 - body.h).max(0.0);
         self.tree_scroll = self.tree_scroll.clamp(0.0, max_scroll);
         self.gfx.clip(body);
-        let first = (self.tree_scroll / ROW_H) as usize;
-        let visible = (body.h / ROW_H) as usize + 2;
+        let first = (self.tree_scroll / row_height) as usize;
+        let visible = (body.h / row_height) as usize + 2;
         for i in first..(first + visible).min(self.rows.len()) {
-            let y = body.y + 4.0 + i as f32 * ROW_H - self.tree_scroll;
-            let row_r = R::new(r.x + 6.0, y, r.w - 12.0, ROW_H);
+            let y = body.y + 4.0 + i as f32 * row_height - self.tree_scroll;
+            let row_r = R::new(r.x + 6.0, y, r.w - 12.0, row_height);
             let row = &self.rows[i];
             if let Some(color)=self.tree_tint(&row.path){self.gfx.fill_round(row_r,4.,color);}
             if self.tree_range().contains(&i) {
@@ -479,23 +535,23 @@ impl App {
             }
             let x = r.x + 12.0 + row.depth as f32 * 18.0;
             if row.is_dir || row.nested {
-                self.gfx.icon(if row.expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, y + 4.0, 16.0);
+                self.gfx.icon(if row.expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, y + (row_height-16.)/2., 16.0);
             }
             let ic = if row.depth == 0 { icons::MODULE } else if row.is_dir { icons::FOLDER } else { icons::for_file(&row.name) };
-            self.gfx.icon(ic, t.dark, x + 16.0 + 2.0, y + 4.0, 16.0);
+            self.gfx.icon(ic, t.dark, x + 16.0 + 2.0, y + (row_height-16.)/2., 16.0);
             let label_x = x + 16.0 + 2.0 + 16.0 + 4.0;
             let name = row.name.clone();
             let lw = self.gfx.measure(&name, if row.depth == 0 { Font::Ui13Bold } else { Font::Ui13 });
-            self.gfx.text(&name, R::new(label_x, y, (r.r() - 8.0 - label_x).max(0.0), ROW_H), if row.depth == 0 { Font::Ui13Bold } else { Font::Ui13 }, self.git_colors.get(&row.path).copied().unwrap_or(t.fg_strong), Align::Left);
+            self.gfx.text(&name, R::new(label_x, y, (r.r() - 8.0 - label_x).max(0.0), row_height), if row.depth == 0 { Font::Ui13Bold } else { Font::Ui13 }, self.git_colors.get(&row.path).copied().unwrap_or(t.fg_strong), Align::Left);
             if row.depth == 0 {
                 let path = row.path.to_string_lossy().into_owned();
                 let px = label_x + lw + 6.0;
-                self.gfx.text(&path, R::new(px, y, (r.r() - 8.0 - px).max(0.0), ROW_H), Font::Ui13, t.fg_muted, Align::Left);
+                self.gfx.text(&path, R::new(px, y, (r.r() - 8.0 - px).max(0.0), row_height), Font::Ui13, t.fg_muted, Align::Left);
             }
             self.hits.push((row_r, Hit::TreeRow(i)));
         }
         self.gfx.unclip();
-        self.vscroll(body, self.rows.len() as f32 * ROW_H + 8.0, self.tree_scroll, None);
+        self.vscroll(body, self.rows.len() as f32 * row_height + 8.0, self.tree_scroll, None);
     }
 
     pub fn empty_state(&self, r: R, text: &str) {
@@ -585,7 +641,11 @@ impl App {
             }
             self.editor_rect = R::default();
             self.gfx.clip(body);
-            super::agents::paint_page(self, &page, body);
+            if super::whatsnew::is_page(&page) {
+                super::whatsnew::paint(self, &page, body);
+            } else {
+                super::agents::paint_page(self, &page, body);
+            }
             self.gfx.unclip();
             return;
         }
@@ -693,6 +753,7 @@ impl App {
             }
             if self.docs[i].pinned {self.gfx.ellipse(tr.x+4.,tr.y+5.,2.5,t.accent);}
             let ic = match &self.docs[i].page {
+                Some(p) if super::whatsnew::is_page(p) => icons::INFO,
                 Some(p) => super::agents::tab_icon(p),
                 None => self.docs[i].doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),
             };
@@ -774,13 +835,25 @@ impl App {
             light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/bookmarks/bookmark.svg")),
             dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/bookmarks/bookmark_dark.svg"))),
         };
-        for i in 0..(view_lines.ceil() as usize + 1) {
-            let line=d.row_to_line(first+i);
-            if first+i >= lines {
-                break;
-            }
+        use super::actions::gaps;
+        let wrap=d_path.is_some_and(gaps::soft_wrap);
+        let docs=d_path.filter(|p|gaps::rendered_docs(p)).map(|_|gaps::doc_comment_lines(d));
+        let mut rows=Vec::new();
+        let count=view_lines.ceil() as usize+1;
+        for row in first..lines.min(first+count){
+            let line=d.row_to_line(row);
+            if wrap{
+                let cols=((body.x+body.w-text_x-14.)/self.gfx.char_w) as usize;
+                rows.extend(gaps::wrap_segments(&d.line_text(line),cols).into_iter().map(|(b,e)|(line,b,e)));
+            }else{rows.push((line,0,usize::MAX));}
+            if rows.len()>=count{break}
+        }
+        for (i,&(line,offset,end)) in rows.iter().take(count).enumerate(){
             let y = body.y + i as f32 * line_h - y_off;
-            let text = d.line_text(line);
+            let mut text = d.line_text(line);
+            if docs.as_ref().is_some_and(|v|v.get(line)==Some(&true))&&line!=caret_line{text=gaps::render_doc_line(&text);}
+            if wrap{text=text.chars().skip(offset).take(end-offset).collect();}
+
             let w16 = wide(&text);
             if line == caret_line && !d.has_selection() {
                 self.gfx.fill(R::new(body.x, y, body.w, line_h), t.current_line);
@@ -829,15 +902,15 @@ impl App {
             let to16 = |col: u32| -> u32 { text.chars().take(col as usize).map(|c| c.len_utf16() as u32).sum() };
             if let Some(spans) = od.hl.lines.get(line) {
                 for s in spans {
-                    let a = to16(s.start);
-                    let b = to16(s.end.min(text.chars().count() as u32));
+                    let a = to16(s.start.saturating_sub(offset as u32));
+                    let b = to16(s.end.saturating_sub(offset as u32));
                     if b > a {
                         self.gfx.color_range(&layout, a, b - a, t.syntax(s.kind));
                     }
                 }
             }
-            let x0 = text_x - d.scroll_x;
-            let ls = d.rope.line_to_char(line);
+            let x0 = text_x - if wrap{0.}else{d.scroll_x};
+            let ls = d.rope.line_to_char(line)+offset;
             let le = ls + text.chars().count();
             // Usages of the identifier at the caret, then search matches.
             for (marks, color) in [(&usages, (t.selection_inactive & 0xffff_ff00) | 0x90), (&find_marks, t.search_result)] {
@@ -936,17 +1009,19 @@ impl App {
                 }
             }
             self.gfx.unclip();
-            if line == caret_line {
-                let (cx, _) = hit_x(&layout, to16(caret_col as u32));
+            if line == caret_line && (offset..=end).contains(&caret_col) {
+                let (cx, _) = hit_x(&layout, to16((caret_col-offset) as u32));
                 caret_xy = Some((x0 + cx, y));
             }
         }
+        gaps::set_wrap_rows(if wrap{rows}else{vec![]});
         if let Some((cx, cy)) = caret_xy
             && focused
             && self.caret_on
             && cx >= text_x - 1.0
         {
-            self.gfx.fill(R::new(cx.round(), cy + 2.0, if e.appearance.block_caret {self.gfx.char_w} else {2.}, line_h - 4.0), if e.appearance.block_caret {(t.caret & 0xffffff00)|110} else {t.caret});
+            let block = e.appearance.block_caret || super::vim::block_caret();
+            self.gfx.fill(R::new(cx.round(), cy + 2.0, if block {self.gfx.char_w} else {2.}, line_h - 4.0), if block {(t.caret & 0xffffff00)|110} else {t.caret});
         }
         // Gutter border.
         self.gfx.fill(R::new(body.x + gutter, body.y, 1.0, body.h), t.indent_guide);
@@ -1176,10 +1251,9 @@ impl App {
 
     // ---------------------------------------------------------------- status
 
-    fn paint_status(&mut self) {
-        let t = self.theme;
-        let y = self.height - STATUS_H;
-        let h = STATUS_H - 3.0;
+    fn paint_navigation(&mut self,y:f32,right:f32){
+        let t=self.theme;
+        let h=STATUS_H-3.;
         let mut x = 10.0;
         // Breadcrumbs: project › folders › file.
         let mut crumbs: Vec<String> = Vec::new();
@@ -1192,12 +1266,8 @@ impl App {
                 crumbs.extend(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
             }
         }
-        if let Some((msg, at)) = &self.status
-            && at.elapsed().as_secs() < 4
-        {
-            crumbs = vec![msg.clone()];
-        }
         for (i, c) in crumbs.iter().enumerate() {
+            if x+self.gfx.measure(c,Font::Ui13)+24.>right {break}
             if i > 0 {
                 self.gfx.icon(icons::CHEVRON_RIGHT, t.dark, x, y + (h - 16.0) / 2.0, 16.0);
                 x += 16.0;
@@ -1211,6 +1281,18 @@ impl App {
             self.hit(r, Hit::StatusCrumb(i));
             x += w + 8.0;
         }
+    }
+
+    fn paint_status(&mut self) {
+        let t = self.theme;
+        let y = self.height - STATUS_H;
+        let h = STATUS_H - 3.0;
+        let right=if self.doc().is_some(){self.width-360.}else{self.width-12.};
+        if let Some((msg,at))=&self.status && at.elapsed().as_secs()<4 {
+            self.gfx.text(msg,R::new(12.,y,(right-12.).max(0.),h),Font::Ui13,t.fg_secondary,Align::Left);
+        }else if crate::state::options().appearance.navigation_bar==ide_core::settings::NavigationBarPosition::StatusBar {
+            self.paint_navigation(y,right);
+        }
         // Right side.
         let Some(d) = self.doc() else { return };
         let (line, col) = d.doc.line_col(d.doc.caret);
@@ -1222,7 +1304,7 @@ impl App {
         let indent = if d.doc.indent.starts_with('\t') { "Tab".to_string() } else { format!("{} spaces", d.doc.indent.len()) };
         let items = [
             (Hit::StatusPos, format!("{}:{}{}", line + 1, col + 1, sel.unwrap_or_default())),
-            (Hit::StatusSep, if d.doc.crlf { "CRLF".into() } else { "LF".into() }),
+            (Hit::StatusSep, if d.doc.crlf { "CRLF".into() } else if d.doc.cr { "CR".into() } else { "LF".into() }),
             (Hit::StatusEnc, "UTF-8".into()),
             (Hit::StatusIndent, indent),
         ];
@@ -1240,6 +1322,11 @@ impl App {
             }
             self.gfx.text(&s, R::new(rx + 4.0, y, w + 2.0, h), Font::Ui13, t.fg_muted, Align::Left);
             self.hit(r, hit);
+        }
+        if let Some(v) = super::vim::status() {
+            let w = self.gfx.measure(&v, Font::Ui13);
+            rx -= w + 12.0;
+            self.gfx.text(&v, R::new(rx + 4.0, y, w + 2.0, h), Font::Ui13, t.fg_secondary, Align::Left);
         }
     }
 

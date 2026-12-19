@@ -55,11 +55,15 @@ elif mode == "sample":
             print("OSIRIS_STACK " + json.dumps([count, key]))
         if not stacks:
             print("No samples captured. Use Profile for short scripts.")
-elif mode == "profile":
-    import cProfile, pstats
-    profiler = cProfile.Profile()
-    profiler.runcall(execute)
-    stats = pstats.Stats(profiler).stats
+elif mode in ("profile", "snapshot"):
+    import pstats
+    if mode == "snapshot":
+        stats = pstats.Stats(path).stats
+    else:
+        import cProfile
+        profiler = cProfile.Profile()
+        profiler.runcall(execute)
+        stats = pstats.Stats(profiler).stats
     for (src,line,name), (_,calls,own,total,_) in sorted(stats.items(), key=lambda pair:-pair[1][3])[:1000]:
         emit(name, calls, f"{own*1000:.3f}", f"{total*1000:.3f}", f"{src}:{line}")
 elif mode == "plots":

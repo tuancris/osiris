@@ -3,8 +3,10 @@
 
 pub(crate) mod project_menu;
 mod main_bar;
+pub(crate) mod gaps_run;
 mod extended;
 pub(crate) mod more;
+pub(crate) mod gaps;
 pub use project_menu::ProjectMenuState;
 use super::app::{App, Focus, Hit, Tool};
 use super::dialogs::{ConfirmDialog, InputDialog, RunAnythingDialog};
@@ -457,7 +459,14 @@ impl App {
 
 /// Runs a menu action. `on_menu` handles the classic main-menu ids.
 pub fn run_action(hwnd: HWND, a: Action) {
+    super::with_app(|app|gaps::present(app,&a));
     match a {
+        Action::ChooseSource(id) => {
+            let Some(path) = super::sys::pick(hwnd, false) else { return };
+            if let Some(Some(next)) = super::with_app(|app| app.source_action(id, &path)) {
+                run_action(hwnd, next);
+            }
+        }
         Action::None => {}
         Action::Menu(i) => super::on_menu(hwnd, i),
         Action::RemoveStripe(t) => { super::with_app(|app| app.remove_from_stripe(t)); }
@@ -524,9 +533,10 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::CopyText(text)=>super::sys::clipboard_set(hwnd,&text),
         Action::Insert(text)=>{super::with_app(|a|{if let Some(d)=a.doc_mut(){d.doc.insert(&text,crate::model::editor::EditKind::Other);a.rehighlight();a.ensure_caret_visible()}});},
         Action::Macro(edit,name)=>{super::with_app(|a|super::macros::run(a,if edit{"macro.edit"}else{"macro.playSaved"},Some(name)));},
-        Action::NavPoint(path,pos)=>{super::with_app(|a|{a.nav_mark();a.open_file(&path);if let Some(d)=a.doc_mut()&&d.doc.path.as_ref()==Some(&path){d.doc.caret=pos.min(d.doc.rope.len_chars());d.doc.anchor=d.doc.caret;d.doc.extra.clear();a.ensure_caret_visible()}});},
+        Action::NavPoint(path,pos)=>{super::with_app(|a|{let origin=a.here();a.open_without_history(&path);if let Some(d)=a.doc_mut()&&d.doc.path.as_ref()==Some(&path){d.doc.caret=pos.min(d.doc.rope.len_chars());d.doc.anchor=d.doc.caret;d.doc.extra.clear();if let Some(p)=origin && Some(&p)!=a.here().as_ref(){a.nav.push(p);}a.ensure_caret_visible()}});},
         Action::Location(path,line)=>{super::with_app(|a|a.goto(&path,line,0));},
         Action::Deploy(c,id) => {super::with_app(|a|super::deploy::menu(a,c,Some(id)));},
+        Action::PathCmd(c,p) if gaps::path_supports(c)=>gaps::path_command(c,p),
         Action::PathCmd(c, p) => run_path_cmd(hwnd, c, p),
     }
 }
@@ -714,6 +724,16 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             super::with_app(super::update::install);
         }
         "update.notes" => super::update::open_notes(),
+        "update.skip" => {
+            super::with_app(super::update::skip);
+        }
+        "update.cancel" => super::update::cancel(),
+        "update.restart" => {
+            super::with_app(super::update::restart);
+        }
+        "app.whatsNew" => {
+            super::with_app(super::whatsnew::open_current);
+        }
         "tree.refresh" => {
             super::with_app(|app| {
                 if let Some(t) = app.tree.as_mut() {
@@ -810,6 +830,11 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
                         Err(e) => app.notice("Cannot rename", format!("{}: {e}", p.display()), 2, vec![]),
                     }
                 })))
+            });
+        }
+        "tree.safeDelete" => {
+            super::with_app(|app| {
+                if app.selected_paths().contains(&p) { gaps::safe_tree(app); }
             });
         }
         "tree.delete" => {

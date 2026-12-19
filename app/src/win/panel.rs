@@ -163,6 +163,7 @@ impl App {
 
     /// Wakes panels and the dialog after background work.
     pub fn poll_panels(&mut self) {
+        super::actions::gaps::poll(self);
         self.poll_deploy();
         if let Some(rx)=self.menu_history.patch.as_ref()&&let Ok(result)=rx.try_recv(){
             self.menu_history.patch=None;

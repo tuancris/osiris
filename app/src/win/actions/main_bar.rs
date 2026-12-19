@@ -82,6 +82,14 @@ impl App {
         }
         out
     }
+    pub(crate) fn source_action(&mut self, id: &'static str, path: &std::path::Path) -> Option<Action> {
+        if !path.is_file() { self.flash("File no longer exists"); return None; }
+        self.open_file(path);
+        if self.doc()?.doc.path.as_deref() != Some(path) { return None; }
+        let item = self.binding(id, "", "");
+        (item.enabled && !matches!(item.action, Action::None | Action::ChooseSource(_))).then_some(item.action)
+    }
+
     fn binding(&self, c: &'static str, label: &str, hint: &str) -> MenuItem {
         use Action::{Cmd as C, Menu as A, Tool as T};
         use id::*;
@@ -97,11 +105,7 @@ impl App {
             | "welcome.recentProjects"
             | "file.newUntitled" => (C(c), ""),
             "project.attach" if project => (C(c), ""),
-            "workspace.manage"
-                if self.project.as_ref().is_some_and(|p| p.join(ide_workspace::workspace::FILE).is_file()) =>
-            {
-                (C(c), "")
-            }
+            "workspace.manage" if project => (C(c), ""),
             "file.openProject" => (A(OPEN_PROJECT), ""),
             "file.openFile" => (A(OPEN_FILE), ""),
             "file.new" if project => (C(c), ""),
@@ -113,7 +117,7 @@ impl App {
             "file.save" => (A(SAVE_ALL), "Ctrl+S"),
             "file.reloadAllFromDisk" => (C("file.reload"), ""),
             "templates.saveFileAsTemplate" if doc => (C(c), ""),
-            "file.lineSeparators.crLf" | "file.lineSeparators.lf" | "file.toggleReadOnly" if path.is_some() => {
+            "file.lineSeparators.crLf" | "file.lineSeparators.lf" | "file.lineSeparators.cr" | "file.toggleReadOnly" if path.is_some() => {
                 (C(c), "")
             }
             "file.projectStructure" => (Action::ProjectStructure, "Ctrl+Alt+Shift+S"),
@@ -145,8 +149,8 @@ impl App {
             "navigate.gotoFile" => (A(GOTO_FILE), "Ctrl+Shift+N"),
             "navigate.recentFiles" => (A(GOTO_FILE), "Ctrl+E"),
             "navigate.gotoLine" => (C("goto.line"), "Ctrl+G"),
-            "navigate.back" if self.nav.can(true) => (C("nav.back"), "Ctrl+Alt+Left"),
-            "navigate.forward" if self.nav.can(false) => (C("nav.forward"), "Ctrl+Alt+Right"),
+            "navigate.back" => (C("nav.back"), "Ctrl+Alt+Left"),
+            "navigate.forward" => (C("nav.forward"), "Ctrl+Alt+Right"),
             "navigate.declaration" => (C("goto.declaration"), "Ctrl+B"),
             "navigate.fileStructure" => (T(Tool::Structure), "Alt+7"),
             "navigate.selectIn" => (A(LOCATE), "Alt+F1"),
@@ -230,7 +234,7 @@ impl App {
             "editor.splitDown" => (C("tabs.down"), ""),
             "editor.unsplitAll" | "editor.unsplit" => (C("tabs.unsplit"), ""),
             "help.keymapReference" => (Action::Settings(Some("Keymap".into())), ""),
-            "app.whatsNew" => (C("update.notes"), ""),
+            "app.whatsNew" => (C("app.whatsNew"), ""),
             "app.checkForUpdates" => (Action::CheckUpdates, ""),
             "app.about" => (A(ABOUT), ""),
             "code.collapseBlock" => (C("fold.collapse"), ""),
@@ -246,12 +250,26 @@ impl App {
             "view.toggleToolbar"|"view.toggleStatusBar"|"view.toggleToolWindowBars"|"editor.resetFontSize"|"editor.resetFontSizeAll" => (C(c),""),
             _ if c.starts_with("deployment.") && project => (C(c),""),
             "navigate.callHierarchy"=>(T(Tool::Hierarchy),""),
+            _ if gaps_run::supports(c)=>(C(c),hint),
+            _ if gaps::supports(c) => (C(c), gaps::key(c).unwrap_or(hint)),
             _ if more::supports(c)=>(C(c),hint),
             _ if extended::supports(c) => (C(c), hint),
             _ => (Action::None, hint),
         };
         let enabled = action != Action::None
-            && (c=="editor.reopenClosedTab" || doc || !matches!(c.split('.').next(), Some("editor" | "code" | "edit" | "refactor")));
+            && gaps::enabled(self, c).unwrap_or(matches!(c, "editor.reopenClosedTab" | "editor.toggleZen" | "editor.resetFontSize" | "editor.resetFontSizeAll" | "editor.toggleLocalWhitespaces" | "editor.toggleLocalLineNumbers" | "editor.toggleLocalIndentGuides") || doc || !matches!(c.split('.').next(), Some("editor" | "code" | "edit" | "refactor")));
+        let (action, enabled) = if !doc && c == "code.reformat" && project {
+            let target = self.rows.get(self.tree_sel).map(|r| &r.path).or(self.project.as_ref()).unwrap();
+            (Action::PathCmd("project.format", target.clone()), true)
+        } else if !doc && !enabled && (c.starts_with("code.") || c.starts_with("refactor.")
+            || matches!(c, "file.saveAs" | "templates.saveFileAsTemplate" | "file.toggleReadOnly"
+                | "file.lineSeparators.crLf" | "file.lineSeparators.lf" | "file.lineSeparators.cr"
+                | "project.copyElement" | "run.runContext" | "run.debugContext" | "vcs.addToVcs"
+                | "vcs.showDiff" | "vcs.localHistory" | "localHistory.putLabel"
+                | "editor.contextInfo" | "find.structural" | "find.replaceStructural" | "editor.toggleSoftWrap" | "editor.toggleRenderedDocs"))
+            && !matches!(c,"refactor.safeDelete" | "code.pasteFromHistory" | "code.pasteAsPlainText") {
+            (Action::ChooseSource(c), true)
+        } else { (action, enabled) };
         let mut item = m(label, action).enabled(enabled).key(key);
         match c {
             "file.openProject" | "file.openInNewWindow" | "workspace.open" | "project.attach" => {
@@ -266,9 +284,13 @@ impl App {
             "view.toggleStatusBar"=>item.checked(crate::state::options().appearance.show_status_bar),
             "view.toggleToolWindowBars"=>item.checked(crate::state::options().appearance.show_tool_window_bars),
             "file.togglePowerSave" => item.checked(crate::state::get("power.save").as_deref() == Some("1")),
-            "file.lineSeparators.crLf" | "file.lineSeparators.lf" => {
-                item.checked(self.doc().is_some_and(|d| d.doc.crlf == c.ends_with("crLf")))
-            }
+            "file.lineSeparators.crLf" | "file.lineSeparators.lf" | "file.lineSeparators.cr" => item.checked(self.doc().is_some_and(|d| match c {
+                "file.lineSeparators.crLf" => d.doc.crlf,
+                "file.lineSeparators.cr" => d.doc.cr,
+                _ => !d.doc.crlf && !d.doc.cr,
+            })),
+            "vim.toggle"=>item.checked(crate::win::vim::enabled()),
+            _ if gaps::checked(self, c).is_some() => item.checked(gaps::checked(self, c).unwrap_or(false)),
             "run.run" | "run.debug" => {
                 if let Some((name, ..)) = self.run_widget() {
                     item.label = format!("{} '{}'", if c == "run.run" { "Run" } else { "Debug" }, name)
@@ -328,6 +350,8 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
     use crate::win::runchooser::Mode;
     if c.starts_with("macro."){with_app(|a|crate::win::macros::run(a,c,None));return}
     if c.starts_with("deployment."){with_app(|a|crate::win::deploy::menu(a,c,None));return}
+    if gaps_run::supports(c){return gaps_run::execute(hwnd,c)}
+    if gaps::supports(c){return gaps::execute(hwnd,c)}
     if more::supports(c){return more::execute(c)}
     if extended::supports(c) {return extended::execute(hwnd,c)}
     match c {
@@ -533,12 +557,13 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                         a.flash(e.to_string())
                     }
                 }
-                "file.lineSeparators.crLf" | "file.lineSeparators.lf" => {
-                    if let Some(d) = a.doc_mut()
-                        && d.doc.crlf != c.ends_with("crLf")
-                    {
-                        d.doc.crlf = !d.doc.crlf;
-                        d.doc.version += 1;
+                "file.lineSeparators.crLf" | "file.lineSeparators.lf" | "file.lineSeparators.cr" => {
+                    if let Some(d) = a.doc_mut() {
+                        let want = (c.ends_with("crLf"), c.ends_with(".cr"));
+                        if (d.doc.crlf, d.doc.cr) != want {
+                            (d.doc.crlf, d.doc.cr) = want;
+                            d.doc.version += 1;
+                        }
                     }
                 }
                 "editor.resetFontSize"|"editor.resetFontSizeAll"=>a.apply_editor_font(),
@@ -706,6 +731,16 @@ fn workspace(hwnd: HWND, c: &str) {
                     ],
                 ));
             }
+            with_app(|a| a.open_menu(items, 12., 40.));
+        } else {
+            // No workspace yet: offer to turn this project into one, as OpenIDEA's manager does.
+            let items = vec![
+                m("This project is not part of a workspace", Action::None).enabled(false),
+                MenuItem::sep(),
+                m("Attach Project to This Project…", Action::Cmd("project.attach")),
+                m("New Workspace…", Action::Cmd("workspace.create")),
+                m("Open Workspace…", Action::Cmd("workspace.open")),
+            ];
             with_app(|a| a.open_menu(items, 12., 40.));
         }
         return;

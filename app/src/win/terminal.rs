@@ -197,6 +197,7 @@ struct Session {
 /// What a new tab runs. A prepared spare is only handed out for the same key.
 #[derive(Clone, PartialEq, Debug)]
 struct Key {
+    args:Vec<String>,
     dir: PathBuf,
     shell: Option<String>,
 }
@@ -217,13 +218,13 @@ fn spawn(key: &Key, (cols, rows): (usize, usize), notify: Notify) -> Result<Sess
     let options = TerminalOptions {
         cwd: key.dir.clone().into(),
         shell: key.shell.clone(),
-        args: vec![],
+        args:key.args.clone(),
         env: Default::default(),
         cols: cols as u16,
         rows: rows as u16,
         // Like OpenIDEA: PowerShell gets `-ExecutionPolicy Bypass` (npm.ps1 and other
         // script shims run) and starts without the logo banner.
-        shell_integration: true,
+        shell_integration:key.args.is_empty(),
     };
     let info = manager
         .spawn(
@@ -327,7 +328,7 @@ const A_NEW: u32 = 1;
 const H_BODY: u32 = 3;
 const H_SESSIONS: u32 = 4;
 const A_OPTIONS: u32 = 5;
-const A_CLOSE: u32 = 6;
+pub(super) const A_CLOSE: u32 = 6;
 const A_CLOSE_ALL: u32 = 7;
 const A_CLOSE_OTHERS: u32 = 8;
 const H_TAB: u32 = 100;
@@ -363,7 +364,7 @@ impl Terminal {
         let opt = crate::state::options();
         let path = opt.terminal.start_directory.trim();
         let dir = if path.is_empty(){root} else {root.join(path)};
-        Key { dir, shell: Self::configured_shell() }
+        Key { dir, args:vec![], shell: Self::configured_shell() }
     }
     fn prepare(&mut self, a: &App) {
         if self.spare.is_none() {
@@ -433,7 +434,15 @@ impl Terminal {
     fn new_tab(&mut self, a: &mut App, shell: Option<String>, name: Option<String>) {
         self.search=None;self.match_row=None;
         let dir = a.ide.term_cwd.take().unwrap_or_else(||Self::default_key(a).dir);
-        let key = Key { dir, shell: shell.or_else(Self::configured_shell) };
+        let key = Key { dir, args:vec![], shell: shell.or_else(Self::configured_shell) };
+        self.open_key(a,key,name)
+    }
+    pub fn container_tab(&mut self,a:&mut App,dir:PathBuf,up:ide_remote::devcontainer::Up){
+        let args=vec!["exec".into(),"-it".into(),"--user".into(),up.user,"--workdir".into(),up.folder,up.container,"/bin/sh".into(),"-l".into()];
+        self.open_key(a,Key{dir,args,shell:Some("docker.exe".into())},Some("Dev Container".into()))
+    }
+    fn open_key(&mut self,a:&mut App,key:Key,name:Option<String>){
+        self.search=None; self.match_row=None;
         let state = self.take_spare(&key).unwrap_or_else(|| start(key, self.size(), a.notify()));
         let name = name.unwrap_or_else(|| {
             let names: Vec<&str> = self.tabs.iter().map(|t| t.name.as_str()).collect();
@@ -899,7 +908,7 @@ mod tests {
         }
     }
     fn key(shell: &str) -> Key {
-        Key { dir: std::env::temp_dir(), shell: Some(shell.into()) }
+        Key { args:vec![], dir: std::env::temp_dir(), shell: Some(shell.into()) }
     }
 
     #[test]

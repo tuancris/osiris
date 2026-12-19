@@ -12,6 +12,7 @@ mod python;
 mod remote;
 #[cfg(test)]
 pub(crate) use remote::check_dialogs;
+pub(crate) use remote::open_snapshot;
 pub(super) use remote::EXTRA;
 
 pub use notifications::NotificationsPanel;

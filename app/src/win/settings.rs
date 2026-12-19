@@ -66,7 +66,7 @@ fn native_index(native: &str) -> usize {
 
 /// Text settings: (state key, label, placeholder, page).
 const TEXTS: [(&str, &str, &str, usize); 9] = [
-    ("update.repo", "GitHub repository:", "owner/osiris", 2),
+    ("update.repo", "GitHub repository:", "tuancris/osiris", 2),
     ("editor.size", "Size:", "13", 4),
     ("editor.spacing", "Line height:", "1.7", 4),
     ("git.path", "Path to Git executable:", "git", 6),
