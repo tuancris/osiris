@@ -4,10 +4,10 @@
 
 <h1 align="center">Osiris</h1>
 
-<h3 align="center">One native IDE for your entire stack. From Python to Rust, from the first breakpoint to a team of AI agents.</h3>
+<h3 align="center">The power of a full-featured IDE. The speed of Rust. One workspace for your entire stack.</h3>
 
 <p align="center">
-  100% native · No Electron · No WebView · No JVM · No JavaScript<br>
+  Native desktop UI · Built without Electron or WebView<br>
   Windows: <b>Rust + Win32 + Direct2D</b> &nbsp;·&nbsp; macOS (in development) · <b>Rust + AppKit</b>
 </p>
 
@@ -32,11 +32,9 @@
 
 ---
 
-<p align="center">
-  <img src="docs/screenshots/workbench.png" alt="Osiris workbench" width="920">
-</p>
+**Osiris is a fast, lightweight IDE for Java, PHP, Go, TypeScript, JavaScript, Python, Rust, SQL, and more.**
 
-**Debug a Python service, change its SQL query, then review a TypeScript fix from an AI agent.** Keep the same project tree, shortcuts and Git panel throughout. Osiris brings a familiar JetBrains-style workflow to a native Windows workbench written in Rust.
+Trace a request from a TypeScript frontend to a Spring Boot controller, tune the SQL behind it, and review the changes in Git. When several tasks can run in parallel, give each AI agent its own Git worktree and review the results without leaving your workspace.
 
 [Download for Windows x64](https://github.com/tuancris/osiris/releases/latest) · [Release notes](WHATS_NEW.md) · [Report an issue](https://github.com/tuancris/osiris/issues)
 
