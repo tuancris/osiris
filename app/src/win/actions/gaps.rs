@@ -1,4 +1,4 @@
-//! Menu leaves that had no native implementation (see MENU-GAPS.md): remote development and
+//! Native menu actions for remote development and
 //! dev containers, JetBrains settings import, Settings Sync, structural search, the active
 //! editor's view toggles, LSP quick views, code generation, Rearrange Code, Safe Delete and
 //! artifact builds. The Edit menu also acts on the Project view and the Run console here

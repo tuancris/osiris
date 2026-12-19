@@ -44,3 +44,17 @@ CLAUDE.local.md
 # Local reference screenshots
 pycharm-screenshots/
 dist-phone
+
+# Python tooling
+__pycache__/
+*.pyc
+
+# Local implementation reviews
+/AUDIT-CLAUDE-*.md
+/GAP-AUDIT-*.md
+/UI-AUDIT-*.md
+/MENU-AUDIT.md
+/MENU-GAPS.md
+/NATIVE-1-6.md
+/NATIVE-7-10.md
+/NATIVE-PARITY.md
