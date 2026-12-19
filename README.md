@@ -14,8 +14,8 @@
 <p align="center">
   <a href="https://github.com/tuancris/osiris/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/tuancris/osiris?label=download&color=7c4dff&style=for-the-badge"></a>
   <img alt="Platform" src="https://img.shields.io/badge/Windows-x64-informational?style=for-the-badge">
-  <img alt="RAM" src="https://img.shields.io/badge/RAM-~30%20MB-success?style=for-the-badge">
-  <img alt="Startup" src="https://img.shields.io/badge/warm%20launch-~150%20ms-success?style=for-the-badge">
+  <img alt="RAM" src="https://img.shields.io/badge/editor%20RSS-43.5%E2%80%9345.0%20MiB-success?style=for-the-badge">
+  <img alt="Startup" src="https://img.shields.io/badge/warm%20project-255%E2%80%93304%20ms-success?style=for-the-badge">
   <img alt="Price" src="https://img.shields.io/badge/price-%240%20forever-success?style=for-the-badge">
 </p>
 
@@ -42,32 +42,51 @@
 
 ## ⚡ The numbers
 
-On one Windows laptop, the Osiris process used **26–30 MB** during an Odoo 17 session. These Task Manager observations come from separate development sessions. Project state, plugins, indexing and language servers were not controlled across runs. Treat the comparison as a field report, not a reproducible ranking.
+**Six languages, 72 launches, one Windows 11 laptop.** With a source file open, Osiris v0.2.1 used **43.5–45.0 MiB** of working memory across the six project medians. The median time to a visible project window with the requested file in its title ranged from **255 to 304 ms**.
 
-### Memory of the IDE itself
+### How quickly does the project open?
 
-| IDE | IDE process | UI runtime | **IDE total** |
+Each row compares opening the repository folder with opening the same project directly at a source file. Follow the project links to inspect the exact revisions we tested.
+
+| Language | Project | Tracked files | Folder only | Open directly at | With file |
+|---|---|---:|---:|---|---:|
+| Java | [Spring Boot · PetClinic](https://github.com/spring-projects/spring-petclinic/tree/3be767b4d6ebde5e331302c546d31a3e6884737c) | 134 | 241 ms | `OwnerController.java` | **255 ms** |
+| PHP | [Laravel app skeleton](https://github.com/laravel/laravel/tree/238e7861b16b8ee97a20488fc239e4c614e2793e) | 66 | 241 ms | `routes/web.php` | **285 ms** |
+| Go | [Gin](https://github.com/gin-gonic/gin/tree/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7) | 130 | 241 ms | `gin.go` | **268 ms** |
+| JavaScript | [Express](https://github.com/expressjs/express/tree/43fca52d28a422c8be48fd489cbd4f2d6152bab6) | 216 | 238 ms | `lib/application.js` | **284 ms** |
+| Python | [Flask](https://github.com/pallets/flask/tree/49943b5a94413a530761350f04e896f76e8d620e) | 236 | 240 ms | `src/flask/app.py` | **304 ms** |
+| Rust | [ripgrep](https://github.com/BurntSushi/ripgrep/tree/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f) | 231 | 240 ms | `crates/core/main.rs` | **286 ms** |
+
+**First launch matters.** The first PetClinic folder launch took **6.77 seconds**. We kept that observation in the raw data. The tables show medians from five subsequent launches per project and scenario. Windows caches stayed intact throughout.
+
+### How much memory does the editor use?
+
+We sampled `osiris.exe` three seconds after the window appeared. Working set measures resident memory. Private commit measures memory committed exclusively to Osiris. These metrics overlap.
+
+| Language | Project | Folder working set | Editor working set | Editor private commit |
+|---|---|---:|---:|---:|
+| Java | Spring Boot · PetClinic | 39.6 MiB | **43.9 MiB** | 26.5 MiB |
+| PHP | Laravel app skeleton | 39.5 MiB | **44.4 MiB** | 26.4 MiB |
+| Go | Gin | 39.5 MiB | **43.6 MiB** | 26.5 MiB |
+| JavaScript | Express | 39.2 MiB | **43.5 MiB** | 26.1 MiB |
+| Python | Flask | 39.5 MiB | **44.0 MiB** | 26.5 MiB |
+| Rust | ripgrep | 39.6 MiB | **45.0 MiB** | 26.7 MiB |
+
+**Test environment** · Windows 11 Pro, AMD Ryzen 5 5500U, 23.4 GiB usable RAM. Each launch used a fresh profile on a private desktop. We opened source checkouts without building or running the applications. Indexing may continue after the window appears. The figures exclude child processes such as language servers, compilers and application runtimes.
+
+[Reproduce the benchmark](docs/benchmarks/README.md) · [Folder measurements](docs/benchmarks/folder.csv) · [Editor measurements](docs/benchmarks/editor.csv) · [Python harness](packaging/windows/project_bench.py)
+
+### Odoo 17 in daily development
+
+These earlier Task Manager estimates came from separate Windows sessions with different project states, plugins and indexing activity. They give a sense of the footprint developers observed. Only Osiris was measured in the six-project benchmark above.
+
+| IDE | Main process | Additional UI processes counted | Observed IDE footprint |
 |---|---:|---:|---:|
-| PyCharm (JVM + Swing) | ~2,000 MB | inside the JVM | **~2,000 MB** |
-| Rust IDE with a WebView UI | ~150 MB | ~230 MB of WebView2 | **~380 MB** |
-| 🏆 **Osiris** | **~26–30 MB** | **0 MB — there is none** | **~30 MB** |
+| Osiris | 26–30 MB | None | **26–30 MB** |
+| Rust IDE with WebView2 | ~150 MB | ~230 MB | ~380 MB |
+| PyCharm | ~2,000 MB | Included in JVM | ~2,000 MB |
 
-```
-PyCharm   ████████████████████████████████████████████████████████████████████  ~2,000 MB
-WebView   █████████████                                                           ~380 MB
-Osiris    █                                                                        ~30 MB
-```
-
-The Python process running Odoo used about **267 MB** separately in one session. That puts the observed Osiris + Python pair around **293–297 MB**, excluding PostgreSQL, language servers and any agent processes. The WebView figure adds the observed host and renderer estimates. No separate IntelliJ IDEA benchmark was recorded.
-
-### Startup
-
-| Measurement | Osiris |
-|---|---:|
-| Warm launch to visible window (six earlier development runs) | **141–164 ms** |
-| Median | **~155 ms** |
-
-Run `python packaging/windows/launch_timing.py target/release/osiris.exe 7` to measure your own machine. The script uses a temporary profile on a private Windows desktop and measures time to a visible window. Report the first launch separately. Cold launches can take several seconds, especially during antivirus scanning. Indexing and language-server startup can continue after the window appears.
+In one session, Odoo ran in a separate Python process using about **267 MB**. Together, Osiris and Python used roughly **293–297 MB**, excluding PostgreSQL, language servers and AI agents.
 
 ## 💡 Why Osiris exists
 
@@ -132,8 +151,6 @@ A Rust backend can still carry the cost of a browser-based UI. Osiris draws its 
 | Garbage collector | Yes (JVM) | Yes (V8) | **None** |
 | Extra UI processes | — | 5–15 browser processes | **None — one process** |
 | Language | Java / Kotlin | TypeScript + native core | **Rust, end to end** |
-| Startup | seconds | must boot a browser first | **~150 ms** |
-| IDE memory (Odoo project) | ~2,000 MB | ~380 MB | **~30 MB** |
 
 How we get there:
 
