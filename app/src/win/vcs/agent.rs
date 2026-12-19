@@ -3,9 +3,9 @@
 //! and the cleanup of the reply follow OpenIDEA's `agents/commitMessage.ts`.
 
 use super::git::Res;
+use crate::compat::CommandExt;
 use std::{
     io::Write,
-    os::windows::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -109,8 +109,9 @@ pub fn message_of(reply: &str) -> String {
 fn find(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        for n in names {
-            let p = dir.join(n);
+        for &name in names {
+            let name = if cfg!(windows) { name } else { name.split_once('.').map_or(name, |(stem, _)| stem) };
+            let p = dir.join(name);
             if p.is_file() {
                 return Some(p);
             }

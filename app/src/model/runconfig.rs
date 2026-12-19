@@ -566,14 +566,16 @@ fn all_templates_persist_and_plan() {
         }
         configs.push(c);
     }
-    assert_eq!(configs.len(), 46);
+    assert_eq!(configs.len(), 46 + usize::from(cfg!(target_os = "macos")));
     save(&dir, &configs).unwrap();
     let loaded = load(Some(&dir));
     assert_eq!(loaded, configs);
     for (i, c) in loaded.iter().enumerate() {
-        // Debug-only kinds launch nothing; JUnit needs a Maven/Gradle module, Tomcat an
-        // installation and Xcode a Mac: each reports why instead of launching.
-        if super::runtypes::debug_only(&c.kind) || matches!(c.kind.as_str(), "junit" | "xcode") {
+        // Debug-only kinds and JUnit without a build module report why they cannot launch.
+        // Xcode can only produce a local launch plan on macOS.
+        if super::runtypes::debug_only(&c.kind) || c.kind == "junit"
+            || (c.kind == "xcode" && !cfg!(target_os = "macos"))
+        {
             let e = plan(&loaded, i, &dir).err().unwrap_or_else(|| panic!("{} planned", c.kind));
             assert!(!e.is_empty());
             continue;
@@ -598,7 +600,11 @@ fn run_target_and_template() {
     assert!(args.iter().any(|a| a == "python:3.12"));
     c.values.insert("$target".into(), "wsl".into());
     c.values.insert("$destination".into(), "Ubuntu".into());
-    assert_eq!(c.resolve(&dir).unwrap().0, PathBuf::from("wsl.exe"));
+    if cfg!(windows) {
+        assert_eq!(c.resolve(&dir).unwrap().0, PathBuf::from("wsl.exe"));
+    } else {
+        assert!(c.resolve(&dir).unwrap_err().contains("can't reach"));
+    }
     write(&dir, &[c.clone()], "runTemplates.json").unwrap();
     assert_eq!(read(Some(&dir), "runTemplates.json"), vec![c]);
     assert!(load(Some(&dir)).is_empty());
@@ -688,13 +694,15 @@ fn python_roots_prepend_to_pythonpath() {
     let dir = std::env::temp_dir().join(format!("osiris-roots-{}", fresh_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut v = super::runtypes::Params::new();
-    let mut env = vec![("PYTHONPATH".to_string(), r"C:\lib".to_string())];
+    let lib = dir.join("lib");
+    let mut env = vec![("PYTHONPATH".to_string(), lib.to_string_lossy().into_owned())];
     add_python_roots(&v, &dir, &mut env);
-    assert_eq!(env[0].1, r"C:\lib");
+    assert_eq!(std::env::split_paths(&env[0].1).collect::<Vec<_>>(), [lib.clone()]);
     v.insert("$contentRoots".into(), "true".into());
     add_python_roots(&v, &dir, &mut env);
-    assert_eq!(env[0].1, format!("{};C:\\lib", dir.display()));
+    let expected = [dir.clone(), lib];
+    assert_eq!(std::env::split_paths(&env[0].1).collect::<Vec<_>>(), expected);
     add_python_roots(&v, &dir, &mut env);
-    assert_eq!(env[0].1, format!("{};C:\\lib", dir.display()), "no duplicates");
+    assert_eq!(std::env::split_paths(&env[0].1).collect::<Vec<_>>(), expected, "no duplicates");
     std::fs::remove_dir_all(&dir).ok();
 }

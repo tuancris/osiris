@@ -883,7 +883,12 @@ impl Agents {
                 heights[i] = item;
             }
         }
-        let status_h = if busy(tv.task.status) || tv.task.error.is_some() { 32.0 } else { 0.0 };
+        // A failed turn can publish the same error in the transcript and in task metadata.
+        // Keep status errors that arrive without a transcript entry, such as launch failures.
+        let status_error = tv.task.error.as_deref().filter(|error| {
+            !matches!(tv.entries.last().map(Arc::as_ref), Some(AgentEntry::Error { message }) if message == *error)
+        });
+        let status_h = if busy(tv.task.status) || status_error.is_some() { 32.0 } else { 0.0 };
         let content = heights.iter().map(|entry| entry.2).sum::<f32>() + 16.0 * 2.0 + status_h;
         let max = (content - r.h).max(0.0);
         let scroll = if follow { max } else { scroll.clamp(0.0, max) };
@@ -905,7 +910,7 @@ impl Agents {
         self.session(&id).heights = heights;
         if status_h > 0.0 {
             let sr = R::new(x, y + 6.0, w, 22.0);
-            if let Some(err) = &tv.task.error {
+            if let Some(err) = status_error {
                 app.gfx.icon(ERROR, dark, sr.x, sr.y + 3.0, 16.0);
                 app.gfx.text(
                     first_line(err),

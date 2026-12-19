@@ -1,0 +1,24 @@
+[package]
+name = "osiris-win32-appkit"
+description = "The subset of the Win32 API the Osiris workbench uses, implemented on AppKit (macOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation",
+    "NSAlert", "NSApplication", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSCursor",
+    "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel",
+    "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSText", "NSTextInputClient",
+    "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "NSDragging", "NSAppearance", "NSAttributedString",
+    "NSDockTile", "NSUserInterfaceLayout", "NSWindowScripting", "NSImageRep", "NSBitmapImageRep", "NSApplicationScripting",
+    "NSStringDrawing", "NSFont", "NSPasteboardItem", "NSAlert", "NSFontDescriptor", "NSParagraphStyle", "NSUserInterfaceValidation",
+] }
+libc = "0.2"

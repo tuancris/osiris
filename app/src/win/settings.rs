@@ -95,6 +95,14 @@ const CHECKS: [(&str, &str, bool, usize); 11] = [
 const THEMES: [(&str, &str); 6] = [("light", "Islands Light"), ("dark", "Islands Dark"), ("dark-hc", "High Contrast"), ("solarized-light", "Solarized Light"), ("solarized-dark", "Solarized Dark"), ("system", "Sync with OS")];
 const FONTS: [&str; 6] = ["JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Consolas", "Fira Code", "Courier New"];
 
+#[cfg(target_os = "macos")]
+#[path = "macos/key_labels.rs"]
+mod key_labels;
+#[cfg(target_os = "macos")]
+pub(super) use key_labels::label as shortcut_label;
+#[cfg(windows)]
+pub(super) fn shortcut_label(key: &str) -> String { key.to_owned() }
+
 /// The default keymap, as shown on the Keymap page.
 pub const KEYMAP: &[(&str, &str)] = &[
     ("Search Everywhere", "Double Shift"),
@@ -524,9 +532,9 @@ impl Dialog for SettingsDialog {
             }
             3 => {
                 let q = self.search.text.to_lowercase();
-                let hint=if self.capture.is_some(){"Ctrl/Alt + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else{"Double-click a highlighted action to add a keyboard shortcut"};
+                let hint=if self.capture.is_some() && cfg!(target_os="macos") {"⌘/⌥ + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else if self.capture.is_some(){"Ctrl/Alt + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else{"Double-click a highlighted action to add a keyboard shortcut"};
                 app.ui_label(R::new(px,y,pw,24.),hint);y+=26.;
-                let rows: Vec<&(&str, &str)> = KEYMAP.iter().filter(|(a, k)| q.is_empty() || a.to_lowercase().contains(&q) || k.to_lowercase().contains(&q)).collect();
+                let rows: Vec<&(&str, &str)> = KEYMAP.iter().filter(|(a, k)| q.is_empty() || a.to_lowercase().contains(&q) || k.to_lowercase().contains(&q) || shortcut_label(k).to_lowercase().contains(&q)).collect();
                 let list = R::new(px, y, pw, body.b() - 60.0 - y);
                 app.gfx.fill_round(list, 6.0, t.island);
                 app.gfx.clip(list);
@@ -541,7 +549,12 @@ impl Dialog for SettingsDialog {
                         if self.capture==Some(idx)||app.is_hover(h){app.gfx.fill(rr,t.tree_selected);}
                         app.hit(rr,h);
                     }
-                    let key=self.bindings.iter().find(|(_,v)|v==a).map(|(key,_)|format!("{k}, {key}")).unwrap_or_else(||k.to_string());
+                    if rr.b() < list.y || ry > list.b() { continue; }
+                    let mut key = shortcut_label(k);
+                    if let Some((extra, _)) = self.bindings.iter().find(|(_,v)|v==a) {
+                        key.push_str(", ");
+                        key.push_str(&shortcut_label(extra));
+                    }
                     app.gfx.text(a, R::new(list.x + 12.0, ry, list.w * 0.55, 24.0), Font::Ui13, t.fg_strong, Align::Left);
                     app.gfx.text(&key, R::new(list.x + list.w * 0.55, ry, list.w * 0.45 - 12.0, 24.0), Font::Ui13, t.fg_muted, Align::Left);
                 }
@@ -961,7 +974,7 @@ thread_local! {
 
 /// Interpreters IDEA would offer: project virtualenvs, then those on PATH and the py launcher.
 fn create_env(root:&std::path::Path,py:&std::path::Path)->Result<PathBuf,String>{
-    use std::os::windows::process::CommandExt;
+    use crate::compat::CommandExt;
     let dir=root.join(".venv");
     std::fs::create_dir(&dir).map_err(|e|format!("Cannot create .venv: {e}"))?;
     let out=std::process::Command::new(py).args(["-I","-m","venv"]).arg(&dir).creation_flags(0x08000000).output();
@@ -1002,7 +1015,7 @@ pub fn detect_interpreters(project: Option<&std::path::Path>) -> Vec<PathBuf> {
     cmd.args(if cfg!(windows) { vec!["python", "python3"] } else { vec!["-a", "python3", "python"] });
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::compat::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
     if let Ok(o) = cmd.output() {
@@ -1016,7 +1029,7 @@ pub fn detect_interpreters(project: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::compat::CommandExt;
         if let Ok(o) = std::process::Command::new("py").arg("-0p").creation_flags(0x0800_0000).output() {
             for l in String::from_utf8_lossy(&o.stdout).lines() {
                 let l=l.trim();

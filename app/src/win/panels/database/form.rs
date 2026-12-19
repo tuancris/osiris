@@ -1193,7 +1193,7 @@ mod tests {
             match idx {
                 4 | 5 => {
                     s.jdbc_driver = "test".into();
-                    if idx == 5 { f[5].set(r"C:\qa\sample.duckdb") } else { f[9].set("jdbc:demo:local") }
+                    if idx == 5 { f[5].set(if cfg!(windows) { r"C:\qa\sample.duckdb" } else { "/tmp/qa/sample.duckdb" }) } else { f[9].set("jdbc:demo:local") }
                 }
                 15 => {
                     f[1].set("org_account");
@@ -1209,7 +1209,7 @@ mod tests {
                     );
                     f[9].set(u)
                 }
-                16 => f[5].set(r"C:\qa\sample.sqlite"),
+                16 => f[5].set(if cfg!(windows) { r"C:\qa\sample.sqlite" } else { "/tmp/qa/sample.sqlite" }),
                 _ => {
                     f[5].set("my db");
                     let u = url(&s, &f);
@@ -1237,8 +1237,8 @@ mod tests {
         let (mut form, mut f) = open(&s, 25);
         f[5].set("invalid;path");
         assert!(form.source(&s, &f).is_err());
-        f[5].set(r"C:\qa\sample.duckdb");
-        f[6].set(r"C:\qa\catalog.ducklake");
+        f[5].set(if cfg!(windows) { r"C:\qa\sample.duckdb" } else { "/tmp/qa/sample.duckdb" });
+        f[6].set(if cfg!(windows) { r"C:\qa\catalog.ducklake" } else { "/tmp/qa/catalog.ducklake" });
         f[9].set("jdbc:duckdb:custom");
         for i in 0..4 {
             form.duck = i;

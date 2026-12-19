@@ -21,7 +21,7 @@ pub enum Retry {
 enum Outcome {
     Installed(Missing),
     InstallFailed(Missing, String),
-    Built(Launch),
+    Built(Launch, Retry, Vec<String>, Vec<(String, String)>),
     BuildFailed(String, String),
     /// A Java Application / Spring Boot configuration was built: run (or debug) it now.
     Java(usize, bool, Result<JavaRun, String>),
@@ -136,12 +136,29 @@ impl App {
         self.flash(if started { "Building…" } else { "Another build is running" });
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn debug_swift_package(&mut self, index: usize, cwd: PathBuf, product: String, args: Vec<String>, env: Vec<(String, String)>) {
+        let label = format!("Building {product}");
+        let started = spawn(self, label.clone(), move |progress| {
+            match build_swift_product(&cwd, &product, &env, progress) {
+                Ok(program) => Outcome::Built(
+                    Launch { program, cwd, java: JavaProject::default() },
+                    Retry::Config(index),
+                    args,
+                    env,
+                ),
+                Err(error) => Outcome::BuildFailed(label, error),
+            }
+        });
+        self.flash(if started { "Building for debugging…" } else { "Another debugger job is running" });
+    }
+
     /// Builds `file` with debug info, then debugs the result. `false` when `file` needs no build.
     pub fn build_then_debug(&mut self, file: &Path, project: &Path) -> bool {
         let Some(job) = build_job(file, project) else { return false };
         let label = format!("Building {}", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
         let started = spawn(self, label.clone(), move |p| match job.run(p) {
-            Ok(l) => Outcome::Built(l),
+            Ok(l) => Outcome::Built(l, Retry::Current, vec![], vec![]),
             Err(e) => Outcome::BuildFailed(label, e),
         });
         self.flash(if started { "Building for debugging…" } else { "Another debugger job is running" });
@@ -175,15 +192,14 @@ pub fn poll(app: &mut App) {
                     vec![("Retry".into(), Action::Cmd(install_cmd(m.tool)))],
                 );
             }
-            Outcome::Built(l) => {
-                
+            Outcome::Built(l, retry, args, env) => {
                 let bps = app.ide.breakpoints.clone();
-                match Dap::compiled_with(&l.program, &[], &[], &l.cwd, bps, app.notify(), &l.java) {
+                match Dap::compiled_with(&l.program, &args, &env, &l.cwd, bps, app.notify(), &l.java) {
                     Ok(d) => {
                         app.install_debug(d);
                         app.bottom_tool = Some(Tool::Debug);
                     }
-                    Err(e) => app.debug_failed(e, Retry::Current),
+                    Err(e) => app.debug_failed(e, retry),
                 }
             }
             Outcome::BuildFailed(label, log) => {
@@ -257,7 +273,7 @@ pub fn build_job(file: &Path, project: &Path) -> Option<BuildJob> {
 fn quiet(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::compat::CommandExt;
         c.creation_flags(0x0800_0000);
     }
     c.stdin(Stdio::null())
@@ -298,6 +314,21 @@ fn run(c: &mut Command, progress: &(dyn Fn(String) + Sync)) -> Result<String, St
     Err(lines[start..].join("\n"))
 }
 
+#[cfg(target_os = "macos")]
+fn build_swift_product(cwd: &Path, product: &str, env: &[(String, String)], progress: &(dyn Fn(String) + Sync)) -> Result<PathBuf, String> {
+    let mut build = Command::new("swift");
+    build.current_dir(cwd).envs(env.iter().map(|(key, value)| (key, value)));
+    run(build.args(["build", "--product", product]), progress)?;
+    let mut path = Command::new("swift");
+    path.current_dir(cwd).envs(env.iter().map(|(key, value)| (key, value)));
+    let bin_dir = run(path.args(["build", "--show-bin-path"]), progress)?;
+    let program = Path::new(bin_dir.trim()).join(product);
+    if !crate::model::dap::is_native_program(&program) {
+        return Err(format!("Swift did not build an executable at {}", program.display()));
+    }
+    Ok(program)
+}
+
 fn debug_dir() -> PathBuf {
     let d = std::env::temp_dir().join("osiris-debug");
     let _ = std::fs::create_dir_all(&d);
@@ -330,13 +361,15 @@ impl BuildJob {
             }
             BuildJob::Cc { compiler, file, cwd } => {
                 let exe = debug_dir().join(format!("{}{}", stem(file), std::env::consts::EXE_SUFFIX));
-                run(Command::new(compiler).args(["-g", "-O0", "-o"]).arg(&exe).arg(file), progress)?;
+                run(Command::new(compiler).current_dir(cwd).args(["-g", "-O0", "-o"]).arg(&exe).arg(file), progress)?;
                 Ok(plain(exe, cwd))
             }
             BuildJob::Maven { dir, file } => {
                 let cp_file = debug_dir().join(format!("maven-cp-{}.txt", std::process::id()));
+                let wrapper = dir.join(if cfg!(windows) { "mvnw.cmd" } else { "mvnw" });
+                let maven = if wrapper.is_file() { wrapper } else { tool("mvn") };
                 run(
-                    Command::new(tool("mvn"))
+                    Command::new(maven)
                         .args(["-q", "-B", "-DskipTests", "test-compile", "dependency:build-classpath", "-Dmdep.includeScope=test"])
                         .arg(format!("-Dmdep.outputFile={}", cp_file.display()))
                         .current_dir(dir),
@@ -481,7 +514,7 @@ pub fn java_build(module: &Path, project: &Path, test: bool, main: &str, progres
             }
             text.extend(files.iter().map(|f| quote(f)));
             std::fs::write(&args, text.join("\n")).map_err(|e| e.to_string())?;
-            let javac = crate::model::run::sdk_path(project,"java").map(|p|p.with_file_name("javac.exe")).map_or_else(||adapters::java("javac"),Ok).map_err(|e| e.to_string())?;
+            let javac = crate::model::run::sdk_path(project,"java").map(|p|p.with_file_name(if cfg!(windows) { "javac.exe" } else { "javac" })).map_or_else(||adapters::java("javac"),Ok).map_err(|e| e.to_string())?;
             let r = run(Command::new(javac).arg(format!("@{}", args.display())).current_dir(module), progress);
             let _ = std::fs::remove_file(&args);
             r?;
@@ -621,4 +654,63 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
         assert!(has_debug, "no PDB next to the executable");
     }
+}
+
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires the Swift and LLDB toolchains"]
+fn swift_package_build_run_debug() {
+    use crate::model::dap::Event;
+    use crate::model::run::{Runner, Stream};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::Builder::new().prefix("osiris swift qa ").tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut init = Command::new("swift");
+    run(init.current_dir(&root).args(["package", "init", "--type", "executable", "--name", "Qa"]), &|_| {}).unwrap();
+    let source = root.join("Sources/main.swift");
+    let source = if source.is_file() { source } else { root.join("Sources/Qa/main.swift") };
+    std::fs::write(&source, "import Foundation\nlet answer = 41\nprint(answer + 1, CommandLine.arguments[1], ProcessInfo.processInfo.environment[\"OSIRIS_SWIFT_TEST\"]!)\n").unwrap();
+
+    let config = crate::model::runconfig::RunConfig {
+        kind: "swiftpm".into(),
+        values: [("product".into(), "Qa".into()), ("arguments".into(), "'two words'".into())].into(),
+        env: "OSIRIS_SWIFT_TEST=ok".into(),
+        ..Default::default()
+    };
+    let (swift, args, cwd, env) = config.launch(&root).unwrap();
+    let notify: crate::model::run::Notify = Arc::new(|| {});
+    let runner = Runner::new();
+    runner.launch("Swift".into(), vec![("Swift".into(), (swift, args.clone(), cwd.clone(), env.clone()))], false, notify.clone());
+    let start = Instant::now();
+    while runner.is_running() && start.elapsed() < Duration::from_secs(45) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!runner.is_running());
+    {
+        let console = runner.console.lock();
+        let lines: Vec<_> = console.lines.iter().map(|(_, line)| line.as_str()).collect();
+        assert!(console.lines.iter().any(|(stream, line)| matches!(stream, Stream::Out) && line.ends_with("42 two words ok")), "{lines:?}");
+    }
+
+    let program = build_swift_product(&cwd, "Qa", &env, &|line| eprintln!("{line}")).unwrap();
+    let mut dap = Dap::compiled(&program, &args[3..], &env, &cwd, BTreeMap::from([(source.clone(), BTreeSet::from([2]))]), notify).unwrap();
+    let start = Instant::now();
+    let mut stopped = false;
+    while dap.is_active() && start.elapsed() < Duration::from_secs(30) {
+        for event in dap.poll() {
+            eprintln!("{event:?}");
+            if let Event::Stopped { path, line } = event {
+                assert_eq!((path.as_deref(), line), (Some(source.as_path()), 2));
+                stopped = true;
+                dap.resume();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(stopped && !dap.is_active());
+    assert!(dap.console.lock().lines.iter().any(|(_, line)| line.contains("42 two words ok")));
 }

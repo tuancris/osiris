@@ -204,10 +204,13 @@ pub(crate) fn short_path(_: &Path) -> Option<String> {
 }
 
 /// php-debug only listens; without Xdebug loaded the script runs straight through.
-fn check_php_xdebug() -> std::io::Result<()> {
-    let php = super::adapters::php()?;
-    let out = quiet(&mut std::process::Command::new(&php)).arg("-m").output()?;
-    if String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("xdebug") {
+fn check_php_xdebug(php: &Path, cwd: &Path, env: &[(String, String)]) -> std::io::Result<()> {
+    let out = quiet(&mut std::process::Command::new(php))
+        .current_dir(cwd)
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .arg("-m")
+        .output()?;
+    if out.status.success() && String::from_utf8_lossy(&out.stdout).lines().any(|line| line.eq_ignore_ascii_case("xdebug")) {
         return Ok(());
     }
     Err(std::io::Error::other(format!(
@@ -228,6 +231,28 @@ fn check_ruby_debug(ruby: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     Err(std::io::Error::other("Ruby's debug gem is missing. Run: gem install debug"))
+}
+
+/// Whether a Run configuration can launch this absolute path with a native debugger.
+pub fn is_native_program(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    if cfg!(windows) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return !name.eq_ignore_ascii_case("dotnet.exe") && name.to_ascii_lowercase().ends_with(".exe");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0) {
+            return false;
+        }
+    }
+    use std::io::Read;
+    let mut magic = [0_u8; 4];
+    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut magic)).is_ok()
+        && matches!(u32::from_be_bytes(magic), 0xfeedface | 0xcefaedfe | 0xfeedfacf | 0xcffaedfe | 0xcafebabe | 0xbebafeca | 0xcafebabf | 0xbfbafeca)
 }
 
 impl Dap {
@@ -336,16 +361,25 @@ impl Dap {
                 ad::java_bridge()?;
                 ("java", bridge_java(cwd).map_or_else(||ad::java("java"),Ok)?)
             }
-            "exe" => ("lldb", ad::codelldb()?),
+            "exe" if cfg!(windows) => ("lldb", ad::codelldb()?),
             "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => {
                 ad::js_debug()?;
                 ("pwa-node", super::run::sdk_path(cwd,"node").map_or_else(ad::node,Ok)?)
             }
+            #[cfg(target_os = "macos")]
+            _ if is_native_program(program) => match ad::lldb_dap() {
+                Some(exe) => ("lldb-dap", exe),
+                None => ("lldb", ad::codelldb()?),
+            },
             _ => return Err(std::io::Error::other("Unsupported debug target")),
         };
-        if id == "php" {
-            check_php_xdebug()?;
-        }
+        let php = if id == "php" {
+            let php = ad::php()?;
+            check_php_xdebug(&php, cwd, env)?;
+            Some(php)
+        } else {
+            None
+        };
         if id == "rdbg" {
             check_ruby_debug(&exe)?;
         }
@@ -403,6 +437,7 @@ impl Dap {
             }
             "go" => Wire::delve(&exe, cwd, notify),
             "lldb" => Wire::native(&exe, cwd, notify),
+            "lldb-dap" => Wire::spawn(&exe, &[], cwd, &[], notify),
             "pwa-node" => Wire::spawn(
                 &exe,
                 &[ad::js_debug()?.display().to_string(), "0".into(), "127.0.0.1".into()],
@@ -429,7 +464,8 @@ impl Dap {
             let line = args.iter().map(|a| if a.is_empty() || a.contains([' ', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.clone() }).collect::<Vec<_>>().join(" ");
             launch = json!({"name":"Osiris","type":"java","request":"launch","mainClass":main,"args":line,"cwd":cwd,"classPaths":class_paths,"console":"internalConsole","stopOnEntry":false});
         }
-        if id == "php" {
+        if let Some(php) = php {
+            launch["runtimeExecutable"] = json!(php);
             launch["port"] = json!(0);
             launch["hostname"] = json!("127.0.0.1");
             launch["runtimeArgs"] = json!(["-dxdebug.start_with_request=yes", "-dxdebug.client_host=127.0.0.1"]);
@@ -912,6 +948,7 @@ impl Dap {
     fn to_debuggee(&self, path: &Path) -> PathBuf {
         match &self.path_map {
             Some((real, seen)) => path.strip_prefix(real).map(|rel| seen.join(rel)).unwrap_or_else(|_| path.to_path_buf()),
+            None if self.launch["type"] == "lldb-dap" => path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
             None => path.to_path_buf(),
         }
     }
@@ -1493,13 +1530,11 @@ fn compiled_breakpoints() {
 }
 #[cfg(test)]
 #[test]
-#[ignore = "requires compiled C/C++/Rust fixtures and CodeLLDB"]
+#[ignore = "requires compiled C/C++/Rust fixtures and LLDB DAP or CodeLLDB"]
 fn native_breakpoints() {
     let root = PathBuf::from(std::env::var_os("OSIRIS_DAP_FIXTURES").unwrap());
-    for (file, program, line) in
-        [("ctest.c", "ctest.exe", 3), ("cpptest.cpp", "cpptest.exe", 3), ("probe.rs", "probe.exe", 2)]
-    {
-        probe(&root, file, program, line);
+    for (file, program, line) in [("ctest.c", "ctest", 3), ("cpptest.cpp", "cpptest", 3), ("probe.rs", "probe", 2)] {
+        probe(&root, file, &format!("{program}{}", std::env::consts::EXE_SUFFIX), line);
     }
 }
 #[cfg(test)]
@@ -1575,6 +1610,7 @@ fn ruby_breakpoint() {
 /// Installs each adapter through the same code the Install button runs (into `OSIRIS_DATA`),
 /// builds what needs building and debugs every language: breakpoint, watch 41, step, watch 42,
 /// run to the end. Runtimes (node, go, dotnet, ruby, php + Xdebug, clang, JDK, Python) on PATH.
+#[cfg(windows)]
 #[test]
 #[ignore = "end-to-end: downloads adapters into OSIRIS_DATA; needs every runtime on PATH"]
 fn e2e_install_and_debug_every_language() {
@@ -1747,6 +1783,8 @@ fn e2e_attach_every_kind() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("fixtures").join("osiris-dap");
     let root = std::env::temp_dir().join(format!("osiris-attach-{}", std::process::id())).join("dự án thử");
     copy_dir(&src, &root);
+    // Delve publishes the real source path, including macOS's /private prefix.
+    let root = root.canonicalize().unwrap();
     let only = std::env::var("OSIRIS_E2E_ONLY").unwrap_or_default();
     let wanted = |k: &str| only.is_empty() || only.split(',').any(|o| o == k);
     let python = PathBuf::from(std::env::var("OSIRIS_E2E_PYTHON").unwrap_or_else(|_| "python".into()));
@@ -1923,6 +1961,7 @@ fn e2e_browser_debug() {
     assert_eq!(stops, 2, "{:?}", d.wire.last_stderr());
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "end-to-end: needs javac/java, and mvn on PATH for the Maven module"]
 fn e2e_java_application_build_run_debug() {

@@ -1,6 +1,6 @@
 use super::*;
 use ide_agent::AgentCliInstallResult;
-use std::os::windows::process::CommandExt;
+use crate::compat::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -74,6 +74,11 @@ impl Hub {
             }
             hidden(cmd, &self.cancel)
         };
+        // Keep an authenticated CLI session and only open the browser on request
+        // when the CLI says authentication is required.
+        if run(&status)? {
+            return Ok("Signed in (verified by CLI).".into());
+        }
         if !run(&login)? {
             return Err("Browser sign-in cancelled or unavailable. Try the CLI in Terminal.".into());
         }
@@ -149,6 +154,12 @@ fn hidden(mut cmd: Command, cancel: &ide_core::CancellationToken) -> Result<bool
     }
 }
 
+#[cfg(target_os = "macos")]
+fn private_node(_root: &Path, _cancel: &ide_core::CancellationToken) -> Result<(), String> {
+    Err("Install Node.js with npm first.".into())
+}
+
+#[cfg(windows)]
 fn private_node(root: &Path, cancel: &ide_core::CancellationToken) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     if !cfg!(target_arch = "x86_64") {
@@ -208,8 +219,9 @@ mod tests {
     #[test]
     fn hidden_process_checks_exit_code() {
         for n in [0, 1] {
-            let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/d", "/c", &format!("exit {n}")]);
+            let mut cmd = Command::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
+            if cfg!(windows) { cmd.arg("/d"); }
+            cmd.args([if cfg!(windows) { "/c" } else { "-c" }, &format!("exit {n}")]);
             assert_eq!(hidden(cmd, &ide_core::CancellationToken::new()).unwrap(), n == 0);
         }
     }

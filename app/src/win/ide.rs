@@ -52,7 +52,7 @@ pub fn git(dir: &Path, args: &[&str]) -> (bool, Vec<String>) {
     cmd.args(args).current_dir(dir);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::compat::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     match cmd.output() {

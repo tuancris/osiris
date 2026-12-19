@@ -2,11 +2,13 @@
 //! repository). A check runs shortly after startup and every 6 hours while Osiris runs
 //! (when "Check for updates automatically" is on); a newer release is announced with
 //! "Update and Restart", "Release Notes" and "Skip this version". Update and Restart
-//! downloads the `Osiris-*-windows-x64-setup.exe` asset in the background (verified
-//! against the asset's sha256 digest when GitHub reports one), saves the editors and
-//! runs the installer with `/S /UPDATE`: it waits for Osiris to exit, replaces the files
-//! and starts Osiris again (packaging/windows/osiris.nsi). HTTP goes through WinHTTP,
-//! so no TLS stack is linked into the binary.
+//! verifies the GitHub digest before launching NSIS on Windows or staging a
+//! replacement bundle beside the running application on macOS.
+#[cfg(target_os = "macos")]
+#[path = "macos/updater.rs"]
+mod updater;
+#[cfg(target_os = "macos")]
+pub(super) fn discard_staged() { updater::discard(); }
 
 use super::app::App;
 use super::menu::Action;
@@ -93,7 +95,7 @@ pub fn check(app: &mut App, manual: bool) {
     if manual {
         app.flash("Checking for updates…");
     }
-    let notify = app.notify();
+    let notify = update_waker(app);
     let repo = repo();
     std::thread::spawn(move || {
         *RESULT.lock() = Some((run_check(&repo), manual));
@@ -109,13 +111,29 @@ fn run_check(repo: &str) -> Outcome {
     }
 }
 
+// The first macOS project can close while a check is running. Resolve the
+// main window at delivery time so the remaining project still gets updates.
+fn update_waker(app: &App) -> crate::model::run::Notify {
+    #[cfg(windows)]
+    return app.notify();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        std::sync::Arc::new(|| unsafe {
+            use windows::Win32::{Foundation::{WPARAM, LPARAM}, UI::WindowsAndMessaging::PostMessageW};
+            let _ = PostMessageW(None, super::WM_RUN_OUTPUT, WPARAM(0), LPARAM(0));
+        })
+    }
+}
+
 /// Startup: the What's New page of a new version, then the automatic checks (first after
 /// a short delay, then every 6 hours), all off the UI thread.
 pub fn auto_check(app: &mut App) {
     super::whatsnew::after_start(app);
-    let notify = app.notify();
+    let notify = update_waker(app);
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
+        #[cfg(windows)]
         clean_downloads();
         loop {
             if auto_enabled() {
@@ -159,7 +177,8 @@ pub fn poll(app: &mut App) {
             *ANNOUNCED.lock() = Some(rel.version.clone());
             let mut actions = Vec::new();
             if rel.asset.is_some() {
-                actions.push(("Update and Restart".to_string(), Action::Cmd("update.install")));
+                let label = "Update and Restart";
+                actions.push((label.to_string(), Action::Cmd("update.install")));
             }
             actions.push(("Release Notes".to_string(), Action::Cmd("update.notes")));
             actions.push(("Skip this version".to_string(), Action::Cmd("update.skip")));
@@ -235,11 +254,13 @@ pub fn open_url(url: &str) {
     }
 }
 
+#[cfg(windows)]
 fn download_dir() -> PathBuf {
     std::env::temp_dir().join("Osiris-update")
 }
 
 /// Installers of earlier updates (the running installer may still hold the newest one).
+#[cfg(windows)]
 fn clean_downloads() {
     if let Ok(dir) = std::fs::read_dir(download_dir()) {
         for e in dir.flatten() {
@@ -267,9 +288,9 @@ pub fn install(app: &mut App) {
     let title = format!("Downloading Osiris {}", rel.version);
     app.notice(title.clone(), progress_text(0, Some(asset.size)), 0, vec![("Cancel".into(), Action::Cmd("update.cancel"))]);
     *DL_NOTICE.lock() = Some((app.notices.len() - 1, title));
-    let notify = app.notify();
+    let notify = update_waker(app);
     std::thread::spawn(move || {
-        let r = download(&asset, &notify).map(|p| (rel.version.clone(), p));
+        let r = download(&asset, &rel.version, &notify).map(|p| (rel.version.clone(), p));
         *DOWNLOADED.lock() = Some(r);
         DOWNLOADING.store(false, Ordering::Release);
         notify();
@@ -280,7 +301,7 @@ pub fn cancel() {
     CANCEL.store(true, Ordering::Release);
 }
 
-fn download(asset: &Asset, notify: &crate::model::run::Notify) -> Result<PathBuf, String> {
+fn download(asset: &Asset, _version: &str, notify: &crate::model::run::Notify) -> Result<PathBuf, String> {
     let mut last = Instant::now() - Duration::from_secs(1);
     let mut on_progress = |done: u64, total: Option<u64>| {
         if last.elapsed() >= Duration::from_millis(200) {
@@ -290,6 +311,10 @@ fn download(asset: &Asset, notify: &crate::model::run::Notify) -> Result<PathBuf
         }
         !CANCEL.load(Ordering::Acquire)
     };
+    #[cfg(target_os = "macos")]
+    return updater::download(asset, _version, &mut on_progress);
+    #[cfg(windows)]
+    {
     let (status, bytes) = fetch(&asset.url, "application/octet-stream", &mut on_progress)?;
     if !(200..300).contains(&status) {
         return Err(format!("HTTP {status}"));
@@ -303,16 +328,23 @@ fn download(asset: &Asset, notify: &crate::model::run::Notify) -> Result<PathBuf
     let _ = std::fs::remove_file(&dest);
     std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
     Ok(dest)
+    }
 }
 
 /// Checks a downloaded installer: a Windows executable of the announced size whose
 /// sha256 matches the digest GitHub published for the asset.
+#[cfg(any(windows, test))]
 pub fn verify(bytes: &[u8], asset: &Asset) -> Result<(), String> {
     if asset.size > 0 && bytes.len() as u64 != asset.size {
         return Err(format!("the download is incomplete ({} of {} bytes)", bytes.len(), asset.size));
     }
-    if bytes.len() < 2 || &bytes[..2] != b"MZ" {
+    if cfg!(windows) && !bytes.starts_with(b"MZ") {
         return Err("the download is not a Windows installer".into());
+    }
+    if cfg!(target_os = "macos")
+        && !bytes.len().checked_sub(512).is_some_and(|offset| bytes[offset..].starts_with(b"koly"))
+    {
+        return Err("the download is not a macOS disk image".into());
     }
     if asset.sha256.is_none(){return Err("No SHA-256 digest published for this installer".into())}
     if let Some(expected) = &asset.sha256 {
@@ -365,27 +397,54 @@ pub fn restart(app: &mut App) {
 
 /// Saves the editors and starts the installer. Returns true when Osiris should exit.
 fn finish(app: &mut App) -> bool {
-    let Some((version, path)) = READY.lock().clone() else { return false };
-    if !ready_to_quit(app) {
-        app.notice(
-            format!("Osiris {version} is ready to install"),
-            "Restart when your work is saved.",
-            0,
-            vec![("Restart and Update".into(), Action::Cmd("update.restart"))],
-        );
-        return false;
+    let Some((version, _path)) = READY.lock().clone() else { return false };
+    #[cfg(target_os = "macos")]
+    {
+        if !super::workspaces::single_window() || app.docs.iter().any(|d|
+            d.page.is_none() && d.doc.path.is_none() && d.doc.dirty()) {
+            app.notice(format!("Osiris {version} is ready"), "Save untitled files and close other project windows first.", 0,
+                vec![("Restart and Update".into(), Action::Cmd("update.restart"))]);
+            return false;
+        }
+        true
     }
-    // /S: silent; /UPDATE: wait for Osiris to exit, then start it again (osiris.nsi).
-    match std::process::Command::new(&path).args(["/S", "/UPDATE"]).spawn() {
-        Ok(_) => true,
-        Err(e) => {
-            app.notice("Cannot start the installer", e.to_string(), 2, vec![]);
-            false
+    #[cfg(windows)]
+    {
+        if !ready_to_quit(app) {
+            app.notice(
+                format!("Osiris {version} is ready to install"),
+                "Restart when your work is saved.",
+                0,
+                vec![("Restart and Update".into(), Action::Cmd("update.restart"))],
+            );
+            return false;
+        }
+        // /S: silent; /UPDATE: wait for Osiris to exit, then start it again (osiris.nsi).
+        match std::process::Command::new(&_path).args(["/S", "/UPDATE"]).spawn() {
+            Ok(_) => true,
+            Err(e) => {
+                app.notice("Cannot start the installer", e.to_string(), 2, vec![]);
+                false
+            }
         }
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn launch_after_save(app: &mut App) -> bool {
+    let mut ready = READY.lock();
+    let Some((_, path)) = ready.as_ref() else {return false};
+    if !super::workspaces::single_window() || app.docs.iter().any(|d| d.page.is_none() && d.doc.dirty()) {
+        return false;
+    }
+    match updater::replace(path) {
+        Ok(()) => { *ready = None; true }
+        Err(e) => { app.notice("Update postponed", e, 2, vec![("Retry".into(), Action::Cmd("update.restart"))]); false }
+    }
+}
+
 /// Saves every editor; asks before dropping new files that were never saved.
+#[cfg(windows)]
 fn ready_to_quit(app: &mut App) -> bool {
     app.save_all();
     let failed: Vec<String> = app.docs.iter().filter(|d| d.page.is_none() && d.doc.path.is_some() && d.doc.dirty()).map(|d| d.doc.title()).collect();
@@ -421,8 +480,9 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 /// Whether an asset is the Windows installer (`Osiris-<version>-windows-x64-setup.exe`).
 pub fn is_installer(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    let (head, tail) = ("osiris-", "-windows-x64-setup.exe");
-    n.len() > head.len() + tail.len() && n.starts_with(head) && n.ends_with(tail)
+    let tail = if cfg!(windows) { "-windows-x64-setup.exe" } else { "-macos-universal.dmg" };
+    let head = "osiris-";
+    !n.contains(['/', '\\', ':']) && n.len() > head.len() + tail.len() && n.starts_with(head) && n.ends_with(tail)
 }
 
 /// The installer among a release's assets.
@@ -493,6 +553,16 @@ pub fn release_of(version: &str) -> Result<Release, String> {
 /// A blocking HTTPS GET through WinHTTP (follows redirects): (status, body). `progress`
 /// gets (bytes read, Content-Length) and stops the transfer by returning false.
 fn fetch(url: &str, accept: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<(u32, Vec<u8>), String> {
+    let mut out = Vec::new();
+    let status = fetch_into(url, accept, &mut |bytes,total| {
+        out.extend_from_slice(bytes);
+        if !progress(out.len() as u64,total) { return Err("cancelled".into()); }
+        Ok(())
+    })?;
+    Ok((status,out))
+}
+
+fn fetch_into(url: &str, accept: &str, sink: &mut dyn FnMut(&[u8], Option<u64>) -> Result<(),String>) -> Result<u32,String> {
     let rest = url.strip_prefix("https://").ok_or("only https URLs are supported")?;
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     unsafe {
@@ -523,26 +593,20 @@ fn fetch(url: &str, accept: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> 
         };
         let status = number(WINHTTP_QUERY_STATUS_CODE).unwrap_or(0);
         let total = number(WINHTTP_QUERY_CONTENT_LENGTH).map(u64::from);
-        let mut out = Vec::with_capacity(total.unwrap_or(0).min(256 << 20) as usize);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut received = 0u64;
         loop {
             let mut avail = 0u32;
             WinHttpQueryDataAvailable(guard_r.0, &mut avail).map_err(|e| e.message())?;
-            if avail == 0 {
-                break;
-            }
-            let start = out.len();
-            out.resize(start + avail as usize, 0);
+            if avail == 0 { break; }
             let mut read = 0u32;
-            WinHttpReadData(guard_r.0, out[start..].as_mut_ptr() as *mut _, avail, &mut read).map_err(|e| e.message())?;
-            out.truncate(start + read as usize);
-            if out.len() > 512 * 1024 * 1024 {
-                return Err("response too large".into());
-            }
-            if !progress(out.len() as u64, total) {
-                return Err("cancelled".into());
-            }
+            WinHttpReadData(guard_r.0, buf.as_mut_ptr().cast(), avail.min(buf.len() as u32), &mut read).map_err(|e| e.message())?;
+            if read == 0 { break; }
+            received += u64::from(read);
+            if received > 512 * 1024 * 1024 { return Err("response too large".into()); }
+            sink(&buf[..read as usize], total)?;
         }
-        Ok((status, out))
+        Ok(status)
     }
 }
 
@@ -566,6 +630,47 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[ignore = "requires GitHub connectivity"]
+    fn live_github_release() {
+        let rel = latest(DEFAULT_REPO).unwrap();
+        assert!(!rel.version.is_empty());
+        assert!(rel.page.starts_with("https://github.com/tuancris/osiris/releases/"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "run alone with an isolated OSIRIS_DATA_DIR"]
+    fn mac_release_notification() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        assert!(std::env::var_os("OSIRIS_DATA_DIR").is_some());
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Update"), WS_POPUP, 0, 0, 1440, 900, None, None, None, None) }.unwrap();
+        let mut app = App::new(h, super::super::gfx::Gfx::new(h, 96.).unwrap(), true);
+        let rel = parse_release(&json!({
+            "tag_name":"v9.9.9", "body":"New editor tools", "assets":[
+                {"name":"Osiris-9.9.9-macos-universal.dmg","browser_download_url":"https://example.test/update.dmg"}
+            ]
+        })).unwrap();
+        for manual in [false, false, true] {
+            *RESULT.lock() = Some((Outcome::Newer(rel.clone()), manual));
+            poll(&mut app);
+        }
+        assert_eq!(app.notices.len(), 2);
+        let notice = &app.notices[0];
+        assert!(notice.title.contains("9.9.9"));
+        assert_eq!(notice.actions[0].0, "Update and Restart");
+        assert_eq!(notice.actions[1].0, "Release Notes");
+        assert_eq!(notice.actions[2].0, "Skip this version");
+        crate::state::set("update.last_run", "0.2.1");
+        super::super::whatsnew::after_start(&mut app);
+        assert_eq!(super::super::whatsnew::active(&app).unwrap(), format!("whatsnew:{}",env!("CARGO_PKG_VERSION")));
+        app.docs.clear();
+        super::super::whatsnew::after_start(&mut app);
+        assert!(app.docs.is_empty());
+        unsafe { let _ = DestroyWindow(h); }
+    }
+
+    #[test]
     fn compares_versions() {
         assert!(newer("v0.2.0", "0.1.59"));
         assert!(newer("0.1.60", "0.1.59"));
@@ -586,6 +691,7 @@ mod tests {
         assert_eq!(normalize_repo("own er/x"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn picks_the_windows_installer() {
         let hex = "ab".repeat(32);
@@ -606,6 +712,24 @@ mod tests {
         assert_eq!(pick_asset(&[json!({"name": "Osiris-0.2.0-windows-x64-setup.exe", "browser_download_url": "https://x"})]).unwrap().sha256, None);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn selects_and_checks_a_mac_disk_image() {
+        use sha2::{Digest, Sha256};
+        let mut bytes = vec![0; 528];
+        bytes[16..20].copy_from_slice(b"koly");
+        let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+        let asset = pick_asset(&[
+            json!({"name": "Osiris-1-windows-x64-setup.exe", "browser_download_url": "https://example.test/osiris.exe"}),
+            json!({"name": "Osiris-1-macos-universal.dmg", "browser_download_url": "https://example.test/osiris.dmg",
+                "size": bytes.len(), "digest": digest}),
+        ]).unwrap();
+        assert!(asset.url.ends_with(".dmg"));
+        assert!(verify(&bytes, &asset).is_ok());
+        bytes[0] = 1;
+        assert!(verify(&bytes, &asset).is_err());
+    }
+
     #[test]
     fn parses_digests() {
         let hex = "0123456789abcdef".repeat(4);
@@ -616,6 +740,7 @@ mod tests {
         assert_eq!(parse_digest(&hex), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn verifies_downloads() {
         use sha2::Digest;
@@ -643,7 +768,7 @@ mod tests {
         let r = parse_release(&v).unwrap();
         assert_eq!(r.version, "0.2.0");
         assert_eq!(r.notes, "## Highlights\n- **Native** UI\n");
-        assert!(r.asset.is_some());
+        assert_eq!(r.asset.is_some(), cfg!(windows));
         assert!(parse_release(&json!({"message": "Not Found"})).is_err());
         assert!(parse_release(&json!({"tag_name": ""})).is_err());
     }

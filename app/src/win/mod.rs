@@ -11,6 +11,7 @@ mod dialogs;
 mod find;
 mod refactor;
 mod diff;
+#[cfg_attr(target_os = "macos", path = "macos/gfx.rs")]
 mod gfx;
 mod ide;
 mod input;
@@ -18,6 +19,7 @@ mod menu;
 mod paint;
 mod panel;
 mod panels;
+#[cfg_attr(target_os = "macos", path = "macos/prewarm.rs")]
 mod prewarm;
 mod runconfigs;
 mod runchooser;
@@ -26,7 +28,9 @@ mod settings;
 mod ssh;
 mod deploy;
 mod macros;
+#[cfg_attr(target_os = "macos", path = "macos/single.rs")]
 mod single;
+#[cfg_attr(target_os = "macos", path = "macos/sys.rs")]
 mod sys;
 mod tools;
 mod ui;
@@ -53,21 +57,31 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+#[cfg(windows)]
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
+
+#[cfg(target_os = "macos")]
+mod workspaces;
 
 const TIMER_CARET: usize = 1;
 const TIMER_HIGHLIGHT: usize = 2;
 const ICO: &[u8] = include_bytes!("../../../assets/osiris.ico");
 
 pub(super) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+    #[cfg(windows)]
+    return APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)));
+    #[cfg(target_os = "macos")]
+    workspaces::app().and_then(|app| app.state.try_borrow_mut().ok().map(|mut a| f(&mut a)))
 }
 
 /// Read access while the app may already be borrowed mutably (dialog constructors).
 pub(super) fn with_app_ref<R>(f: impl FnOnce(&App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(f)))
+    #[cfg(windows)]
+    return APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(f)));
+    #[cfg(target_os = "macos")]
+    workspaces::app().and_then(|app| app.state.try_borrow().ok().map(|a| f(&a)))
 }
 
 thread_local! {
@@ -128,7 +142,7 @@ pub fn run(initial: Option<PathBuf>) {
     }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap_or_default().into();
         // System metrics give DPI-correct sizes (e.g. 40/20 px at 125%), so the taskbar
         // and title bar get a crisp bitmap instead of a scaled 32/16 one.
         let big = sys::icon_from_ico(ICO, GetSystemMetrics(SM_CXICON).max(32)).unwrap_or_default();
@@ -145,6 +159,22 @@ pub fn run(initial: Option<PathBuf>) {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        let hint = std::env::args_os().nth(2).map(PathBuf::from).filter(|p| p.is_dir());
+        create_workbench(initial, hint, true).expect("Create workbench");
+
+        prewarm::ensure();
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).into() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+pub(super) fn create_workbench(initial: Option<PathBuf>, hint: Option<PathBuf>, startup: bool) -> windows::core::Result<()> {
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap_or_default().into();
         let (x, y, cw, ch) = crate::state::window_rect().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT, 1280, 820));
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -160,22 +190,27 @@ pub fn run(initial: Option<PathBuf>) {
             Some(hinst),
             None,
         )
-        .expect("CreateWindowExW");
+        ?;
         // The taskbar asks the window first (WM_GETICON). Without this it falls back to the
         // shell's cached icon for osiris.exe, which keeps showing an old icon after an update.
-        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
-        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(sys::icon_from_ico(ICO, GetSystemMetrics(SM_CXICON).max(32)).unwrap_or_default().0 as isize)));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(sys::icon_from_ico(ICO, GetSystemMetrics(SM_CXSMICON).max(16)).unwrap_or_default().0 as isize)));
+        #[cfg(target_os = "macos")]
+        let _scope = workspaces::enter(hwnd);
         let dpi = GetDpiForWindow(hwnd) as f32;
         let gfx = gfx::Gfx::new(hwnd, dpi).expect("Direct2D");
         // Islands Light is the default, as in the original.
-        let theme_id = crate::state::get("theme").unwrap_or_else(|| "light".into());
+        let theme_id = crate::state::get("theme").unwrap_or_else(|| if cfg!(target_os = "macos") { "dark" } else { "light" }.into());
         let dark = crate::theme::Theme::by_id(&theme_id).dark;
         crate::state::load_options(None);
         let mut app = App::new(hwnd, gfx, dark);
         app.theme = crate::theme::Theme::by_id(&theme_id);
         app.apply_editor_font();
         set_dark_frame(hwnd, dark);
+        #[cfg(windows)]
         APP.with(|a| *a.borrow_mut() = Some(app));
+        #[cfg(target_os = "macos")]
+        workspaces::insert(hwnd, app);
         let m = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
         DragAcceptFiles(hwnd, true);
@@ -188,9 +223,8 @@ pub fn run(initial: Option<PathBuf>) {
         with_app(|app|{
             // A file opens inside the last project when it belongs to it, else in its folder.
             let reopen = crate::state::get("startup.reopen").as_deref() != Some("0");
-            let last = crate::state::last_project().filter(|_| reopen);
+            let last = crate::state::last_project().filter(|_| reopen && startup);
             // `osiris <file> <project>` (a tab dragged out of another window) names the project.
-            let hint = std::env::args_os().nth(2).map(PathBuf::from).filter(|p| p.is_dir());
             let last = hint.or(last);
             let project = match &initial {
                 Some(p) if p.is_dir() => Some(p.clone()),
@@ -206,17 +240,33 @@ pub fn run(initial: Option<PathBuf>) {
             if let Some(f) = initial.filter(|p| p.is_file()) {
                 app.open_file(&f);
             }
-            update::auto_check(app);
+            if startup { update::auto_check(app); }
         });
-        prewarm::ensure();
         invalidate(hwnd);
-
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).into() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        Ok(())
     }
+}
+
+pub(super) fn open_workbench(path: PathBuf, project: Option<PathBuf>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.arg(path);
+        if let Some(project) = project {
+            command.arg(project);
+        }
+        command.spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Defer until the current input handler releases its workbench and settings.
+        windows::mac::defer(move || {
+            if let Err(error) = create_workbench(Some(path), project, false) {
+                eprintln!("Could not open Osiris window: {error:?}");
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Posted to itself after WM_COPYDATA; LPARAM is a `Box<Vec<PathBuf>>`.
@@ -441,6 +491,8 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    #[cfg(target_os = "macos")]
+    let _scope = workspaces::enter(hwnd);
     let r = unsafe { wndproc_inner(hwnd, msg, wp, lp) };
     if matches!(msg, WM_LBUTTONUP | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_RUN_OUTPUT) {
         let had = with_app(|a| a.pending_action.is_some()).unwrap_or(false);
@@ -461,6 +513,18 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             with_app(|a|a.alt_menu_pending=false);
         }
         match msg {
+            #[cfg(target_os = "macos")]
+            WM_COMMAND => {
+                match wp.0 {
+                    windows::mac::SHOW_NOTES => { with_app(whatsnew::open_current); }
+                    windows::mac::CHECK_UPDATES => { with_app(|a| update::check(a, true)); }
+                    windows::mac::TERMINAL_FOCUSED => return LRESULT(with_app_ref(|a|
+                        a.focus == Focus::Panel(tools::Tool::Terminal) && a.dialog.is_none() && a.popup.is_none()
+                    ).unwrap_or(false) as isize),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
             WM_SYSKEYUP | WM_KEYUP if wp.0==0x12 => {
                 if with_app(|a| std::mem::take(&mut a.alt_menu_pending) && a.dialog.is_none() && a.popup.is_none() && crate::state::options().appearance.main_menu_alt).unwrap_or(false){
                     with_app(|a|if a.menu.is_some(){a.menu=None}else{a.open_title(0)});
@@ -509,7 +573,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = dips(hwnd, pt.x, pt.y);
                 let r = with_app(|a| {
                     let maxr_x = a.width - 2.0 * CAPTION_W;
-                    if a.dialog.is_none() && a.menu.is_none() && a.popup.is_none() && y < TITLE_H && x >= maxr_x && x < maxr_x + CAPTION_W {
+                    if cfg!(windows) && a.dialog.is_none() && a.menu.is_none() && a.popup.is_none() && y < TITLE_H && x >= maxr_x && x < maxr_x + CAPTION_W {
                         HTMAXBUTTON
                     } else if a.is_caption(x, y) {
                         HTCAPTION
@@ -746,13 +810,18 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         // An unfocused or minimized frame shows a steady caret (as IDEA does) and is
                         // not repainted: blinking it redrew the whole workbench twice a second.
                         let idle = IsIconic(hwnd).as_bool() || with_app_ref(|a| !a.active_window).unwrap_or(false);
-                        with_app(|a| {
+                        let changed = with_app(|a| {
                             let opt = crate::state::options();
+                            let caret_was_on = a.caret_on;
+                            let mut saved = false;
                             if opt.general.save_on_idle && a.last_input.is_some_and(|at| at.elapsed().as_secs()>=u64::from(opt.general.idle_seconds.max(1))) {
                                 a.last_input=None;
-                                if a.docs.iter().any(|d| d.doc.dirty()) {a.save_all();}
+                                if a.docs.iter().any(|d| d.doc.dirty()) {a.save_all(); saved = true;}
                             }
-                            if idle || !crate::state::options().editor.appearance.caret_blinking {
+                            let no_caret = cfg!(target_os = "macos") && a.dialog.is_none() && a.popup.is_none()
+                                && (a.focus == Focus::Tree || (a.focus == Focus::Editor
+                                    && a.docs.get(a.active).is_none_or(|d| d.page.is_some())));
+                            if idle || no_caret || !opt.editor.appearance.caret_blinking {
                                 a.caret_on = true;
                             } else {
                                 a.caret_on = !a.caret_on;
@@ -765,8 +834,9 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                                     }
                                 }
                             }
-                        });
-                        if idle {
+                            a.caret_on != caret_was_on || saved
+                        }).unwrap_or(false);
+                        if idle || !changed {
                             return LRESULT(0);
                         }
                     }
@@ -855,6 +925,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 if with_app(|a| a.save_before_leaving()) != Some(true) {
                     return LRESULT(0);
                 }
+                #[cfg(target_os = "macos")]
+                if wp.0 == 1 && with_app(update::launch_after_save) != Some(true) {
+                    return LRESULT(0);
+                }
                 with_app(|a| {
                     crate::state::set("right_w", &format!("{}", a.right_w as i32));
                     a.stop_debug_sessions();
@@ -874,7 +948,13 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             WM_DESTROY => {
                 // Agent CLIs (and their MCP servers) end with the window.
                 agents::hub::shutdown();
+                #[cfg(windows)]
                 PostQuitMessage(0);
+                #[cfg(target_os = "macos")]
+                if workspaces::remove(hwnd) {
+                    update::discard_staged();
+                    PostQuitMessage(0);
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -1103,7 +1183,10 @@ fn terminal_header_flow() {
         // ˅ lists the installed shells and Settings.
         click(&mut a, Hit::Panel(T, 4));
         let labels: Vec<String> = a.menu.as_ref().expect("shell menu").items.iter().map(|i| i.label.clone()).collect();
+        #[cfg(windows)]
         assert!(labels.iter().any(|l| l.eq_ignore_ascii_case("powershell") || l.eq_ignore_ascii_case("cmd")), "{labels:?}");
+        #[cfg(target_os = "macos")]
+        assert!(labels.iter().any(|l| matches!(l.as_str(), "zsh" | "bash" | "sh")), "{labels:?}");
         assert_eq!(labels.last().map(String::as_str), Some("Settings"));
         a.menu = None;
         // ⋮ options.

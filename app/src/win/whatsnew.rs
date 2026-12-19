@@ -578,7 +578,7 @@ fn lay_out(app: &App, b: &Block, w: f32) -> Laid {
         let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let _ = l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         let none = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, delimiter: 0, delimiterCount: 0 };
-        let _ = l.SetTrimming(&none, None);
+        let _ = l.SetTrimming(&none, None::<&IDWriteInlineObject>);
         let _ = l.SetFontSize(size, all);
         let _ = l.SetFontWeight(weight, all);
         let lh = (size * line).round();
@@ -860,6 +860,12 @@ mod tests {
     }
 
     #[test]
+    fn current_notes_are_embedded() {
+        let notes = section(WHATS_NEW, env!("CARGO_PKG_VERSION")).expect("missing release notes");
+        assert!(!parse(&notes).is_empty());
+    }
+
+    #[test]
     fn what_s_new_trigger() {
         // Same version: nothing to do.
         assert_eq!(decide(Some("0.2.0"), "0.2.0", true, true), (false, false));
@@ -892,7 +898,7 @@ mod tests {
                 a.height = 900.;
                 a.left_tool = None;
                 a.bottom_tool = None;
-                open(&mut a, "0.2.0", None, None);
+                open_current(&mut a);
                 a.paint();
                 a.snapshot(&out.join(format!("whats-new-{theme}.png"))).unwrap();
                 assert!(a.hits.iter().any(|(_, h)| matches!(h, Hit::Page(CHECK))));

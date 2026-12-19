@@ -13,9 +13,9 @@
 //! Nothing here runs at start-up unless a plugin is installed and enabled.
 
 pub mod compat;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod host;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod http;
 pub mod install;
 pub mod market;
@@ -44,11 +44,11 @@ pub fn remote(url: &str) -> bool {
 
 /// Reads a URL or local path (WinHTTP on Windows).
 pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         http::read_url(url, max)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let path = url.strip_prefix("file://").unwrap_or(url);
         if remote(url) {

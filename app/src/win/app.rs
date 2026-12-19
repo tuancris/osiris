@@ -837,8 +837,10 @@ impl App {
             return;
         };
         let file = self.doc().and_then(|d| d.doc.path.clone()).or_else(|| {
-            let odoo = project.join("odoo-bin");
-            odoo.is_file().then_some(odoo)
+            ["odoo-bin", "odoo/odoo-bin"]
+                .into_iter()
+                .map(|path| project.join(path))
+                .find(|path| path.is_file())
         });
         let Some(file) = file else {
             self.flash("Nothing to run: open a file");
@@ -863,7 +865,7 @@ impl App {
         {
             return d.doc.title();
         }
-        if self.project.as_ref().is_some_and(|p| p.join("odoo-bin").is_file()) {
+        if self.project.as_ref().is_some_and(|p| p.join("odoo-bin").is_file() || p.join("odoo/odoo-bin").is_file()) {
             return "odoo-bin".into();
         }
         "Current File".into()
@@ -1287,34 +1289,20 @@ pub fn dunce_canonical(p: &Path) -> PathBuf {
 }
 
 pub(super) fn history_label(file: &std::path::Path) -> Option<String> {
-    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    #[link(name="kernel32")]
-    unsafe extern "system" {
-        fn FileTimeToSystemTime(file: *const FILETIME, utc: *mut SYSTEMTIME) -> i32;
-        fn SystemTimeToTzSpecificLocalTime(zone: *const std::ffi::c_void, utc: *const SYSTEMTIME, local: *mut SYSTEMTIME) -> i32;
-    }
-    // Filenames are Unix nanoseconds. FILETIME counts 100 ns intervals from 1601.
-    let ns = file.file_stem()?.to_str()?.parse::<u64>().ok()?;
-    let ticks = ns / 100 + 116_444_736_000_000_000;
-    let time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let mut utc = SYSTEMTIME::default();
-    let mut local = SYSTEMTIME::default();
-    // A null zone selects the Windows user's current time zone.
-    unsafe {
-        if FileTimeToSystemTime(&time, &mut utc) == 0 ||
-           SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
-            return None;
-        }
-    }
-    Some(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", local.wYear, local.wMonth,
-        local.wDay, local.wHour, local.wMinute, local.wSecond))
+    let ns = file.file_stem()?.to_str()?.parse::<i128>().ok()?;
+    let time = jiff::Timestamp::from_nanosecond(ns).ok()?.to_zoned(jiff::tz::TimeZone::system());
+    Some(time.strftime("%Y-%m-%d %H:%M:%S").to_string())
 }
 
 pub(super) fn history_dir(path:&std::path::Path)->Option<PathBuf>{
     let name=path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if name.starts_with(".env")||name.ends_with(".pem")||name.ends_with(".key")||name.starts_with("id_"){return None}
     let key=blake3::hash(path.as_os_str().as_encoded_bytes());
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Osiris/LocalHistory").join(key.to_hex().as_str()))
+    #[cfg(windows)]
+    let data = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Osiris");
+    #[cfg(target_os = "macos")]
+    let data = crate::state::data_dir()?;
+    Some(data.join("LocalHistory").join(key.to_hex().as_str()))
 }
 pub(super) fn history_files(dir:&std::path::Path)->Vec<PathBuf>{
     let mut files:Vec<_>=std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.extension().is_some_and(|ext|ext=="rev")).collect();

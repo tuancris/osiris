@@ -2,9 +2,9 @@
 //! blocks, so it only runs on worker threads.
 
 use super::tree::{Change, Check, Kind};
+use crate::compat::CommandExt;
 use std::{
     io::Write,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -51,9 +51,12 @@ pub fn git(dir: &Path, args: &[&str]) -> Res<String> {
     git_with(dir, args, &[], None)
 }
 
-/// `C:/a/b/` and `C:\a\b` compare equal.
+/// Canonicalizes Unix aliases such as `/var` and `/private/var` for repository matching.
 pub fn norm(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
+    #[cfg(windows)]
+    { p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase() }
+    #[cfg(target_os = "macos")]
+    { p.canonicalize().as_deref().unwrap_or(p).to_string_lossy().into_owned() }
 }
 
 /// Folders never searched for nested repositories (dependencies, build output), as OpenIDEA's VCS roots.
@@ -67,7 +70,7 @@ pub fn discover(project: &Path) -> Vec<PathBuf> {
         let top = top.trim();
         if !top.is_empty() {
             // Keep the project's own spelling when the repository is the project itself.
-            roots.push(if norm(Path::new(top)) == norm(project) { project.to_path_buf() } else { PathBuf::from(top.replace('/', "\\")) });
+            roots.push(if norm(Path::new(top)) == norm(project) { project.to_path_buf() } else { PathBuf::from(top) });
         }
     }
     let mut stack = vec![(project.to_path_buf(), 0usize)];

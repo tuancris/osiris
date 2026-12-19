@@ -301,7 +301,8 @@ impl App {
         }
     }
     fn title_rects(&self, selected: usize) -> Vec<(&'static str, R)> {
-        let mut x = 5.;
+        let inset = self.titlebar_inset();
+        let mut x = inset + 5.;
         let mut v = vec![];
         for e in roots() {
             if let Entry::Submenu { label, .. } = e {
@@ -320,6 +321,7 @@ impl App {
     pub fn paint_titles(&mut self) -> bool {
         let Some(i) = self.menu.as_ref().and_then(|m| m.title) else { return false };
         for (j, (label, r)) in self.title_rects(i).into_iter().enumerate() {
+            if r.x < self.titlebar_inset() { continue; }
             if j == i {
                 self.gfx.fill_round(r, 6., self.theme.toolbar_pressed);
             }
@@ -356,7 +358,7 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
     match c {
         "file.openInNewWindow" | "window.new" => {
             let Some(path) = sys::pick(hwnd, true) else { return };
-            if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(path).spawn()) {
+            if let Err(e) = crate::win::open_workbench(path, None) {
                 sys::warn(hwnd, "Open in New Window", &e.to_string());
             }
         }

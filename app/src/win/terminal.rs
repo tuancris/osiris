@@ -439,7 +439,7 @@ impl Terminal {
     }
     pub fn container_tab(&mut self,a:&mut App,dir:PathBuf,up:ide_remote::devcontainer::Up){
         let args=vec!["exec".into(),"-it".into(),"--user".into(),up.user,"--workdir".into(),up.folder,up.container,"/bin/sh".into(),"-l".into()];
-        self.open_key(a,Key{dir,args,shell:Some("docker.exe".into())},Some("Dev Container".into()))
+        self.open_key(a,Key{dir,args,shell:Some("docker".into())},Some("Dev Container".into()))
     }
     fn open_key(&mut self,a:&mut App,key:Key,name:Option<String>){
         self.search=None; self.match_row=None;
@@ -862,6 +862,8 @@ impl Panel for Terminal {
             }
             VK_ESCAPE if !crate::state::options().terminal.escape_to_editor => "\x1b",
             VK_C if m.ctrl => "\x03",
+            #[cfg(target_os = "macos")]
+            VK_R if m.ctrl => "\x12",
             VK_D if m.ctrl => "\x04",
             VK_L if m.ctrl => "\x0c",
             VK_V if m.ctrl => {
@@ -913,14 +915,15 @@ mod tests {
 
     #[test]
     fn shell_persists() {
-        let t = spawn(&key("cmd.exe"), DEFAULT_SIZE, Arc::new(|| {})).unwrap();
-        t.manager.write(t.info.id, "set OSIRIS_QA=works\r").unwrap();
-        t.manager.write(t.info.id, "echo result-%OSIRIS_QA%\r").unwrap();
+        let t = spawn(&key(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }), DEFAULT_SIZE, Arc::new(|| {})).unwrap();
+        t.manager.write(t.info.id, if cfg!(windows) { "set OSIRIS_QA=works\r" } else { "OSIRIS_QA=works\r" }).unwrap();
+        t.manager.write(t.info.id, if cfg!(windows) { "echo result-%OSIRIS_QA%\r" } else { "echo result-$OSIRIS_QA\r" }).unwrap();
         wait(&t, "result-works", Instant::now());
     }
 
     /// The cursor-position reply goes out from the output thread: nobody polls
     /// the session here, yet PowerShell reaches its prompt and runs a command.
+    #[cfg(windows)]
     #[test]
     fn powershell_ready_without_ui_thread() {
         let since = Instant::now();
@@ -956,8 +959,8 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut term = Terminal::default();
         term.tabs.push(Tab { name: "Local".into(), state: State::Starting(rx), input: String::new() });
-        assert!(term.send("set /a 1324+4321\r"));
-        tx.send(spawn(&key("cmd.exe"), DEFAULT_SIZE, Arc::new(|| {}))).unwrap();
+        assert!(term.send(if cfg!(windows) { "set /a 1324+4321\r" } else { "echo $((1324+4321))\r" }));
+        tx.send(spawn(&key(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }), DEFAULT_SIZE, Arc::new(|| {}))).unwrap();
         term.tabs[0].poll();
         let State::Ready(s) = &term.tabs[0].state else { panic!("not ready") };
         wait(s, "5645", Instant::now());
@@ -965,7 +968,7 @@ mod tests {
 
     #[test]
     fn spare_is_reused_only_for_the_same_shell_and_dir() {
-        let k = key("cmd.exe");
+        let k = key(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
         let mut term = Terminal::default();
         let spare = |k: &Key| Tab { name: String::new(), state: start(k.clone(), DEFAULT_SIZE, Arc::new(|| {})), input: String::new() };
         term.spare = Some((k.clone(), spare(&k), Instant::now()));
@@ -989,6 +992,7 @@ mod tests {
     }
 
     /// A tab taken from a warm spare already shows its prompt.
+    #[cfg(windows)]
     #[test]
     fn new_tab_from_spare_is_instant() {
         let k = key("powershell.exe");

@@ -171,7 +171,7 @@ pub fn execute(h: HWND, c: &'static str) {
                     if a.docs[a.active].doc.dirty() {
                         a.flash("Save changes before moving this tab")
                     } else {
-                        match std::env::current_exe().and_then(|e| Command::new(e).arg(p).spawn()) {
+                        match crate::win::open_workbench(p, a.project.clone()) {
                             Ok(_) => a.close_tab(a.active),
                             Err(e) => a.flash(e.to_string()),
                         }
@@ -180,10 +180,23 @@ pub fn execute(h: HWND, c: &'static str) {
             }
             "help.showLog" => {
                 if let Some(p) = crate::state::data_dir() {
-                    let _ = Command::new("explorer.exe").arg(p).spawn();
+                    let _ = Command::new(if cfg!(windows) { "explorer.exe" } else { "/usr/bin/open" }).arg(p).spawn();
                 }
             }
             "window.mergeAllWindows" | "window.next" | "window.previous" | "window.nextTab" | "window.previousTab" => unsafe {
+                #[cfg(target_os = "macos")]
+                {
+                    let result = if c == "window.mergeAllWindows" {
+                        windows::mac::merge_workbench_windows(h)
+                    } else {
+                        windows::mac::switch_workbench_window(h, c.contains("previous"), c.ends_with("Tab"))
+                    };
+                    if !result {
+                        a.flash("No other project window");
+                    }
+                }
+                #[cfg(windows)]
+                {
                 use windows::Win32::UI::WindowsAndMessaging::*;
                 let mut w = h;
                 let dir = if c.contains("previous") { GW_HWNDPREV } else { GW_HWNDNEXT };
@@ -251,6 +264,7 @@ pub fn execute(h: HWND, c: &'static str) {
                 } else {
                     a.flash("No other project window")
                 }
+                }
             },
             "svn.copyUrl" | "svn.configureBranches" | "app.installCli" | "app.uninstallCli" => {
                 utility(a, c, loc.map(|x| x.0))
@@ -287,7 +301,7 @@ pub fn execute(h: HWND, c: &'static str) {
     });
 }
 fn utility(a: &mut App, c: &str, p: Option<PathBuf>) {
-    use std::os::windows::process::CommandExt;
+    use crate::compat::CommandExt;
     if c == "svn.configureBranches" {
         let Some(root) = a.project.clone() else { return };
         let Some(dir) = crate::state::data_dir() else { return };
@@ -303,6 +317,14 @@ fn utility(a: &mut App, c: &str, p: Option<PathBuf>) {
                 a.flash("Branches URL saved")
             }
         })));
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(c, "app.installCli" | "app.uninstallCli") {
+        match cli_link(c == "app.installCli") {
+            Ok(message) => a.flash(message),
+            Err(error) => a.flash(error.to_string()),
+        }
         return;
     }
     let mut cmd = if c == "svn.copyUrl" {
@@ -335,4 +357,30 @@ fn utility(a: &mut App, c: &str, p: Option<PathBuf>) {
         Ok(o) => a.flash(String::from_utf8_lossy(&o.stderr).to_string()),
         Err(e) => a.flash(e.to_string()),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn cli_link(install: bool) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+
+    let home = std::env::var_os("HOME").ok_or_else(|| Error::new(ErrorKind::NotFound, "Home directory is unavailable"))?;
+    let link = PathBuf::from(home).join(".local/bin/osiris");
+    let exe = std::env::current_exe()?;
+    match std::fs::read_link(&link) {
+        Ok(target) if target == exe => {
+            if !install {
+                std::fs::remove_file(&link)?;
+                return Ok("Osiris CLI link removed".into());
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if !install {
+                return Ok("Osiris CLI link is already absent".into());
+            }
+            std::fs::create_dir_all(link.parent().unwrap())?;
+            std::os::unix::fs::symlink(&exe, &link)?;
+        }
+        _ => return Err(Error::new(ErrorKind::AlreadyExists, format!("{} belongs to another installation", link.display()))),
+    }
+    Ok(format!("Osiris CLI available at {}", link.display()))
 }

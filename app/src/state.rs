@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 fn dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("OSIRIS_DATA_DIR").filter(|path| !path.is_empty()) {
+        return Some(path.into());
+    }
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
@@ -87,6 +90,11 @@ thread_local! {
 pub fn options() -> Rc<Settings> {
     OPTIONS.with(|v| Rc::clone(&v.borrow()))
 }
+#[cfg(target_os = "macos")]
+pub fn swap_options(settings: Rc<Settings>) -> Rc<Settings> {
+    OPTIONS.with(|v| v.replace(settings))
+}
+
 pub fn install_options(settings: Settings) {
     OPTIONS.with(|v| *v.borrow_mut() = Rc::new(settings));
 }

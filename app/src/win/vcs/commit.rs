@@ -384,7 +384,7 @@ impl CommitView {
     }
 
     fn abs(&self, c: &Change) -> PathBuf {
-        self.repos[c.repo].root.join(c.path.replace('/', "\\"))
+        self.repos[c.repo].root.join(&c.path)
     }
 
     fn lead_row(&self) -> Option<usize> {
