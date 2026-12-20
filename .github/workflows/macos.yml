@@ -1,0 +1,53 @@
+name: macOS Universal DMG
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v0.2.2)
+        required: true
+        type: string
+  push:
+    tags: ['macos-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate macOS release tag
+        run: '[[ "$TAG" =~ ^(macos-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/pip" install dmgbuild
+          echo "DMGBUILD_BIN=$RUNNER_TEMP/dmg/bin/dmgbuild" >> "$GITHUB_ENV"
+      - name: Build and verify Universal installer
+        run: |
+          bash packaging/macos/build-dmg.sh universal
+          cd dist
+          image="Osiris-${TAG##*v}-macos-universal.dmg"
+          mount="$RUNNER_TEMP/installer"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --strict "$mount/Osiris.app"
+          lipo -verify_arch arm64 x86_64 "$mount/Osiris.app/Contents/MacOS/osiris"
+          test "$(readlink "$mount/Applications")" = /Applications
+          shasum -a 256 "$image" > "$image.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Osiris-${{ env.TAG }}-universal
+          path: dist/*.dmg*
+          if-no-files-found: error
+          compression-level: 0
