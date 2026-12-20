@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Validate macOS release tag
         run: '[[ "$TAG" =~ ^(macos-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
           trap 'hdiutil detach "$mount"' EXIT
           codesign --verify --strict "$mount/Osiris.app"
-          lipo -verify_arch arm64 x86_64 "$mount/Osiris.app/Contents/MacOS/osiris"
+          lipo "$mount/Osiris.app/Contents/MacOS/osiris" -verify_arch arm64 x86_64
           test "$(readlink "$mount/Applications")" = /Applications
           shasum -a 256 "$image" > "$image.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Osiris-${{ env.TAG }}-universal
           path: dist/*.dmg*
