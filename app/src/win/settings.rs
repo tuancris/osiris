@@ -207,6 +207,7 @@ pub struct SettingsDialog {
     key_filter:TextField,
     filter_rect:R,
     filtering:bool,
+    by_key:bool,
     collapsed:std::collections::HashSet<usize>,
     search: TextField,
     texts: Vec<TextField>,
@@ -252,7 +253,7 @@ impl SettingsDialog {
             nodes, roots, open: HashSet::new(), cur: 0, tree_scroll: 0.0, tree_r: R::default(), form,
             page: NONE,
             key_filter:TextField{search_icon:true,placeholder:"Search actions or shortcuts".into(),..Default::default()},
-            filtering:false,filter_rect:R::default(),collapsed:Default::default(),
+            filtering:false,by_key:false,filter_rect:R::default(),collapsed:Default::default(),
             search: TextField{search_icon:true,..Default::default()},
             texts,
             checks,
@@ -540,7 +541,8 @@ impl Dialog for SettingsDialog {
                 let q = self.key_filter.text.trim().to_lowercase();
                 let preset=super::keymap::current();
                 app.ui_combo(R::new(px,y,240.,30.),super::keymap::data::PRESETS[preset].1,Hit::Dialog(3890));
-                self.filter_rect=R::new(px+250.,y,(pw-250.).max(40.),30.);
+                self.filter_rect=R::new(px+250.,y,(pw-378.).max(40.),30.);
+                app.ui_button(R::new(px+pw-120.,y,120.,30.),if self.by_key{"Press shortcut"}else{"By shortcut"},self.by_key,true,Hit::Dialog(3892));
                 app.ui_field(&mut self.key_filter,self.filter_rect,self.filtering,Hit::Dialog(3891));
                 y+=36.;
                 let hint=if self.capture.is_some() && cfg!(target_os="macos") {"⌘/⌥ + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else if self.capture.is_some(){"Ctrl/Alt + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else{"Double-click a highlighted action to add a keyboard shortcut"};
@@ -697,6 +699,11 @@ impl Dialog for SettingsDialog {
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         if self.ssh_page() && id>=90000 && let Some(p)=self.ssh.as_mut(){self.search_focus=false;p.click(app,id,x,y,clicks);return}
         self.capture=None;
+        if self.page==3&&id==3892{
+            self.by_key=!self.by_key;self.filtering=false;self.capture=None;self.search_focus=false;
+            self.key_filter.set("");self.keymap_scroll=0.;return
+        }
+        self.by_key=false;
         self.filtering=self.page==3 && id==3891;
         if self.filtering{self.search_focus=false;self.capture=None;self.key_filter.click(app,self.filter_rect,x,y,false,clicks);return}
         if self.page==3 && (3900..3913).contains(&id){let g=(id-3900)as usize;if !self.collapsed.insert(g){self.collapsed.remove(&g);}return}
@@ -887,6 +894,12 @@ impl Dialog for SettingsDialog {
     }
 
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if self.page==3&&self.by_key{
+            if vk==VK_ESCAPE.0{self.by_key=false;}
+            else if vk==VK_BACK.0{self.key_filter.set("");}
+            else if let Some(k)=combo(vk,m){self.key_filter.set(&k);}
+            self.keymap_scroll=0.;return true
+        }
         if self.page==3&&self.filtering{self.keymap_scroll=0.;return self.key_filter.key(vk,m,app.hwnd)}
         if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut() && p.key(app,vk,m){return true}
         if let Some(i)=self.capture{
@@ -962,6 +975,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn char(&mut self, _app: &mut App, ch: char) -> bool {
+        if self.page==3&&self.by_key{return true}
         if self.page==3&&self.filtering{self.keymap_scroll=0.;return self.key_filter.char(ch)}
         if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut(){return p.input(ch)}
         if self.page==12 && !self.search_focus{return self.plugins.market.input(ch)}

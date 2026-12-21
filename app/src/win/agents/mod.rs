@@ -138,7 +138,7 @@ enum Target {
 
     SessionInput,
     RemoveImage(String,usize),
-    Zoom(u64,String),
+    Zoom(u64),
     Stream,
     Expand(usize),
     Permission(u32, Option<String>),
@@ -238,7 +238,7 @@ pub struct Agents {
     config: Vec<AgentConfigChoice>,
     isolation: Isolation,
     pictures: std::collections::HashMap<String,Vec<ide_agent::AgentImage>>,
-    zoom: Option<(u64,String)>,
+    zoom: Option<(String,u64)>,
     attachments: Vec<std::path::PathBuf>,
     starting: Option<u64>,
     next_key: u64,
@@ -377,7 +377,7 @@ impl Agents {
             let r=R::new(area.x+i as f32*step,area.y,(step-3.).max(1.),area.h);
             let bytes=||base64::engine::general_purpose::STANDARD.decode(&img.data).ok();
             app.gfx.picture(k,&bytes,r,true);
-            app.push_hit(r,self.target(Target::Zoom(k,img.data.clone())));
+            app.push_hit(r,self.target(Target::Zoom(k)));
             if !page.is_empty(){
                 let close=R::new(r.r()-18.,r.y,18.,18.);
                 app.gfx.fill_round(close,8.,0x333333ff);
@@ -2004,11 +2004,11 @@ pub fn paint_page(app: &mut App, page: &str, body: R) {
             }
             p.paint_session(app, &id, body);
         }
-        if let Some((k,data))=&p.zoom{
-            use base64::Engine;
+        if p.zoom.as_ref().is_some_and(|(owner,_)|owner!=&page){p.zoom=None;}
+        if let Some((_,k))=&p.zoom{
             app.gfx.fill(body,0x111111ee);
-            app.gfx.picture(*k,&||base64::engine::general_purpose::STANDARD.decode(data).ok(),body,false);
-            app.push_hit(body,p.target(Target::Zoom(0,String::new())));
+            app.gfx.picture(*k,&||None,body,false);
+            app.push_hit(body,p.target(Target::Zoom(0)));
         }
     });
 }
@@ -2070,7 +2070,7 @@ impl Panel for Agents {
                 self.update_comp(app);
             }
             Target::RemoveImage(p,i)=>{if let Some(v)=self.pictures.get_mut(&p) && i<v.len(){v.remove(i);} self.zoom=None;}
-            Target::Zoom(k,data)=>self.zoom=if self.zoom.is_some(){None}else{Some((k,data))},
+            Target::Zoom(k)=>self.zoom=if self.zoom.is_some(){None}else{page.map(|owner|(owner,k))},
             Target::SessionInput => {
                 if let Some(t) = task {
                     self.field = Some(t.clone());
@@ -2606,6 +2606,13 @@ pub fn verify_paste(app:&mut App,out:&std::path::Path){
     super::sys::set_test_media(None);
     app.paint();
     app.snapshot(&out.join("agent-paste.png")).unwrap();
+    for _ in 0..2{
+        app.panel::<Agents,_>(Tool::Agents,|a,app|{
+            let idx=a.targets.iter().rposition(|t|matches!(t,Target::Zoom(_))).unwrap();
+            a.click(app,DYN+idx as u32,0.,0.,1);
+        });
+        app.paint();
+    }
     for _ in 0..2{
         app.panel::<Agents,_>(Tool::Agents,|a,app|{
             let idx=a.targets.iter().position(|t|matches!(t,Target::RemoveImage(_,0))).unwrap();

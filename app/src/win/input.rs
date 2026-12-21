@@ -1380,9 +1380,7 @@ impl App {
         if m.ctrl && !m.alt {
             return false;
         }
-        if self.menu.is_some() {
-            return false;
-        }
+        if let Some(menu)=self.menu.as_mut() {return menu.project_search(Some(ch));}
         if self.dialog.is_some() {
             let r = self.with_dialog(|d, app| d.char(app, ch)).unwrap_or(false);
             self.caret_on = true;

@@ -1524,11 +1524,15 @@ fn ui_snapshots() {
         a.open_file(&xml);
         a.paint();
         a.snapshot(&out.join("editor-xml.png")).unwrap();
+        a.project=Some(dir.path().to_path_buf());
         let projects=a.project_menu();
         assert_eq!(projects[2].label,"Clone Repository…");
         a.open_menu(projects,80.,40.);
         a.paint();
         a.snapshot(&out.join("project-popup.png")).unwrap();
+        assert!(a.menu.as_mut().unwrap().project_search(Some('C')));
+        for ch in "lone Repository".chars(){assert!(a.menu.as_mut().unwrap().project_search(Some(ch)));}
+        assert!(matches!(a.menu.as_ref().unwrap().items[0].action,menu::Action::Cmd("vcs.clone")));
         a.menu=None;
         for page in ["Appearance", "Font", "Keymap", "General"] {
             a.open_dialog(Box::new(settings::SettingsDialog::new(Some(page.into()), None)));

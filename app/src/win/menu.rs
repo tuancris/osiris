@@ -119,6 +119,8 @@ pub struct Menu {
     pub database: bool,
     pub title: Option<usize>,
     pub compact: bool,
+    projects: Option<Vec<MenuItem>>,
+    query:String,
     offset: f32,
     row_h: f32,
 }
@@ -129,7 +131,8 @@ const PAD: f32 = 6.0;
 
 impl Menu {
     pub fn new(items: Vec<MenuItem>, x: f32, y: f32) -> Self {
-        Self { items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0, database:false, title:None, compact:false, offset:0., row_h:ROW }
+        let projects=matches!(items.first().map(|it|&it.action),Some(Action::Cmd("file.newProject"))).then(||items.clone());
+        Self { projects,query:String::new(),items, x, y, sel: None, child: None, rect: R::default(), min_w: 0.0, database:false, title:None, compact:false, offset:0., row_h:ROW }
     }
 
     fn contains_menu(&self,x:f32,y:f32)->bool{
@@ -143,10 +146,24 @@ impl Menu {
             self.sel=None;
         }
     }
+    fn search_height(&self)->f32{if self.projects.is_some(){34.}else{0.}}
+    pub fn project_search(&mut self,ch:Option<char>)->bool{
+        let Some(source)=self.projects.as_ref() else{return false};
+        if let Some(c)=ch{self.query.push(c);}else{self.query.pop();}
+        let q=self.query.to_lowercase();
+        self.items=source.iter().filter(|it| q.is_empty() || (it.enabled && !it.separator &&
+            (it.label.to_lowercase().contains(&q)||it.shortcut.to_lowercase().contains(&q)))).cloned().collect();
+        self.sel=self.items.iter().position(MenuItem::selectable);
+        if self.items.is_empty(){self.items.push(MenuItem::new("No matching projects",Action::None).enabled(false));}
+        self.child=None;
+        self.offset=0.;
+        true
+    }
+
     fn padding(&self) -> f32 { if self.database { 7. } else { PAD } }
 
     fn row_y(&self, i: usize) -> f32 {
-        let mut y = self.rect.y + self.padding() - self.offset;
+        let mut y = self.rect.y + self.padding() + self.search_height() - self.offset;
         for it in &self.items[..i] {
             y += if it.separator { SEP } else { self.row_h };
         }
@@ -154,7 +171,7 @@ impl Menu {
     }
 
     fn height(&self) -> f32 {
-        self.padding() * 2.0 + self.items.iter().map(|i| if i.separator { SEP } else { self.row_h }).sum::<f32>()
+        self.search_height()+self.padding() * 2.0 + self.items.iter().map(|i| if i.separator { SEP } else { self.row_h }).sum::<f32>()
     }
 
     /// The deepest open menu.
@@ -243,7 +260,11 @@ impl App {
         }
         let has_sub = m.items.iter().any(|i| !i.children.is_empty());
         let w = (PAD + 10.0 + icon_w + label_w + if key_w > 0.0 { 32.0 + key_w } else { 0.0 } + if has_sub { 28.0 } else { 16.0 } + PAD).max(m.min_w).max(160.0);
-        let w=if m.compact {
+        let w=if m.projects.is_some(){
+            let rows=m.items.iter().filter(|it|!it.separator).count() as f32;
+            m.row_h=((self.height-60.-(m.items.len() as f32-rows)*SEP)/rows.max(1.)).floor().clamp(15.,30.);
+            w.clamp(410.,620.).min((self.width-8.).max(100.))
+        }else if m.compact {
             m.row_h=24.;
             m.min_w.max(compact_width+if has_icons{49.}else{30.}).min((self.width-8.).max(100.))
         }else if m.database {
@@ -278,6 +299,13 @@ impl App {
         self.gfx.stroke_round(r, 8.0, t.border_popup, 1.0);
         self.hits.push((r, Hit::MenuArea(depth)));
         let mut yy = r.y + m.padding()-m.offset;
+        if m.projects.is_some(){
+            let search=R::new(r.x+10.,yy,r.w-20.,28.);
+            self.gfx.stroke_round(search,5.,t.border_popup,1.);
+            let empty=m.query.is_empty();
+            self.gfx.text(if empty{"Search projects or actions"}else{&m.query},R::new(search.x+8.,yy,search.w-16.,28.),Font::Ui13,if empty{t.fg_muted}else{t.fg_strong},Align::Left);
+            yy+=m.search_height();
+        }
         if m.compact && m.height()>h {
             self.gfx.fill_round(R::new(r.r()-5.,r.y+m.offset*h/m.height(),3.,h*h/m.height()),1.,t.fg_muted);
         }
@@ -309,6 +337,14 @@ impl App {
                     self.gfx.icon(icons::CHECKED, t.dark, tx, row.y + (m.row_h-16.)/2., 16.0);
                 }
                 tx += icon_w;
+            }
+            if m.projects.is_some() && matches!(it.action,Action::OpenRecent(_)){
+                let name=(self.gfx.measure(&it.label,Font::Ui13Bold)+12.).min(row.w*0.45);
+                self.gfx.text(&it.label,R::new(tx,row.y,name,m.row_h),Font::Ui13Bold,fg,Align::Left);
+                self.gfx.text(&it.shortcut,R::new(tx+name,row.y,(row.r()-tx-name-8.).max(1.),m.row_h),Font::Ui12,t.fg_muted,Align::Left);
+                self.hits.push((row,Hit::MenuItem(depth,i as u16)));
+                yy+=m.row_h;
+                continue;
             }
             let reserve=if m.compact && !it.shortcut.is_empty(){self.gfx.measure(&it.shortcut,font)+16.}else if m.compact && !it.children.is_empty(){24.}else{8.};
             self.gfx.text(&it.label, R::new(tx, row.y, (row.r()-tx-reserve).max(1.), m.row_h), if matches!(it.action,Action::OpenRecent(_)){Font::Ui13Bold}else{font}, fg, Align::Left);
@@ -367,6 +403,7 @@ impl App {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let key = VIRTUAL_KEY(vk);
         let root = self.menu.as_mut()?;
+        if key==VK_BACK && root.project_search(None){return None}
         // Depth of the deepest menu, to close it with Left / Esc.
         let mut depth = 0;
         {

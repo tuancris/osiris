@@ -1104,7 +1104,77 @@ mod tests {
 
     /// Runs a real agent CLI end to end: `OSIRIS_AGENT_E2E=claude` (or `codex`, `gemini`, `grok`…)
     /// `cargo test --release -p osiris agent_e2e -- --ignored --nocapture`.
-    /// The model chip's list comes from the agent's real CLI (`OSIRIS_AGENT_E2E`, default claude).
+    /// Run with OSIRIS_AGENT_E2E=local-test to verify exact PNG bytes on both ACP turns.
+    #[test]
+    #[ignore = "starts a real agent CLI"]
+    fn agent_image_e2e() {
+        let provider = std::env::var("OSIRIS_AGENT_E2E").unwrap_or_else(|_| "local-test".into());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        std::fs::create_dir_all(dir.join(".data")).unwrap();
+        // SAFETY: set before any thread of this test reads the environment.
+        unsafe { std::env::set_var("OSIRIS_AGENT_DATA", dir.join(".data")) };
+        if provider=="local-test"{
+            let custom=dir.join(".data/agents/custom");
+            std::fs::create_dir_all(&custom).unwrap();
+            std::fs::write(custom.join("local-test.toml"),"name='Image Test'\ncommand='python'\nargs=['-u','fixture.py']\n").unwrap();
+            std::fs::write(dir.join("fixture.py"),include_str!("fixture.py")).unwrap();
+            std::fs::write(dir.join("expected.png"),include_bytes!("../../../../assets/osiris.png")).unwrap();
+        }
+        let notify: Notify = Arc::new(|| {});
+        let hub = Arc::new(Hub::new(&dir, notify).unwrap());
+        let t0 = std::time::Instant::now();
+        while hub.store.lock().provider(&provider).is_none() && t0.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let p = hub.store.lock().provider(&provider).cloned().expect("provider listed");
+        assert!(p.installed, "{provider} CLI not found");
+        use base64::Engine;
+        let image=ide_agent::AgentImage{
+            data:base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../../../assets/osiris.png")),
+            mime_type:"image/png".into(),name:Some("sample.png".into()),inline_number:None
+        };
+        let local=provider=="local-test";
+        hub.start(1,NewAgentTask{
+            provider,
+            prompt:AgentPrompt{
+                text:"What is the dominant background color of this icon? Reply with one English word only. No tools.".into(),
+                images:vec![image.clone()],..Default::default()
+            },..Default::default()
+        });
+        let start=std::time::Instant::now();
+        let id=loop{
+            if let Some(r)=hub.store.lock().started.remove(&1){break r.expect("task started");}
+            assert!(start.elapsed().as_secs()<60);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        loop{
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let store=hub.store.lock();
+            let task=store.task(&id).unwrap();
+            assert!(start.elapsed().as_secs()<120,"timeout: {:?}",task.task.status);
+            assert!(!matches!(task.task.status,ide_agent::AgentStatus::Failed|ide_agent::AgentStatus::Limited),"{:?}",task.task.error);
+            if task.task.status==ide_agent::AgentStatus::Ready{
+                let reply:String=task.entries.iter().filter_map(|e|if let AgentEntry::Agent{text}=e.as_ref(){Some(text.as_str())}else{None}).collect();
+                eprintln!("Image reply: {reply}");
+                if local{
+                    assert_eq!(reply,"bytes-ok");
+                    drop(store);
+                    hub.prompt_media(&id,String::new(),vec![],vec![image.clone(),image]);
+                    loop{
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        assert!(start.elapsed().as_secs()<60);
+                        let s=hub.store.lock();
+                        let t=s.task(&id).unwrap();
+                        if t.entries.iter().any(|e|matches!(e.as_ref(),AgentEntry::Agent{text} if text.contains("BYTES-OK"))){return}
+                    }
+                }
+                assert!(["purple","violet","indigo"].iter().any(|color| reply.to_lowercase().contains(color)));
+                break;
+            }
+        }
+    }
+
     #[test]
     #[ignore = "starts a real agent CLI"]
     fn agent_models_e2e() {
