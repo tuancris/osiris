@@ -128,4 +128,32 @@ end"),
         }
         assert!(bad.is_empty(), "no colours for {bad:?}");
     }
+
+    /// XML as OpenIDEA paints it: brackets and names in the tag colour, attribute names in
+    /// `--syn-attribute` (the Macro slot), values with their quotes as strings, text plain.
+    #[test]
+    fn xml_matches_openidea_colours() {
+        use SyntaxHighlightKind as K;
+        let text = "<?xml version=\"1.0\"?>\n<!-- c -->\n<field name=\"numbercall\">-1 &amp;<br/></field>";
+        let rope = Rope::from_str(text);
+        let lang = languages().detect(Path::new("cron.xml"), None);
+        let h = Highlights::compute(&lang, &rope, 1);
+        let at = |line: usize, col: usize| h.lines[line].iter().find(|s| s.start as usize <= col && col < s.end as usize).map(|s| s.kind);
+        let line2: Vec<char> = text.lines().nth(2).unwrap().chars().collect();
+        let col = |needle: &str| line2.iter().collect::<String>().find(needle).unwrap();
+        assert_eq!(at(0, 0), Some(K::Keyword), "prolog");
+        assert_eq!(at(0, 15), Some(K::Keyword), "prolog value");
+        assert_eq!(at(1, 5), Some(K::Comment));
+        assert_eq!(at(2, 0), Some(K::Tag), "<");
+        assert_eq!(at(2, 1), Some(K::Tag), "field");
+        assert_eq!(at(2, col("name")), Some(K::Macro), "attribute name");
+        assert_eq!(at(2, col("=")), None, "=");
+        assert_eq!(at(2, col("\"")), Some(K::String), "opening quote");
+        assert_eq!(at(2, col("numbercall")), Some(K::String));
+        assert_eq!(at(2, col(">-1")), Some(K::Tag), ">");
+        assert_eq!(at(2, col("-1")), None, "text");
+        assert_eq!(at(2, col("</")), Some(K::Tag), "</");
+        assert_eq!(at(2, col("/>")), Some(K::Tag), "/>");
+        assert_eq!(at(2, col("&amp;")), Some(K::String), "entity");
+    }
 }

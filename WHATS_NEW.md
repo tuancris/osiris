@@ -3,6 +3,11 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.5
+
+- XML files now use the same colours as the IntelliJ Islands schemes. Tags and their angle brackets share the tag colour. Attribute names use the attribute colour, and attribute values, quotes included, use the string colour. Element text stays plain.
+- On Windows, the editor and Terminal no longer merge character pairs like `>-`, `->`, `==` and `>=` into ligatures. `<field name="numbercall">-1</field>` now shows exactly what you typed. To turn ligatures back on, go to **Settings › Editor › Font › Enable ligatures**.
+
 ## 0.2.4
 
 - The agent composer now loads the models of the selected coding agent, such as Claude Code, and shows them in the model chip. Click the chip to pick a model. While the list loads, the chip shows **Loading models…**. If the agent can't list its models, click **Models unavailable · Retry**.

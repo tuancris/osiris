@@ -418,7 +418,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "xml",
         language: tree_sitter_xml::LANGUAGE_XML,
         outline: outline!("xml"),
-        highlights: Some(Highlights { query: tree_sitter_xml::XML_HIGHLIGHT_QUERY, first_wins: true }),
+        highlights: Some(Highlights { query: highlights!("xml"), first_wins: true }),
         fold_nodes: &["element", "CDSect"],
         fold_bodies: NONE,
         imports: NONE,

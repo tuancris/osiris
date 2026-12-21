@@ -173,6 +173,9 @@ const CAPTURES: &[(&str, Paint)] = {
         ("property", Kind(K::Property)),
         ("field", Kind(K::Property)),
         ("attribute", Kind(K::Attribute)),
+        // A markup attribute name (XML): the Macro slot carries IDEA's `--syn-attribute` in every
+        // built-in scheme (plain in the dark ones, blue in Light), where Attribute is the decorator colour.
+        ("markup.attribute", Kind(K::Macro)),
         ("label", Kind(K::Label)),
         ("tag", Kind(K::Tag)),
         ("operator", Kind(K::Operator)),

@@ -89,6 +89,9 @@ pub struct Gfx {
     pub char_w: f32,
     ui_family: Vec<u16>,
     code_family: Vec<u16>,
+    /// `calt`/`liga` off for the code fonts unless Settings > Editor > Font asks for ligatures:
+    /// JetBrains Mono otherwise draws `>-`, `->`, `==` as joined glyphs, which IDEA never does.
+    code_typography: Option<IDWriteTypography>,
 }
 
 fn color(c: u32) -> D2D1_COLOR_F {
@@ -190,6 +193,7 @@ impl Gfx {
                 char_w: 7.8,
                 ui_family: wide(ui).into_iter().chain(Some(0)).collect(),
                 code_family: wide(code).into_iter().chain(Some(0)).collect(),
+                code_typography: None,
             };
             g.build_formats()?;
             Ok(g)
@@ -228,6 +232,7 @@ impl Gfx {
             self.char_w = m.widthIncludingTrailingWhitespace / 10.0;
             code.SetIncrementalTabStop(self.char_w * crate::state::options().editor.tab_size.clamp(1,16) as f32)?;
             self.formats.insert(Font::Code, code);
+            self.code_typography = if crate::state::options().editor.ligatures { None } else { no_ligatures(&self.dwrite) };
             Ok(())
         }
     }
@@ -493,6 +498,21 @@ impl Gfx {
         if s.is_empty() {
             return;
         }
+        if self.is_code(f) {
+            // Through a layout, so the code font's ligatures can be switched off.
+            let a = match align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            };
+            unsafe {
+                let Ok(l) = self.dwrite.CreateTextLayout(&wide(s), self.format(f), r.w.max(0.0), r.h.max(0.0)) else { return };
+                let _ = l.SetTextAlignment(a);
+                self.plain_glyphs(&l, f);
+                self.t().DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &l, &self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            return;
+        }
         let fmt = self.format(f);
         unsafe {
             let _ = fmt.SetTextAlignment(match align {
@@ -508,6 +528,7 @@ impl Gfx {
     pub fn measure(&self, s: &str, f: Font) -> f32 {
         unsafe {
             let Ok(l) = self.dwrite.CreateTextLayout(&wide(s), self.format(f), 100000.0, 100.0) else { return 0.0 };
+            self.plain_glyphs(&l, f);
             let mut m = DWRITE_TEXT_METRICS::default();
             let _ = l.GetMetrics(&mut m);
             m.widthIncludingTrailingWhitespace
@@ -515,7 +536,22 @@ impl Gfx {
     }
 
     pub fn layout(&self, s: &[u16], f: Font, height: f32) -> Option<IDWriteTextLayout> {
-        unsafe { self.dwrite.CreateTextLayout(s, self.format(f), 100000.0, height).ok() }
+        let l = unsafe { self.dwrite.CreateTextLayout(s, self.format(f), 100000.0, height).ok()? };
+        self.plain_glyphs(&l, f);
+        Some(l)
+    }
+
+    fn is_code(&self, f: Font) -> bool {
+        matches!(f, Font::Code | Font::Code12)
+    }
+
+    /// One glyph per character in the code fonts (see [`Gfx::code_typography`]).
+    fn plain_glyphs(&self, l: &IDWriteTextLayout, f: Font) {
+        if let (true, Some(t)) = (self.is_code(f), &self.code_typography) {
+            unsafe {
+                let _ = l.SetTypography(t, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX });
+            }
+        }
     }
 
     pub fn color_range(&self, l: &IDWriteTextLayout, start: u32, len: u32, c: u32) {
@@ -578,6 +614,7 @@ impl Gfx {
     pub fn paragraph(&self,s:&str,r:R,font:Font,color:u32)->f32{
         unsafe{
             let Ok(l)=self.dwrite.CreateTextLayout(&wide(s),self.format(font),r.w.max(1.),100000.) else{return 0.};
+            self.plain_glyphs(&l,font);
             let _=l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
             let _=l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             let _=l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,20.,15.);
@@ -615,6 +652,65 @@ impl Gfx {
             if let Ok(bitmap)=self.t().CreateBitmap(D2D_SIZE_U{width:w,height:h},Some(bytes.as_ptr().cast()),w*4,&props){
                 self.t().DrawBitmap(&bitmap,Some(&r.d2d()),1.,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,None);
             }
+        }
+    }
+}
+
+/// Contextual alternates and standard ligatures off: the code font keeps one glyph per character.
+fn no_ligatures(dwrite: &IDWriteFactory) -> Option<IDWriteTypography> {
+    unsafe {
+        let t = dwrite.CreateTypography().ok()?;
+        for tag in [DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES] {
+            t.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: tag, parameter: 0 }).ok()?;
+        }
+        Some(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Renders `draw` off-screen and returns the PNG bytes.
+    fn shot(g: &mut Gfx, name: &str, draw: impl FnOnce(&Gfx)) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("osiris-liga-{}-{name}.png", std::process::id()));
+        let snap = g.begin_snapshot(120.0, 24.0).unwrap();
+        g.clear(0x000000ff);
+        draw(g);
+        g.end_snapshot(snap, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        bytes
+    }
+
+    /// `numbercall">-1<`: JetBrains Mono turns `>-` (and `->`, `==`, `>=`) into joined
+    /// glyphs through contextual alternates unless the code layouts switch them off.
+    /// Each line must look exactly like its characters drawn one by one.
+    #[test]
+    fn code_text_keeps_one_glyph_per_character() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let mut g = Gfx::new(HWND::default(), 96.0).unwrap();
+        let cw = g.char_w;
+        for (n, s) in ["\">-1<", "a->b", "x==y", "a>=b"].into_iter().enumerate() {
+            let r = R { x: 0.0, y: 0.0, w: 120.0, h: 24.0 };
+            let one_by_one = shot(&mut g, &format!("{n}-chars"), |g| {
+                for (i, ch) in s.chars().enumerate() {
+                    g.text(&ch.to_string(), R { x: i as f32 * cw, ..r }, Font::Code, 0xffffffff, Align::Left);
+                }
+            });
+            let line = shot(&mut g, &format!("{n}-text"), |g| g.text(s, r, Font::Code, 0xffffffff, Align::Left));
+            let laid = shot(&mut g, &format!("{n}-layout"), |g| {
+                let l = g.layout(&wide(s), Font::Code, 24.0).unwrap();
+                g.draw_layout(&l, 0.0, 0.0, 0xffffffff);
+            });
+            let ligated = shot(&mut g, &format!("{n}-raw"), |g| unsafe {
+                g.t().DrawText(&wide(s), g.format(Font::Code), &r.d2d(), &g.brush(0xffffffff), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            });
+            assert_ne!(ligated, one_by_one, "{s}: the font should ligate by default, else this test proves nothing");
+            assert!(line == one_by_one, "{s}: Gfx::text ligated");
+            assert!(laid == one_by_one, "{s}: Gfx::layout ligated");
         }
     }
 }

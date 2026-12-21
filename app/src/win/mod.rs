@@ -1510,6 +1510,11 @@ fn ui_snapshots() {
         a.open_file(&file);
         a.paint();
         a.snapshot(&out.join("editor.png")).unwrap();
+        let xml = dir.path().join("corn_job.xml");
+        std::fs::write(&xml, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<odoo>\n    <data noupdate=\"0\">\n        <!-- Leave -->\n        <record id=\"cron_update_employee_leave\" model=\"ir.cron\">\n            <field name=\"name\">C\u{1ead}p nh\u{1ead}t ph\u{e9}p nh\u{e2}n vi\u{ea}n</field>\n            <field name=\"model_id\" ref=\"hr.model_hr_employee\"/>\n            <field name=\"interval_number\">1</field>\n            <field name=\"numbercall\">-1</field>\n            <field name=\"doall\" eval=\"False\"/>\n        </record>\n    </data>\n</odoo>\n").unwrap();
+        a.open_file(&xml);
+        a.paint();
+        a.snapshot(&out.join("editor-xml.png")).unwrap();
         for page in ["Appearance", "Font", "Keymap", "General"] {
             a.open_dialog(Box::new(settings::SettingsDialog::new(Some(page.into()), None)));
             a.paint();
