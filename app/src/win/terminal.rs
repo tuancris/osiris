@@ -1093,3 +1093,61 @@ mod tests {
         assert_eq!(next_name(&["Local (2)"], "Local"), "Local");
     }
 }
+#[cfg(all(test, windows))]
+#[test]
+fn terminal_drag_and_url_hits() {
+    use super::{*, app::Drag};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Terminal test"),
+            WS_POPUP, 0,0,1000,800,None,None,None,None).unwrap();
+        let mut a=App::new(hwnd,gfx::Gfx::new(hwnd,96.).unwrap(),true);
+        a.width=1000.;
+        a.height=800.;
+        a.gfx.resize(1000,800);
+        let mut term=Terminal::default();
+        let key=Key { args:vec![], dir:std::env::temp_dir(),shell:Some("cmd.exe".into()) };
+        let session=spawn(&key,(80,20),Arc::new(||{})).unwrap();
+        let screen=session.screen.clone();
+        let url="https://github.com/org/project/pull/new/dev";
+        let now=Instant::now();
+        while screen.lock().lines.is_empty() {
+            assert!(now.elapsed()<Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        term.tabs.push(Tab{name:"Local".into(),state:State::Ready(session),input:String::new()});
+        {
+            let mut s=screen.lock();
+            let mut parser=vte::Parser::new();
+            parser.advance(&mut *s,format!("\x1b[2J{}To {url}\r\n> ","history\r\n".repeat(50)).as_bytes());
+        }
+        a.drag=Drag::SplitBottom{y0:0.,h0:0.};
+        let mut baseline=None;
+        for height in (200..380).step_by(3) {
+            a.hits.clear();
+            a.web_links.clear();
+            assert!(a.gfx.begin());
+            term.paint(&mut a,Tool::Terminal,R::new(0.,750.-height as f32,960.,height as f32));
+            a.gfx.end();
+            assert_eq!(screen.lock().rows,20);
+            assert_eq!(a.web_links,[url]);
+            let rect=a.hit_rect(Hit::WebLink(0));
+            assert_eq!(a.hit_at(rect.x+2.,rect.y+2.),Some(Hit::WebLink(0)));
+            assert_eq!(*baseline.get_or_insert(rect.y),rect.y);
+        }
+        let rect=a.hit_rect(Hit::WebLink(0));
+        a.drag=Drag::None;
+        a.on_mouse_down(rect.x+2.,rect.y+2.);
+        assert!(a.pressed_url.is_some());
+        a.on_mouse_move(rect.x+20.,rect.y+2.);
+        assert!(a.pressed_url.is_none());
+        a.on_mouse_up(rect.x+2.,rect.y+2.);
+        assert!(a.gfx.begin());
+        term.paint(&mut a,Tool::Terminal,R::new(0.,550.,960.,200.));
+        a.gfx.end();
+        assert_ne!(screen.lock().rows,20);
+        drop(a);
+        let _=DestroyWindow(hwnd);
+    }
+}
