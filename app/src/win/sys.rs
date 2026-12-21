@@ -40,6 +40,160 @@ pub fn clipboard_get(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// What a paste into an agent composer brings besides plain text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    /// Files copied in Explorer (`CF_HDROP`).
+    Files(Vec<PathBuf>),
+    /// A picture (screenshot, browser "Copy image"…) as PNG bytes.
+    Png(Vec<u8>),
+}
+
+#[cfg(test)]
+thread_local! { static TEST_MEDIA: std::cell::RefCell<Option<Clip>> = const { std::cell::RefCell::new(None) }; }
+/// Puts files or a picture on the test clipboard (the real clipboard is never touched in tests).
+#[cfg(test)]
+pub fn set_test_media(clip: Option<Clip>) { TEST_MEDIA.with(|c| *c.borrow_mut() = clip); }
+#[cfg(test)]
+pub fn clipboard_media(_: HWND) -> Option<Clip> { TEST_MEDIA.with(|c| c.borrow().clone()) }
+
+/// Files or a picture on the clipboard, when a paste should take them rather than its text:
+/// copied files always win; a picture wins unless there is also real text (Excel and Word put
+/// both; a lone URL next to a picture is a browser's "Copy image").
+#[cfg(not(test))]
+pub fn clipboard_media(hwnd: HWND) -> Option<Clip> {
+    use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    use windows::Win32::System::Memory::GlobalSize;
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    const CF_DIB: u32 = 8;
+    const CF_HDROP: u32 = 15;
+    const CF_DIBV5: u32 = 17;
+    unsafe {
+        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
+        let png_format = RegisterClipboardFormatW(w!("PNG"));
+        let picture = (png_format != 0 && has(png_format)) || has(CF_DIB) || has(CF_DIBV5);
+        if !has(CF_HDROP) && !picture {
+            return None;
+        }
+        if !has(CF_HDROP) && has(CF_UNICODETEXT) {
+            let text = clipboard_get(hwnd).unwrap_or_default();
+            let t = text.trim();
+            let url_only = !t.contains(char::is_whitespace) && (t.starts_with("http://") || t.starts_with("https://") || t.starts_with("data:image/"));
+            if !t.is_empty() && !url_only {
+                return None;
+            }
+        }
+        OpenClipboard(Some(hwnd)).ok()?;
+        // Copies a clipboard global; the clipboard owns the handle.
+        let bytes = |format: u32| -> Option<Vec<u8>> {
+            let h = GetClipboardData(format).ok()?;
+            let g = HGLOBAL(h.0);
+            let n = GlobalSize(g);
+            let p = GlobalLock(g) as *const u8;
+            if p.is_null() || n == 0 {
+                return None;
+            }
+            let v = std::slice::from_raw_parts(p, n).to_vec();
+            let _ = GlobalUnlock(g);
+            Some(v)
+        };
+        let mut out = None;
+        if let Ok(h) = GetClipboardData(CF_HDROP) {
+            let drop = HDROP(h.0);
+            let n = DragQueryFileW(drop, u32::MAX, None);
+            let mut paths = Vec::new();
+            for i in 0..n {
+                let len = DragQueryFileW(drop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..got])));
+            }
+            if !paths.is_empty() {
+                out = Some(Clip::Files(paths));
+            }
+        }
+        if out.is_none() {
+            // Browsers and Snipping Tool also offer PNG (with transparency); the DIB is the fallback.
+            out = (png_format != 0)
+                .then(|| bytes(png_format))
+                .flatten()
+                .filter(|b| b.starts_with(b"\x89PNG"))
+                .or_else(|| bytes(CF_DIB).and_then(|d| dib_to_png(&d)))
+                .or_else(|| bytes(CF_DIBV5).and_then(|d| dib_to_png(&d)))
+                .map(Clip::Png);
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+/// A clipboard DIB (`CF_DIB`/`CF_DIBV5`: a BITMAPINFOHEADER or later, colour masks or palette,
+/// then the pixels) as PNG bytes, through WIC's BMP decoder and PNG encoder.
+pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET, STATFLAG_NONAME, STATSTG};
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows::core::Interface;
+    let u32_at = |i: usize| dib.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let header = u32_at(0)? as usize;
+    if !(40..=124).contains(&header) || dib.len() <= header {
+        return None;
+    }
+    let bits = u16::from_le_bytes(dib[14..16].try_into().ok()?) as u32;
+    let compression = u32_at(16)?;
+    let used = u32_at(32)?;
+    // BI_BITFIELDS / BI_ALPHABITFIELDS masks follow a plain 40-byte header.
+    let masks = match (header, compression) {
+        (40, 3) => 12,
+        (40, 6) => 16,
+        _ => 0,
+    };
+    let palette = if used > 0 { used } else if bits <= 8 { 1 << bits } else { 0 } as usize;
+    let offset = 14 + header + masks + palette * 4;
+    let mut file = Vec::with_capacity(14 + dib.len());
+    file.extend_from_slice(b"BM");
+    file.extend_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+    file.extend_from_slice(&0u32.to_le_bytes());
+    file.extend_from_slice(&(offset as u32).to_le_bytes());
+    file.extend_from_slice(dib);
+    unsafe {
+        let wic = super::gfx::wic_factory()?;
+        let input = wic.CreateStream().ok()?;
+        input.InitializeFromMemory(&file).ok()?;
+        let decoder = wic.CreateDecoderFromStream(&input, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let format = frame.GetPixelFormat().ok()?;
+        let alpha = [GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGBA].contains(&format);
+        let target = if alpha { GUID_WICPixelFormat32bppBGRA } else { GUID_WICPixelFormat24bppBGR };
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&frame, &target, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        let out: IStream = SHCreateMemStream(None)?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+        enc.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
+        let mut fr = None;
+        enc.CreateNewFrame(&mut fr, std::ptr::null_mut()).ok()?;
+        let fr = fr?;
+        fr.Initialize(None).ok()?;
+        fr.SetSize(w, h).ok()?;
+        let mut pf = target;
+        fr.SetPixelFormat(&mut pf).ok()?;
+        fr.WriteSource(&conv, std::ptr::null()).ok()?;
+        fr.Commit().ok()?;
+        enc.Commit().ok()?;
+        let mut stat = STATSTG::default();
+        out.Stat(&mut stat, STATFLAG_NONAME).ok()?;
+        out.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut png = vec![0u8; stat.cbSize as usize];
+        let mut read = 0u32;
+        out.cast::<windows::Win32::System::Com::ISequentialStream>().ok()?
+            .Read(png.as_mut_ptr().cast(), png.len() as u32, Some(&mut read)).ok().ok()?;
+        png.truncate(read as usize);
+        png.starts_with(b"\x89PNG").then_some(png)
+    }
+}
+
 #[cfg(not(test))]
 pub fn clipboard_set(hwnd: HWND, text: &str) {
     let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();

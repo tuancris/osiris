@@ -15,6 +15,7 @@ mod diff;
 mod gfx;
 mod ide;
 mod input;
+mod keymap;
 mod menu;
 mod paint;
 mod panel;
@@ -757,6 +758,13 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp.0 as u16;
+                // A held Shift or Ctrl auto-repeats WM_KEYDOWN. Those repeats are not taps: counting
+                // them opened Search Everywhere (double Shift) or Run Anything (double Ctrl) while the
+                // key was merely held. A hold also cancels a pending first tap, as in IntelliJ.
+                if matches!(vk, 0x10 | 0x11) && lp.0 & (1 << 30) != 0 {
+                    with_app(|a| { a.last_shift = None; a.last_ctrl = None; });
+                    return LRESULT(0);
+                }
                 if vk!=0x12 || lp.0 & (1<<30)==0 {
                     with_app(|a|a.alt_menu_pending=vk==0x12 && !input::mods().ctrl && !input::mods().shift);
                 }
@@ -1284,6 +1292,7 @@ fn agent_page_snapshots() {
         a.branch = Some("main".into());
         agents::new_task(&mut a);
         a.paint();
+        agents::verify_paste(&mut a,&out);
         let hub = agents::hub::existing().unwrap();
         let t0 = std::time::Instant::now();
         while hub.store.lock().provider("local-test").is_none() && t0.elapsed().as_secs() < 30 {
@@ -1515,6 +1524,12 @@ fn ui_snapshots() {
         a.open_file(&xml);
         a.paint();
         a.snapshot(&out.join("editor-xml.png")).unwrap();
+        let projects=a.project_menu();
+        assert_eq!(projects[2].label,"Clone Repository…");
+        a.open_menu(projects,80.,40.);
+        a.paint();
+        a.snapshot(&out.join("project-popup.png")).unwrap();
+        a.menu=None;
         for page in ["Appearance", "Font", "Keymap", "General"] {
             a.open_dialog(Box::new(settings::SettingsDialog::new(Some(page.into()), None)));
             a.paint();

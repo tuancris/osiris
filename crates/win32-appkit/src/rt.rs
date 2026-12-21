@@ -836,6 +836,42 @@ pub fn pasteboard_text() -> Option<String> {
     pb.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
 }
 
+/// Files copied in Finder (file URLs on the general pasteboard).
+pub fn pasteboard_files() -> Vec<PathBuf> {
+    let pb = NSPasteboard::generalPasteboard();
+    let Some(items) = pb.pasteboardItems() else { return Vec::new() };
+    let kind = unsafe { NSPasteboardTypeFileURL };
+    items
+        .iter()
+        .filter_map(|item| item.stringForType(kind))
+        .filter_map(|url| NSURL::URLWithString(&url))
+        .filter_map(|url| url.path().map(|p| PathBuf::from(p.to_string())))
+        .collect()
+}
+
+/// Whether the general pasteboard holds a picture (PNG or TIFF: screenshots, "Copy Image").
+pub fn pasteboard_has_image() -> bool {
+    let pb = NSPasteboard::generalPasteboard();
+    let types = NSArray::from_slice(&[unsafe { NSPasteboardTypePNG }, unsafe { NSPasteboardTypeTIFF }]);
+    pb.availableTypeFromArray(&types).is_some()
+}
+
+/// The pasteboard's picture as PNG bytes: PNG data as it is, TIFF (what screenshots and most
+/// apps copy) converted through `NSBitmapImageRep`.
+pub fn pasteboard_png() -> Option<Vec<u8>> {
+    let pb = NSPasteboard::generalPasteboard();
+    if let Some(data) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
+        let bytes = data.to_vec();
+        if bytes.starts_with(b"\x89PNG") {
+            return Some(bytes);
+        }
+    }
+    let tiff = pb.dataForType(unsafe { NSPasteboardTypeTIFF })?;
+    let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+    Some(png.to_vec())
+}
+
 pub fn set_pasteboard_text(t: &str) {
     let pb = NSPasteboard::generalPasteboard();
     pb.clearContents();

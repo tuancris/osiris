@@ -204,6 +204,10 @@ pub struct SettingsDialog {
     back:Vec<usize>,forward:Vec<usize>,
     /// The native (pre-spec) page drawn for the selected node, `NONE` for none.
     page: usize,
+    key_filter:TextField,
+    filter_rect:R,
+    filtering:bool,
+    collapsed:std::collections::HashSet<usize>,
     search: TextField,
     texts: Vec<TextField>,
     checks: Vec<bool>,
@@ -247,6 +251,8 @@ impl SettingsDialog {
             back:vec![],forward:vec![],
             nodes, roots, open: HashSet::new(), cur: 0, tree_scroll: 0.0, tree_r: R::default(), form,
             page: NONE,
+            key_filter:TextField{search_icon:true,placeholder:"Search actions or shortcuts".into(),..Default::default()},
+            filtering:false,filter_rect:R::default(),collapsed:Default::default(),
             search: TextField{search_icon:true,..Default::default()},
             texts,
             checks,
@@ -531,20 +537,55 @@ impl Dialog for SettingsDialog {
                 y += 32.0;
             }
             3 => {
-                let q = self.search.text.to_lowercase();
+                let q = self.key_filter.text.trim().to_lowercase();
+                let preset=super::keymap::current();
+                app.ui_combo(R::new(px,y,240.,30.),super::keymap::data::PRESETS[preset].1,Hit::Dialog(3890));
+                self.filter_rect=R::new(px+250.,y,(pw-250.).max(40.),30.);
+                app.ui_field(&mut self.key_filter,self.filter_rect,self.filtering,Hit::Dialog(3891));
+                y+=36.;
                 let hint=if self.capture.is_some() && cfg!(target_os="macos") {"⌘/⌥ + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else if self.capture.is_some(){"Ctrl/Alt + letter or digit, or F1–F12   ·   Delete to clear   ·   Esc to cancel"}else{"Double-click a highlighted action to add a keyboard shortcut"};
                 app.ui_label(R::new(px,y,pw,24.),hint);y+=26.;
-                let rows: Vec<&(&str, &str)> = KEYMAP.iter().filter(|(a, k)| q.is_empty() || a.to_lowercase().contains(&q) || k.to_lowercase().contains(&q) || shortcut_label(k).to_lowercase().contains(&q)).collect();
+                use super::keymap::{bindings,data::ACTIONS};
+                let map=bindings(preset);
+                let mut rows=vec![];
+                let groups=["Main Menu","File","Edit","View","Navigate","Code","Refactor","Build","Run","Tools","Git","Window","Help"];
+                for (g,group) in groups.iter().enumerate(){
+                    let mut entries=Vec::new();
+                    if g==0{
+                        for &(name,default) in KEYMAP{
+                            let id=ACTIONS.iter().find(|a|a.1.trim_end_matches('…')==name).map(|a|a.0);
+                            let key=id.and_then(|id|map.get(id)).map(|v|v.join(", ")).unwrap_or_else(||default.to_string());
+                            if name.to_lowercase().contains(&q)||key.to_lowercase().contains(&q){entries.push((name,key,None));}
+                        }
+                    }else{
+                        for &(id,name,category,_,_) in ACTIONS{
+                            if category!=*group{continue}
+                            let key=map.get(id).map(|v|v.join(", ")).unwrap_or_default();
+                            if name.to_lowercase().contains(&q)||key.to_lowercase().contains(&q)||group.to_lowercase().contains(&q){entries.push((name,key,None));}
+                        }
+                    }
+                    if entries.is_empty(){continue}
+                    let folded=self.collapsed.contains(&g)&&q.is_empty();
+                    rows.push((*group,String::new(),Some((g,folded))));
+                    if !folded{rows.extend(entries)}
+                }
                 let list = R::new(px, y, pw, body.b() - 60.0 - y);
                 app.gfx.fill_round(list, 6.0, t.island);
                 app.gfx.clip(list);
                 let max = (rows.len() as f32 * 24.0 + 8.0 - list.h).max(0.0);
                 self.keymap_scroll = self.keymap_scroll.clamp(0.0, max);
-                for (i, (a, k)) in rows.iter().enumerate() {
+                for (i, (a, k,section)) in rows.iter().enumerate() {
                     let ry = list.y + 4.0 + i as f32 * 24.0 - self.keymap_scroll;
-                    let idx=KEYMAP.iter().position(|v|v.0==*a).unwrap();
+                    if ry+24.<list.y||ry>list.b(){continue}
+                    if let Some((g,folded))=section{
+                        let rr=R::new(list.x,ry,list.w,24.);
+                        app.gfx.text(&format!("  {}  {a}",if *folded{"▸"}else{"▾"}),rr,Font::Ui13Bold,t.fg_strong,Align::Left);
+                        if ry>=list.y&&rr.b()<=list.b(){app.hit(rr,Hit::Dialog(3900+*g as u32));}
+                        continue
+                    }
+                    let idx=KEYMAP.iter().position(|v|v.0==*a);
                     let rr=R::new(list.x,ry,list.w,24.);
-                    if ry>=list.y && rr.b()<=list.b(){
+                    if ry>=list.y && rr.b()<=list.b() && let Some(idx)=idx{
                         let h=Hit::Dialog(3100+idx as u32);
                         if self.capture==Some(idx)||app.is_hover(h){app.gfx.fill(rr,t.tree_selected);}
                         app.hit(rr,h);
@@ -656,6 +697,10 @@ impl Dialog for SettingsDialog {
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         if self.ssh_page() && id>=90000 && let Some(p)=self.ssh.as_mut(){self.search_focus=false;p.click(app,id,x,y,clicks);return}
         self.capture=None;
+        self.filtering=self.page==3 && id==3891;
+        if self.filtering{self.search_focus=false;self.capture=None;self.key_filter.click(app,self.filter_rect,x,y,false,clicks);return}
+        if self.page==3 && (3900..3913).contains(&id){let g=(id-3900)as usize;if !self.collapsed.insert(g){self.collapsed.remove(&g);}return}
+        if self.page==3 && id==3890{app.open_menu(super::keymap::choices(),x-60.,y+14.);return}
         if self.page==3 && (3100..3100+KEYMAP.len() as u32).contains(&id){
             if clicks>=2{self.capture=Some((id-3100) as usize);self.search_focus=false;}
             return
@@ -842,6 +887,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if self.page==3&&self.filtering{self.keymap_scroll=0.;return self.key_filter.key(vk,m,app.hwnd)}
         if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut() && p.key(app,vk,m){return true}
         if let Some(i)=self.capture{
             if vk==VK_ESCAPE.0{self.capture=None;return true}
@@ -916,6 +962,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn char(&mut self, _app: &mut App, ch: char) -> bool {
+        if self.page==3&&self.filtering{self.keymap_scroll=0.;return self.key_filter.char(ch)}
         if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut(){return p.input(ch)}
         if self.page==12 && !self.search_focus{return self.plugins.market.input(ch)}
         if !self.search_focus

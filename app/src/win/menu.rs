@@ -35,6 +35,7 @@ pub enum Action {
     CheckUpdates,
     /// Theme by name (see `Theme::by_name`).
     Theme(String),
+    Preset(usize),
     /// View › Appearance modes: "zen", "distraction", "fullscreen", "presentation".
     ViewMode(String),
     /// Main toolbar visibility flags.
@@ -297,7 +298,11 @@ impl App {
             let fg = if it.enabled { t.fg_strong } else { t.fg_faint };
             let mut tx = row.x + if m.compact{4.}else if m.database{8.}else{10.};
             if has_icons {
-                if let Some(ic) = it.icon {
+                if matches!(it.action,Action::OpenRecent(_)) && !it.shortcut.is_empty(){
+                    let badge=R::new(tx,row.y+(m.row_h-18.)/2.,18.,18.);
+                    self.gfx.fill_round(badge,5.,if it.checked{0x99610fff}else{0x4468aaff});
+                    self.gfx.text(&it.label.chars().take(1).collect::<String>().to_uppercase(),badge,Font::Ui12,0xffffffff,Align::Center);
+                }else if let Some(ic) = it.icon {
                     let size = if m.database { 14. } else { 16. };
                     self.gfx.icon(ic, t.dark, tx, row.y + (m.row_h-size)/2., size);
                 } else if it.checked {
@@ -306,7 +311,7 @@ impl App {
                 tx += icon_w;
             }
             let reserve=if m.compact && !it.shortcut.is_empty(){self.gfx.measure(&it.shortcut,font)+16.}else if m.compact && !it.children.is_empty(){24.}else{8.};
-            self.gfx.text(&it.label, R::new(tx, row.y, (row.r()-tx-reserve).max(1.), m.row_h), font, fg, Align::Left);
+            self.gfx.text(&it.label, R::new(tx, row.y, (row.r()-tx-reserve).max(1.), m.row_h), if matches!(it.action,Action::OpenRecent(_)){Font::Ui13Bold}else{font}, fg, Align::Left);
             if !it.shortcut.is_empty() {
                 let key_w=if m.compact{reserve-16.}else{key_w};
                 let sr = R::new(row.r() - key_w - if m.compact { 8. } else if has_sub {24.} else {12.}, row.y, key_w + 2.0, m.row_h);

@@ -22,6 +22,47 @@ pub fn clipboard_get(_: HWND) -> Option<String> {
     windows::mac::pasteboard_text().map(|t| t.replace("\r\n", "\n"))
 }
 
+/// What a paste into an agent composer brings besides plain text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    /// Files copied in Finder.
+    Files(Vec<PathBuf>),
+    /// A picture (screenshot, browser "Copy Image"…) as PNG bytes.
+    Png(Vec<u8>),
+}
+
+#[cfg(test)]
+thread_local! { static TEST_MEDIA: std::cell::RefCell<Option<Clip>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
+pub fn set_test_media(clip: Option<Clip>) {
+    TEST_MEDIA.with(|c| *c.borrow_mut() = clip);
+}
+#[cfg(test)]
+pub fn clipboard_media(_: HWND) -> Option<Clip> {
+    TEST_MEDIA.with(|c| c.borrow().clone())
+}
+
+/// Files or a picture on the pasteboard, when a paste should take them rather than its text
+/// (same rules as on Windows: files win; a picture wins unless there is real text too).
+#[cfg(not(test))]
+pub fn clipboard_media(_: HWND) -> Option<Clip> {
+    let files = windows::mac::pasteboard_files();
+    if !files.is_empty() {
+        return Some(Clip::Files(files));
+    }
+    if !windows::mac::pasteboard_has_image() {
+        return None;
+    }
+    if let Some(text) = windows::mac::pasteboard_text() {
+        let t = text.trim();
+        let url_only = !t.contains(char::is_whitespace) && (t.starts_with("http://") || t.starts_with("https://"));
+        if !t.is_empty() && !url_only {
+            return None;
+        }
+    }
+    windows::mac::pasteboard_png().map(Clip::Png)
+}
+
 #[cfg(not(test))]
 pub fn clipboard_set(_: HWND, text: &str) {
     windows::mac::set_pasteboard_text(text);

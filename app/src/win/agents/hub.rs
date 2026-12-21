@@ -540,11 +540,14 @@ impl Hub {
     }
 
     pub fn prompt(self: &Arc<Self>, id: &str, text: String, files: Vec<PathBuf>) {
+        self.prompt_media(id,text,files,vec![])
+    }
+    pub fn prompt_media(self: &Arc<Self>, id:&str,text:String,files:Vec<PathBuf>,images:Vec<ide_agent::AgentImage>){
         let me = self.clone();
         let id = id.to_string();
         self.rt.spawn(async move {
             let prompt =
-                AgentPrompt { text, files: files.into_iter().map(ide_core::IpcPath).collect(), ..Default::default() };
+                AgentPrompt { text, images, files: files.into_iter().map(ide_core::IpcPath).collect(), ..Default::default() };
             if let Err(e) = me.mgr.prompt(&id, prompt, false).await {
                 me.store.lock().messages.push(e.to_string());
                 me.wake();

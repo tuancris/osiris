@@ -94,7 +94,12 @@ pub struct Gfx {
     depth: Cell<u32>,
     size: (u32, u32),
     scratch: RefCell<Option<Scratch>>,
+    /// Pictures by caller key (see [`Gfx::picture`]), decoded once; `None` when unreadable.
+    pictures: RefCell<HashMap<u64, Option<(Cf, (u32, u32))>>>,
 }
+
+/// Pictures kept decoded; older ones are dropped together when there are more.
+const MAX_PICTURES: usize = 32;
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -154,6 +159,7 @@ impl Gfx {
             depth: Cell::new(0),
             size: (1280, 820),
             scratch: RefCell::new(None),
+            pictures: RefCell::default(),
         };
         g.build_formats()?;
         Ok(g)
@@ -569,6 +575,56 @@ impl Gfx {
             CGContextRestoreGState(ctx);
             CGImageRelease(img);
         }
+    }
+}
+
+impl Gfx {
+    /// The pixel size of picture `key`, decoding `bytes()` (PNG, JPEG, GIF, WebP, TIFF…) the first
+    /// time. `None` when ImageIO can't read them.
+    pub fn picture_size(&self, key: u64, bytes: &dyn Fn() -> Option<Vec<u8>>) -> Option<(u32, u32)> {
+        let mut cache = self.pictures.borrow_mut();
+        if !cache.contains_key(&key) {
+            if cache.len() >= MAX_PICTURES {
+                cache.clear();
+            }
+            cache.insert(key, bytes().and_then(|b| decode_picture(&b)));
+        }
+        cache.get(&key).and_then(|d| d.as_ref()).map(|d| d.1)
+    }
+
+    /// Draws picture `key` into `r`, covering it (cropped) or fitting inside it (`cover` false).
+    pub fn picture(&self, key: u64, bytes: &dyn Fn() -> Option<Vec<u8>>, r: R, cover: bool) -> Option<(u32, u32)> {
+        let (w, h) = self.picture_size(key, bytes)?;
+        let ctx = self.c();
+        if ctx.is_null() {
+            return Some((w, h));
+        }
+        let cache = self.pictures.borrow();
+        let img = cache.get(&key)?.as_ref()?.0.get();
+        let scale = if cover { (r.w / w as f32).max(r.h / h as f32) } else { (r.w / w as f32).min(r.h / h as f32) };
+        let (dw, dh) = (w as f32 * scale, h as f32 * scale);
+        let dst = R::new(r.x + (r.w - dw) / 2.0, r.y + (r.h - dh) / 2.0, dw, dh);
+        unsafe {
+            CGContextSaveGState(ctx);
+            CGContextClipToRect(ctx, CGRect::new(r.x as f64, r.y as f64, r.w as f64, r.h as f64));
+            CGContextSetInterpolationQuality(ctx, 3);
+            CGContextTranslateCTM(ctx, dst.x as f64, (dst.y + dst.h) as f64);
+            CGContextScaleCTM(ctx, 1.0, -1.0);
+            CGContextDrawImage(ctx, CGRect::new(0.0, 0.0, dst.w as f64, dst.h as f64), img);
+            CGContextRestoreGState(ctx);
+        }
+        Some((w, h))
+    }
+}
+
+/// The first image of an encoded picture, through ImageIO.
+fn decode_picture(bytes: &[u8]) -> Option<(Cf, (u32, u32))> {
+    unsafe {
+        let data = Cf::new(CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize))?;
+        let src = Cf::new(CGImageSourceCreateWithData(data.get(), std::ptr::null()))?;
+        let img = Cf::new(CGImageSourceCreateImageAtIndex(src.get(), 0, std::ptr::null()))?;
+        let size = (CGImageGetWidth(img.get()) as u32, CGImageGetHeight(img.get()) as u32);
+        (size.0 > 0 && size.1 > 0).then_some((img, size))
     }
 }
 

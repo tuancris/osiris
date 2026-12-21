@@ -750,6 +750,10 @@ impl App {
             }
             return (Command::Repaint, true);
         }
+        let vk=if self.popup.is_none() && matches!(self.focus,Focus::Editor|Focus::Tree) && super::settings::extra_action(vk,&m).is_none(){
+            super::keymap::remap(vk,&mut m)
+        }else{vk};
+        key=VIRTUAL_KEY(vk);
         if self.popup.is_none() && let Some(c)=super::actions::gaps::shortcut(self,vk,m.ctrl,m.shift,m.alt){return (if c.is_empty(){Command::Repaint}else{Command::Action(Action::Cmd(c))},true)}
         if let Some(r) = super::vim::key(self, vk) { return r; }
         if self.focus==Focus::Tree && self.popup.is_none() && m.alt && m.ctrl && !m.shift && matches!(key,VK_L|VK_Y) && let Some(r)=self.rows.get(self.tree_sel){

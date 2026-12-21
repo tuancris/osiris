@@ -3,6 +3,12 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.6
+
+- Paste screenshots and image files into new and ongoing agent chats. Preview and remove attachments before sending.
+- Browse keyboard presets and project shortcuts. Holding Shift or Ctrl no longer counts as a double tap on Windows.
+- Includes XML highlighting and the Windows ligature fix from 0.2.5.
+
 ## 0.2.5
 
 - XML files now use the same colours as the IntelliJ Islands schemes. Tags and their angle brackets share the tag colour. Attribute names use the attribute colour, and attribute values, quotes included, use the string colour. Element text stays plain.

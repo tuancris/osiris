@@ -69,8 +69,20 @@ pub struct Snapshot {
     bmp: windows::Win32::Graphics::Imaging::IWICBitmap,
     size: (u32, u32),
     saved: (Option<ID2D1RenderTarget>, Option<ID2D1HwndRenderTarget>, Option<ID2D1DeviceContext5>),
-    caches: (HashMap<u32, ID2D1SolidColorBrush>, HashMap<usize, Option<(ID2D1SvgDocument, f32)>>, HashMap<blake3::Hash, ID2D1SvgDocument>),
+    caches: (HashMap<u32, ID2D1SolidColorBrush>, HashMap<usize, Option<(ID2D1SvgDocument, f32)>>, HashMap<blake3::Hash, ID2D1SvgDocument>, HashMap<u64, ID2D1Bitmap>),
 }
+
+/// A decoded picture (32bpp premultiplied BGRA, at most [`MAX_DECODED`] px a side), kept
+/// independently of the render target so a new target only re-uploads it.
+struct Decoded {
+    wic: windows::Win32::Graphics::Imaging::IWICBitmap,
+    size: (u32, u32),
+}
+
+/// Longest side kept for a decoded picture: enough for a full-window preview.
+const MAX_DECODED: u32 = 2048;
+/// Pictures kept decoded; older ones are dropped together when there are more.
+const MAX_PICTURES: usize = 32;
 
 pub struct Gfx {
     hwnd: HWND,
@@ -83,6 +95,10 @@ pub struct Gfx {
     formats: HashMap<Font, IDWriteTextFormat>,
     catalog_icons:RefCell<HashMap<blake3::Hash,ID2D1SvgDocument>>,
     svgs: RefCell<HashMap<usize, Option<(ID2D1SvgDocument, f32)>>>,
+    /// Pictures by caller key (see [`Gfx::picture`]): decoded once (or `None` when they can't be).
+    pictures: RefCell<HashMap<u64, Option<Decoded>>>,
+    /// Their bitmaps on the current target.
+    bitmaps: RefCell<HashMap<u64, ID2D1Bitmap>>,
     pub dpi: f32,
     pub code_size: f32,
     pub line_h: f32,
@@ -187,6 +203,8 @@ impl Gfx {
                 formats: HashMap::new(),
                 catalog_icons:Default::default(),
                 svgs: RefCell::default(),
+                pictures: RefCell::default(),
+                bitmaps: RefCell::default(),
                 dpi,
                 code_size: 13.0,
                 line_h: 22.0,
@@ -281,6 +299,7 @@ impl Gfx {
             self.brushes.borrow_mut().clear();
             self.svgs.borrow_mut().clear();
             self.catalog_icons.borrow_mut().clear();
+            self.bitmaps.borrow_mut().clear();
         }
         Ok(())
     }
@@ -373,7 +392,7 @@ impl Gfx {
             let snap = Snapshot {
                 wic, bmp, size: (pw, ph),
                 saved: (self.target.take(), self.hwnd_target.take(), self.dc5.take()),
-                caches: (self.brushes.take(), self.svgs.take(), self.catalog_icons.take()),
+                caches: (self.brushes.take(), self.svgs.take(), self.catalog_icons.take(), self.bitmaps.take()),
             };
             self.dc5 = rt.cast::<ID2D1DeviceContext5>().ok();
             rt.BeginDraw();
@@ -393,6 +412,7 @@ impl Gfx {
             *self.brushes.borrow_mut() = caches.0;
             *self.svgs.borrow_mut() = caches.1;
             *self.catalog_icons.borrow_mut() = caches.2;
+            *self.bitmaps.borrow_mut() = caches.3;
             drawn?;
             let stream = wic.CreateStream()?;
             let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -654,6 +674,107 @@ impl Gfx {
             }
         }
     }
+}
+
+impl Gfx {
+    /// The pixel size of picture `key`, decoding `bytes()` (PNG, JPEG, GIF, WebP, BMP…) the first
+    /// time. `None` when the bytes are not a picture WIC can read.
+    pub fn picture_size(&self, key: u64, bytes: &dyn Fn() -> Option<Vec<u8>>) -> Option<(u32, u32)> {
+        let mut cache = self.pictures.borrow_mut();
+        if !cache.contains_key(&key) {
+            if cache.len() >= MAX_PICTURES {
+                cache.clear();
+                self.bitmaps.borrow_mut().clear();
+            }
+            cache.insert(key, bytes().and_then(|b| decode_picture(&b)));
+        }
+        cache.get(&key).and_then(|d| d.as_ref()).map(|d| d.size)
+    }
+
+    /// Draws picture `key` into `r`: scaled to cover it (cropped) or to fit inside it (`cover` false,
+    /// centred). The decoded picture and its bitmap are cached, so a repaint only draws.
+    pub fn picture(&self, key: u64, bytes: &dyn Fn() -> Option<Vec<u8>>, r: R, cover: bool) -> Option<(u32, u32)> {
+        let (w, h) = self.picture_size(key, bytes)?;
+        let target = self.target.as_ref()?;
+        let bitmap = {
+            let mut bitmaps = self.bitmaps.borrow_mut();
+            match bitmaps.get(&key) {
+                Some(b) => b.clone(),
+                None => {
+                    let cache = self.pictures.borrow();
+                    let d = cache.get(&key)?.as_ref()?;
+                    let b = unsafe { target.CreateBitmapFromWicBitmap(&d.wic, None) }.ok()?;
+                    bitmaps.insert(key, b.clone());
+                    b
+                }
+            }
+        };
+        let (dst, src) = picture_rects(w as f32, h as f32, r, cover);
+        let src = D2D_RECT_F { left: src.x, top: src.y, right: src.r(), bottom: src.b() };
+        unsafe { target.DrawBitmap(&bitmap, Some(&dst.d2d()), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src)) };
+        Some((w, h))
+    }
+}
+
+/// Where a `w`×`h` picture lands in `r` and which part of it shows (both in its own pixels for the
+/// source): `cover` crops the overflow, otherwise the whole picture fits, centred.
+pub fn picture_rects(w: f32, h: f32, r: R, cover: bool) -> (R, R) {
+    let scale = if cover { (r.w / w).max(r.h / h) } else { (r.w / w).min(r.h / h) };
+    if cover {
+        let (sw, sh) = (r.w / scale, r.h / scale);
+        (r, R::new((w - sw) / 2.0, (h - sh) / 2.0, sw, sh))
+    } else {
+        let (dw, dh) = (w * scale, h * scale);
+        (R::new(r.x + (r.w - dw) / 2.0, r.y + (r.h - dh) / 2.0, dw, dh), R::new(0.0, 0.0, w, h))
+    }
+}
+
+/// Decodes the first frame of an encoded picture to premultiplied BGRA, scaled down to
+/// [`MAX_DECODED`] on its longest side.
+fn decode_picture(bytes: &[u8]) -> Option<Decoded> {
+    use windows::Win32::Graphics::Imaging::*;
+    unsafe {
+        let wic = wic_factory()?;
+        let stream = wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let src: IWICBitmapSource = if w.max(h) > MAX_DECODED {
+            let s = MAX_DECODED as f32 / w.max(h) as f32;
+            (w, h) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
+            let scaler = wic.CreateBitmapScaler().ok()?;
+            scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant).ok()?;
+            scaler.cast().ok()?
+        } else {
+            frame.cast().ok()?
+        };
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        // Copy the pixels now: the stream reads from `bytes`, which the caller drops.
+        let bmp = wic.CreateBitmapFromSource(&conv, WICBitmapCacheOnLoad).ok()?;
+        Some(Decoded { wic: bmp, size: (w, h) })
+    }
+}
+
+thread_local! {
+    static WIC: RefCell<Option<windows::Win32::Graphics::Imaging::IWICImagingFactory>> = const { RefCell::new(None) };
+}
+
+/// The WIC factory of this (UI) thread.
+pub fn wic_factory() -> Option<windows::Win32::Graphics::Imaging::IWICImagingFactory> {
+    use windows::Win32::System::Com::*;
+    WIC.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.is_none() {
+            *f = unsafe { CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok();
+        }
+        f.clone()
+    })
 }
 
 /// Contextual alternates and standard ligatures off: the code font keeps one glyph per character.

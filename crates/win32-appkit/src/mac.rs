@@ -4,7 +4,7 @@
 
 pub use crate::rt::{
     SHOW_NOTES, CHECK_UPDATES, TERMINAL_FOCUSED,
-    command_down, control_down, pasteboard_text, set_pasteboard_text, full_screen, menu_bar, open_with_finder, os_notify, pick_path, save_path, set_caret_rect, set_terminal_keys, toggle_full_screen,
+    command_down, control_down, pasteboard_text, pasteboard_files, pasteboard_has_image, pasteboard_png, set_pasteboard_text, full_screen, menu_bar, open_with_finder, os_notify, pick_path, save_path, set_caret_rect, set_terminal_keys, toggle_full_screen,
     traffic_lights_width, defer, merge_workbench_windows, switch_workbench_window, MenuItem,
 };
 
@@ -156,6 +156,9 @@ pub mod ffi {
         pub fn CGDataProviderCreateWithCFData(d: CFTypeRef) -> CFTypeRef;
         pub fn CGImageCreate(w: usize, h: usize, bpc: usize, bpp: usize, bpr: usize, cs: CFTypeRef, info: u32, provider: CFTypeRef, decode: *const f64, interpolate: bool, intent: i32) -> CFTypeRef;
         pub fn CGImageRelease(i: CFTypeRef);
+        pub fn CGImageGetWidth(i: CFTypeRef) -> usize;
+        pub fn CGImageGetHeight(i: CFTypeRef) -> usize;
+        pub fn CGImageCreateWithImageInRect(i: CFTypeRef, r: CGRect) -> CFTypeRef;
         pub fn CGMainDisplayID() -> u32;
         pub fn CGDisplayPixelsHigh(d: u32) -> usize;
     }
@@ -210,6 +213,8 @@ pub mod ffi {
         pub fn CGImageDestinationCreateWithURL(url: CFTypeRef, kind: CFTypeRef, n: usize, opts: CFTypeRef) -> CFTypeRef;
         pub fn CGImageDestinationAddImage(d: CFTypeRef, img: CFTypeRef, props: CFTypeRef);
         pub fn CGImageDestinationFinalize(d: CFTypeRef) -> bool;
+        pub fn CGImageSourceCreateWithData(data: CFTypeRef, opts: CFTypeRef) -> CFTypeRef;
+        pub fn CGImageSourceCreateImageAtIndex(s: CFTypeRef, i: usize, opts: CFTypeRef) -> CFTypeRef;
     }
 
     /// A CFString for `s` (+1).

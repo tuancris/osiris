@@ -70,7 +70,7 @@ impl App {
             ),
             MenuItem::sub(
                 "Keymap",
-                vec![m("Windows", Action::None).checked(true), MenuItem::sep(), m("Configure Keymap…", Action::Settings(Some("Keymap".into())))],
+                {let mut items=super::keymap::choices();items.push(MenuItem::sep());items.push(m("Configure Keymap…",Action::Settings(Some("Keymap".into()))));items},
             ),
             MenuItem::sub(
                 "View Mode",
@@ -96,13 +96,24 @@ impl App {
 
     /// The project widget dropdown: open, recent projects, close.
     pub fn project_menu(&self) -> Vec<MenuItem> {
-        let mut v = vec![m("Open…", Action::Menu(id::OPEN_PROJECT)).key("Ctrl+Shift+O"), m("Open File…", Action::Menu(id::OPEN_FILE)).key("Ctrl+O")];
+        let mut v = vec![
+            m("New Project…", Action::Cmd("file.newProject")).icon(icons::ADD),
+            m("Open…",Action::Menu(id::OPEN_PROJECT)).icon(icons::FOLDER),
+            m("Clone Repository…",Action::Cmd("vcs.clone")).icon(icons::BRANCH),
+            m("Remote Development…",Action::Cmd("remote.connect")).icon(icons::EXTERNAL_TOOLS)];
+        if let Some(p)=&self.project{
+            v.push(MenuItem::sep());
+            v.push(m("Open Projects",Action::None).enabled(false));
+            let name=p.file_name().unwrap_or_default().to_string_lossy();
+            v.push(m(&name,Action::OpenRecent(p.clone())).key(&p.display().to_string()).checked(true));
+        }
         let recent: Vec<PathBuf> = crate::state::recent_projects().into_iter().filter(|p| Some(p) != self.project.as_ref()).collect();
         if !recent.is_empty() {
             v.push(MenuItem::sep());
+            v.push(m("Recent Projects",Action::None).enabled(false));
             for p in recent.into_iter().take(12) {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                v.push(m(&format!("{name}    {}", p.display()), Action::OpenRecent(p)));
+                v.push(m(&name,Action::OpenRecent(p.clone())).key(&p.display().to_string()));
             }
         }
         if self.project.is_some() {
@@ -488,6 +499,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::CheckUpdates => {
             super::with_app(|app| super::update::check(app, true));
         }
+        Action::Preset(i)=>{if let Some(p)=super::keymap::data::PRESETS.get(i){crate::state::set("keyboard.preset",p.0);}}
         Action::Theme(name) => {
             super::with_app(|app| app.set_theme(&name));
         }

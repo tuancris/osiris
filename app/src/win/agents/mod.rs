@@ -137,6 +137,8 @@ enum Target {
     SignIn(String),
 
     SessionInput,
+    RemoveImage(String,usize),
+    Zoom(u64,String),
     Stream,
     Expand(usize),
     Permission(u32, Option<String>),
@@ -235,6 +237,8 @@ pub struct Agents {
     provider: String,
     config: Vec<AgentConfigChoice>,
     isolation: Isolation,
+    pictures: std::collections::HashMap<String,Vec<ide_agent::AgentImage>>,
+    zoom: Option<(u64,String)>,
     attachments: Vec<std::path::PathBuf>,
     starting: Option<u64>,
     next_key: u64,
@@ -286,7 +290,7 @@ impl Default for Agents {
             provider: crate::state::get("agents.provider").unwrap_or_else(|| "claude".into()),
             config: Vec::new(),
             isolation: Isolation::Local,
-            attachments: Vec::new(),
+            pictures:Default::default(),zoom:None,attachments: Vec::new(),
             starting: None,
             next_key: 1,
 
@@ -362,6 +366,27 @@ fn ago(ms: f64) -> String {
 }
 
 impl Agents {
+    fn thumbnails(&mut self,app:&mut App,page:&str,images:&[ide_agent::AgentImage],area:R){
+        use base64::Engine;
+        use std::hash::{Hash,Hasher};
+        let step=(area.w/images.len().max(1) as f32).min(80.);
+        for (i,img) in images.iter().enumerate(){
+            let mut hash=std::collections::hash_map::DefaultHasher::new();
+            img.data.hash(&mut hash);
+            let k=hash.finish();
+            let r=R::new(area.x+i as f32*step,area.y,(step-3.).max(1.),area.h);
+            let bytes=||base64::engine::general_purpose::STANDARD.decode(&img.data).ok();
+            app.gfx.picture(k,&bytes,r,true);
+            app.push_hit(r,self.target(Target::Zoom(k,img.data.clone())));
+            if !page.is_empty(){
+                let close=R::new(r.r()-18.,r.y,18.,18.);
+                app.gfx.fill_round(close,8.,0x333333ff);
+                app.gfx.text("×",close,Font::Ui13,0xffffffff,Align::Center);
+                app.push_hit(close,self.target(Target::RemoveImage(page.into(),i)));
+            }
+        }
+    }
+
     fn target(&mut self, t: Target) -> Hit {
         if self.in_list {
             self.list_targets.push(t);
@@ -511,7 +536,7 @@ impl Agents {
             tx += self.chip(app, tx, ty + 4.0, None, &label, h) + 4.0;
         }
         let can = provider.as_ref().is_some_and(|p| p.installed)
-            && !self.home.text.trim().is_empty()
+            && (!self.home.text.trim().is_empty()||self.pictures.get(HOME).is_some_and(|v|!v.is_empty()))
             && self.starting.is_none();
         let send = self.target(Target::Send);
         self.send_button(app, R::new(bx.r() - 36.0, ty + 3.0, 28.0, 28.0), can, false, send);
@@ -531,7 +556,11 @@ impl Agents {
             );
         }
         // Under the box: where the agent works.
-        let wy = bx.b() + if self.attachments.is_empty() { 6.0 } else { 28.0 };
+        let imgs=self.pictures.remove(HOME).unwrap_or_default();
+        let extra=if imgs.is_empty(){0.}else{58.};
+        self.thumbnails(app,HOME,&imgs,R::new(bx.x,bx.b()+if self.attachments.is_empty(){4.}else{26.},bx.w,extra));
+        self.pictures.insert(HOME.into(),imgs);
+        let wy = bx.b()+extra + if self.attachments.is_empty() { 6.0 } else { 28.0 };
         let proj = app
             .project
             .as_ref()
@@ -748,7 +777,10 @@ impl Agents {
             app.gfx.fill(R::new(meter.x,meter.y,80.*ratio,3.),if ratio>0.9{0xe09045ff}else{t.accent});
         }
         // Composer docked at the bottom.
-        let comp_h = 96.0;
+        let page=format!("agent:{id}");
+        let imgs=self.pictures.remove(&page).unwrap_or_default();
+        let extra=if imgs.is_empty(){0.}else{58.};
+        let comp_h = 96.0+extra;
         let comp = R::new(x, body.b() - comp_h - 12.0, w, comp_h);
         // Out of quota (or failed): offer the other agents, which continue the conversation.
         let others: Vec<(String, String)> = if matches!(tv.task.status, AgentStatus::Limited | AgentStatus::Failed) {
@@ -826,14 +858,17 @@ impl Agents {
             if focused { t.accent } else { t.border_popup },
             if focused { 2.0 } else { 1.0 },
         );
-        let input_r = R::new(comp.x + 2.0, comp.y + 4.0, comp.w - 4.0, comp.h - 40.0);
+        self.thumbnails(app,&page,&imgs,R::new(comp.x+5.,comp.y+4.,comp.w-10.,extra));
+        let has_images=!imgs.is_empty();
+        self.pictures.insert(page,imgs);
+        let input_r = R::new(comp.x + 2.0, comp.y + 4.0+extra, comp.w - 4.0, comp.h - 40.0-extra);
         if focused {
             self.field_r = input_r;
         }
         let s = self.session(id);
         let mut input = std::mem::take(&mut s.input);
         paint_field(app, &mut input, input_r, focused);
-        let can_send = !input.text.trim().is_empty();
+        let can_send = has_images|| !input.text.trim().is_empty();
         self.session(id).input = input;
         let h = self.target(Target::SessionInput);
         app.push_hit(input_r, h);
@@ -971,13 +1006,14 @@ impl Agents {
     fn entry_height(&mut self, app: &App, id: &str, i: usize, e: &AgentEntry, w: f32) -> f32 {
         let expanded = self.sessions.get(id).is_some_and(|s| s.expanded.contains(&i));
         match e {
-            AgentEntry::User { text, attachments, .. } => {
+            AgentEntry::User { text, attachments, images,.. } => {
                 let tw = (w * 0.8).min(w - 40.0);
                 let measured = app.gfx.measure(text.lines().next().unwrap_or(""), Font::Ui13);
                 let bw = if text.contains('\n') { tw } else { (measured + 4.0).min(tw) };
                 self.rendered(app, id, i, text, bw, false)
                     + 20.0
                     + 12.0
+                    + if images.is_empty(){0.}else{80.}
                     + if attachments.is_empty() { 0.0 } else { 20.0 }
             }
             AgentEntry::Agent { text } => self.rendered(app, id, i, text, w, true) + 14.0,
@@ -1037,7 +1073,9 @@ impl Agents {
             }
         };
         match e {
-            AgentEntry::User { attachments, .. } => {
+            AgentEntry::User { attachments, images,.. } => {
+                let mut r=r;
+                if !images.is_empty(){r.h-=80.;self.thumbnails(app,"",images,R::new(r.x,r.b(),r.w,76.));}
                 let lw = self.sessions.get(id).and_then(|s| s.layouts.get(&i)).map(|l| l.1).unwrap_or(r.w * 0.6);
                 let bh = r.h - 12.0 - if attachments.is_empty() { 0.0 } else { 20.0 };
                 let bw = lw + 24.0;
@@ -1276,7 +1314,7 @@ impl Agents {
     fn start(&mut self, app: &mut App) {self.launch(app,false,None)}
     fn launch(&mut self,app:&mut App,swarm:bool,compare:Option<(String,Vec<AgentConfigChoice>)>){
         let text = self.home.text.trim().to_string();
-        if text.is_empty() || self.starting.is_some() {
+        if (text.is_empty() && self.pictures.get(HOME).is_none_or(Vec::is_empty)) || self.starting.is_some() {
             return;
         }
         let Some(hub) = self.hub(app) else { return };
@@ -1287,7 +1325,7 @@ impl Agents {
         crate::state::set("agents.provider", &self.provider);
         let req = NewAgentTask {
             prompt: ide_agent::AgentPrompt {
-                files: self.take_files(&text).into_iter().map(ide_core::IpcPath).collect(),
+                images:self.pictures.remove(HOME).unwrap_or_default(),files: self.take_files(&text).into_iter().map(ide_core::IpcPath).collect(),
                 text,
                 ..Default::default()
             },
@@ -1304,13 +1342,11 @@ impl Agents {
         let Some(hub) = self.hub(app) else { return };
         let text = self.session(id).input.take();
         let text = text.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
+        let images=self.pictures.remove(&format!("agent:{id}")).unwrap_or_default();if text.is_empty() && images.is_empty(){return;}
         let files = self.take_files(&text);
         self.comp = None;
         self.session(id).follow = true;
-        hub.prompt(id, text, files);
+        hub.prompt_media(id, text, files,images);
     }
 
     fn open_picker(&mut self, app: &mut App, x: f32, y: f32) {
@@ -1968,6 +2004,12 @@ pub fn paint_page(app: &mut App, page: &str, body: R) {
             }
             p.paint_session(app, &id, body);
         }
+        if let Some((k,data))=&p.zoom{
+            use base64::Engine;
+            app.gfx.fill(body,0x111111ee);
+            app.gfx.picture(*k,&||base64::engine::general_purpose::STANDARD.decode(data).ok(),body,false);
+            app.push_hit(body,p.target(Target::Zoom(0,String::new())));
+        }
     });
 }
 
@@ -2027,6 +2069,8 @@ impl Panel for Agents {
                 self.home.click(app, r, x, y, super::input::mods().shift, clicks);
                 self.update_comp(app);
             }
+            Target::RemoveImage(p,i)=>{if let Some(v)=self.pictures.get_mut(&p) && i<v.len(){v.remove(i);} self.zoom=None;}
+            Target::Zoom(k,data)=>self.zoom=if self.zoom.is_some(){None}else{Some((k,data))},
             Target::SessionInput => {
                 if let Some(t) = task {
                     self.field = Some(t.clone());
@@ -2389,6 +2433,7 @@ impl Panel for Agents {
         let page = app.agent_page();
         let Some(page) = page else { return false };
         let key = VIRTUAL_KEY(vk);
+        if self.zoom.is_some(){if key==VK_ESCAPE{self.zoom=None;}return true}
         if page == board::SWARM {
             if key == VK_RETURN && !m.shift && !m.ctrl && !m.alt {
                 self.swarm_post(app);
@@ -2399,6 +2444,20 @@ impl Panel for Agents {
         }
         if page == board::MANAGER || page == board::AUTOS {
             return false;
+        }
+        if m.ctrl && !m.alt && key==VK_V && let Some(clip)=super::sys::clipboard_media(app.hwnd){
+            use base64::Engine;
+            use super::sys::Clip;
+            let mut add=|bytes:Vec<u8>,name:String|{
+                let mime=if bytes.starts_with(b"\x89PNG"){ "image/png" }else if bytes.starts_with(&[255,216,255]){"image/jpeg"}else if bytes.starts_with(b"GIF8"){"image/gif"}else if bytes.get(8..12)==Some(b"WEBP"){"image/webp"}else{return false};
+                self.pictures.entry(page.clone()).or_default().push(ide_agent::AgentImage{data:base64::engine::general_purpose::STANDARD.encode(bytes),name:Some(name),mime_type:mime.into(),inline_number:None});true
+            };
+            let mut added=false;
+            match clip{
+                Clip::Png(b)=>added=add(b,"Screenshot.png".into()),
+                Clip::Files(paths)=>for p in paths{if p.metadata().is_ok_and(|m|m.is_file()&&m.len()<32*1024*1024)&&let Ok(b)=std::fs::read(&p){added|=add(b,p.file_name().unwrap_or_default().to_string_lossy().into_owned())}}
+            }
+            if added{self.comp=None;return true}
         }
         let task = (page != HOME).then(|| page.trim_start_matches("agent:").to_string());
         if let Some(c) = self.comp.as_mut().filter(|c| c.page == page) {
@@ -2532,4 +2591,27 @@ impl Panel for Agents {
     fn as_any(&mut self) -> &mut dyn Any {
         self
     }
+}
+
+#[cfg(all(test,target_os="windows"))]
+pub fn verify_paste(app:&mut App,out:&std::path::Path){
+    let png=include_bytes!("../../../../assets/osiris.png");
+    super::sys::set_test_media(Some(super::sys::Clip::Png(png.to_vec())));
+    app.panel::<Agents,_>(Tool::Agents, |a,app|{
+        for _ in 0..2{
+            assert!(a.key(app,VK_V.0,&Mods{ctrl:true,shift:false,alt:false}));
+        }
+        assert_eq!(a.pictures[HOME].len(),2);
+    });
+    super::sys::set_test_media(None);
+    app.paint();
+    app.snapshot(&out.join("agent-paste.png")).unwrap();
+    for _ in 0..2{
+        app.panel::<Agents,_>(Tool::Agents,|a,app|{
+            let idx=a.targets.iter().position(|t|matches!(t,Target::RemoveImage(_,0))).unwrap();
+            a.click(app,DYN+idx as u32,0.,0.,1);
+        });
+        app.paint();
+    }
+    app.panel::<Agents,_>(Tool::Agents,|a,_|assert!(a.pictures[HOME].is_empty()));
 }
