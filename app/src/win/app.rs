@@ -93,6 +93,8 @@ pub enum Hit {
     EditorText,
     EditorVScroll,
     ConsoleVScroll,
+    /// The Project tree scrollbar track: dragging the thumb scrolls the tree.
+    TreeVScroll,
     BottomRerun,
     BottomStop,
     Console,
@@ -166,6 +168,7 @@ pub enum Drag {
     Dialog,
     DialogFrame { edges: u8, x0: f32, y0: f32, r0: R },
     ConsoleThumb { grab: f32 },
+    TreeThumb { grab: f32 },
     ConsoleSelect,
     VThumb { y0: f32, s0: f32 },
 }
@@ -307,6 +310,7 @@ pub struct App {
     pub past_runs:Vec<(String,Arc<Vec<(crate::model::run::Stream,String)>>)> ,
     pub terminal: Runner,
     pub console_thumb: (f32, f32, f32), // top, height, maximum scroll
+    pub tree_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
     pub console_follow: bool,
     pub console_view: Option<super::console_sel::ConsoleView>,
@@ -391,6 +395,7 @@ impl App {
             debug_console:false,run_tab:0,run_page:0,run_horizontal:0.,closed_history:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
             terminal: Runner::new(),
             console_thumb: (0., 0., 0.),
+            tree_thumb: (0., 0., 0.),
             console_scroll: 0.0,
             console_follow: true,
             console_view: None,

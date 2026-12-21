@@ -168,6 +168,16 @@ impl App {
                 }
                 return true;
             }
+            Drag::TreeThumb { grab } => {
+                let track = self.hit_rect(Hit::TreeVScroll);
+                let (_, height, max) = self.tree_thumb;
+                if track.h > height {
+                    let travel = track.h - height;
+                    let offset = (y - track.y - grab * height).clamp(0., travel);
+                    self.tree_scroll = max * (offset / travel);
+                }
+                return true;
+            }
             Drag::ConsoleSelect => {
                 self.console_drag(x, y);
                 return true;
@@ -365,6 +375,14 @@ impl App {
                 self.drag = Drag::ConsoleThumb { grab };
                 if !inside { self.on_mouse_move(x, y); }
             }
+            Some(Hit::TreeVScroll) => {
+                // The thumb is grabbed where it was pressed; a press on the track jumps there.
+                let (top, height, _) = self.tree_thumb;
+                let inside = (top..=top + height).contains(&y);
+                let grab = if inside { (y - top) / height.max(1.0) } else { 0.5 };
+                self.drag = Drag::TreeThumb { grab };
+                if !inside { self.on_mouse_move(x, y); }
+            }
             Some(Hit::EditorVScroll) => {
                 let s0 = self.doc().map(|d| d.doc.scroll_line).unwrap_or(0.0);
                 self.drag = Drag::VThumb { y0: y, s0 };
@@ -406,7 +424,7 @@ impl App {
     }
 
     pub fn on_mouse_up(&mut self, x: f32, y: f32) -> Command {
-        if matches!(self.drag, Drag::ConsoleThumb { .. }) {
+        if matches!(self.drag, Drag::ConsoleThumb { .. } | Drag::TreeThumb { .. }) {
             self.on_mouse_move(x, y);
         }
         let was = self.pressed.take();
@@ -1577,6 +1595,59 @@ fn project_range_and_python_dialog() {
         assert!(a.runner.console.lock().title.is_empty());
         super::runconfigs::check_python_dialog(&mut a);
         drop(a);
+        let _=DestroyWindow(h);
+    }
+}
+
+/// Pressing on the Project tree's scrollbar drags the thumb instead of clicking the row under it.
+#[test]
+fn project_tree_scrollbar_drags() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::w;
+    let tmp=tempfile::tempdir().unwrap();
+    let root=tmp.path();
+    for i in 0..200 {std::fs::create_dir(root.join(format!("module_{i:03}"))).unwrap();}
+    unsafe {
+        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
+        let h=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),w!("tree"),WS_POPUP,0,0,1440,900,None,None,None,None).unwrap();
+        let mut a=App::new(h,super::gfx::Gfx::new(h,96.).unwrap(),true);
+        a.project=Some(root.into());
+        let mut tree=crate::model::tree::Node::new(root.into(),true);
+        tree.toggle(); a.tree=Some(tree); a.refresh_rows();
+        a.width=1440.; a.height=900.; a.left_tool=Some(Tool::Project);
+        a.paint();
+        let track=a.hit_rect(Hit::TreeVScroll);
+        assert!(track.h>100.,"no scrollbar for 200 rows");
+        let (top,height,max)=a.tree_thumb;
+        assert!(max>0.);
+        let x=track.x+track.w-6.;
+        // The thumb sits over a row: the press must hit the scrollbar, not the row.
+        assert_eq!(a.hit_at(x,top+height/2.),Some(Hit::TreeVScroll));
+        let selected=a.tree_range();
+        a.on_mouse_down(x,top+height/2.);
+        let travel=track.h-height;
+        for k in 1..=20 {
+            a.on_mouse_move(x,top+height/2.+travel*0.5*k as f32/20.);
+            a.paint();
+        }
+        assert!((a.tree_scroll-max*0.5).abs()<1.,"scroll {} of {max}",a.tree_scroll);
+        // Off the track sideways and past its end still drags, clamped to the bottom.
+        a.on_mouse_move(x-300.,track.b()+80.);
+        a.on_mouse_up(x-300.,track.b()+80.);
+        a.paint();
+        assert!((a.tree_scroll-max).abs()<1.);
+        assert_eq!(a.tree_range(),selected,"dragging the scrollbar selected a row");
+        assert!(a.docs.iter().all(|d|d.doc.path.is_none()),"dragging the scrollbar opened a file");
+        // A press on the empty track jumps there.
+        a.on_mouse_down(x,track.y+2.);
+        a.on_mouse_up(x,track.y+2.);
+        assert!(a.tree_scroll<max*0.1);
+        // The mouse wheel still scrolls.
+        let body=a.hit_rect(Hit::TreeArea);
+        a.on_wheel(body.x+40.,body.y+40.,-120.,false);
+        a.paint();
+        assert!(a.tree_scroll>0.);
         let _=DestroyWindow(h);
     }
 }

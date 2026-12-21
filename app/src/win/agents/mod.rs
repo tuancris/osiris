@@ -143,6 +143,7 @@ enum Target {
     Row(String),
     ListNew,
     Retry,
+    LoadModels,
     Complete(usize),
     CompleteArea,
     Rollback(Option<String>),
@@ -470,9 +471,25 @@ impl Agents {
         let ap = self.target(Target::AgentPicker);
         let name = provider.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Agent".into());
         tx += self.chip(app, tx, ty + 4.0, Some(provider_icon(&self.provider)), &name, ap) + 4.0;
-        if provider.as_ref().is_some_and(|p| p.installed && p.config.is_empty()) && probe.is_none() {
-            let h = self.target(Target::Retry);
-            tx += self.chip(app, tx, ty + 4.0, None, "Load models", h) + 4.0;
+        // The model chip: until the agent's CLI has listed its models, a chip loads them (by
+        // itself the first time the page shows that agent) and says how the lookup is going.
+        if let Some(p) = provider.as_ref().filter(|p| {
+            p.installed && !p.config.iter().any(|o| o.category.as_deref() == Some("model"))
+        }) {
+            let st = hub.store.lock().models.get(&p.id).cloned();
+            if st.is_none() {
+                hub.load_models(&p.id, false);
+            }
+            let st = st.unwrap_or(hub::ModelsState { loading: true, error: None });
+            let label = if st.loading {
+                "Loading models…"
+            } else if st.error.is_some() {
+                "Models unavailable · Retry"
+            } else {
+                "Load models"
+            };
+            let h = self.target(Target::LoadModels);
+            tx += self.chip(app, tx, ty + 4.0, None, label, h) + 4.0;
         }
         for opt in provider
             .iter()
@@ -2053,6 +2070,16 @@ impl Panel for Agents {
                     match h.sign_in(&p) {
                         Ok(()) => app.flash("Starting sign-in..."),
                         Err(e) => app.notice("Sign In", e, 2, vec![]),
+                    }
+                }
+            }
+            Target::LoadModels => {
+                if let Some(h) = self.hub.clone() {
+                    let loading = h.store.lock().models.get(&self.provider).is_some_and(|m| m.loading);
+                    if loading {
+                        app.flash("Still loading the agent's models…");
+                    } else {
+                        h.load_models(&self.provider, true);
                     }
                 }
             }

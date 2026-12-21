@@ -564,7 +564,7 @@ impl App {
             self.hits.push((row_r, Hit::TreeRow(i)));
         }
         self.gfx.unclip();
-        self.vscroll(body, self.rows.len() as f32 * row_height + 8.0, self.tree_scroll, None);
+        self.vscroll(body, self.rows.len() as f32 * row_height + 8.0, self.tree_scroll, Some(Hit::TreeVScroll));
     }
 
     pub fn empty_state(&self, r: R, text: &str) {
@@ -581,9 +581,13 @@ impl App {
         if hit == Some(Hit::ConsoleVScroll) {
             self.console_thumb = (ty, th, content - r.h);
         }
+        if hit == Some(Hit::TreeVScroll) {
+            self.tree_thumb = (ty, th, content - r.h);
+        }
         let hot = hit.is_some_and(|h| self.is_hover(h)) || matches!((self.drag, hit),
             (super::app::Drag::VThumb { .. }, Some(Hit::EditorVScroll)) |
-            (super::app::Drag::ConsoleThumb { .. }, Some(Hit::ConsoleVScroll)));
+            (super::app::Drag::ConsoleThumb { .. }, Some(Hit::ConsoleVScroll)) |
+            (super::app::Drag::TreeThumb { .. }, Some(Hit::TreeVScroll)));
         let w = if hot { 8.0 } else { 6.0 };
         self.gfx.fill_round(R::new(r.r() - w - 3.0, ty, w, th), w / 2.0, if hot { self.theme.scrollbar_thumb_hover } else { self.theme.scrollbar_thumb });
         if let Some(h) = hit {

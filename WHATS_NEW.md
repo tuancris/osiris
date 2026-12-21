@@ -3,6 +3,11 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.4
+
+- The agent composer now loads the models of the selected coding agent, such as Claude Code, and shows them in the model chip. Click the chip to pick a model. While the list loads, the chip shows **Loading models…**. If the agent can't list its models, click **Models unavailable · Retry**.
+- On Windows, drag the Project tree scrollbar to scroll. Clicking or dragging the scrollbar no longer selects the folder underneath. The mouse wheel works as before.
+
 ## 0.2.3
 
 - On Windows and macOS, Terminal and Git output now highlight HTTP and HTTPS links. Click a repository or pull request URL to open it in your default browser.

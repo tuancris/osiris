@@ -41,6 +41,15 @@ pub struct Store {
     pub started: HashMap<u64, Result<String, String>>,
     /// A merge or pull request changed the project's files: the editor reloads them.
     pub integrated: bool,
+    /// Model list lookups by agent id: whether one is running and how the last one failed.
+    pub models: HashMap<String, ModelsState>,
+}
+
+/// The state of an agent's model list lookup (the list itself arrives in the provider's config).
+#[derive(Clone, Default)]
+pub struct ModelsState {
+    pub loading: bool,
+    pub error: Option<String>,
 }
 
 impl TaskView {
@@ -111,6 +120,14 @@ impl Store {
                 }
             }
             AgentEvent::Providers => return true,
+            // A model list arrived: the providers are listed again with their new config.
+            AgentEvent::ModelCatalog { catalog } => {
+                // `load_models` ends the lookup once the providers carry the new list.
+                if !catalog.refreshing && let Some(st) = self.models.get_mut(&catalog.provider) && !st.loading {
+                    st.error = catalog.error.clone();
+                }
+                return true;
+            }
             _ => {}
         }
         false
@@ -426,6 +443,69 @@ impl Hub {
                 let mut s = me.store.lock();
                 s.probes.insert(provider, probe);
                 s.providers = list;
+            }
+            me.wake();
+        });
+    }
+
+    /// Asks `provider`'s CLI for the models it offers (the choices behind the model chip).
+    /// `force` asks again even when a recent list is cached. The lookup runs on the runtime;
+    /// the list lands in the provider's config and the UI is woken when it is done.
+    pub fn load_models(self: &Arc<Self>, provider: &str, force: bool) {
+        {
+            let mut s = self.store.lock();
+            let st = s.models.entry(provider.to_string()).or_default();
+            if st.loading && !force {
+                return;
+            }
+            st.loading = true;
+            st.error = None;
+        }
+        self.wake();
+        let me = self.clone();
+        let provider = provider.to_string();
+        self.rt.spawn(async move {
+            let mut force = force;
+            let mut result: Result<ide_agent::AgentModelCatalog, String>;
+            // Discovery starts the CLI and opens a session: allow it up to two minutes.
+            let mut tries = 0;
+            loop {
+                result = me.mgr.refresh_models(&provider, force, None).map_err(|e| e.to_string());
+                force = false;
+                tries += 1;
+                match &result {
+                    Ok(c) if c.refreshing && tries < 240 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                    _ => break,
+                }
+            }
+            // A listing already in flight may predate the new catalog: list again until it shows.
+            let offered = matches!(&result, Ok(c) if c.config.iter().any(|o| o.category.as_deref() == Some("model")));
+            let has_model = |list: &[AgentProvider]| {
+                list.iter()
+                    .find(|p| p.id == provider)
+                    .is_some_and(|p| p.config.iter().any(|o| o.category.as_deref() == Some("model")))
+            };
+            let mut list = me.mgr.providers();
+            for _ in 0..20 {
+                if !offered || has_model(&list) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                list = me.mgr.providers();
+            }
+            {
+                let mut s = me.store.lock();
+                let has = has_model(&list);
+                s.providers = list;
+                let st = s.models.entry(provider.clone()).or_default();
+                st.loading = false;
+                st.error = match result {
+                    Err(e) => Some(e),
+                    Ok(c) if c.refreshing => Some("Timed out loading models".into()),
+                    Ok(c) => c.error.or_else(|| (!has).then(|| "The agent offered no models".into())),
+                };
             }
             me.wake();
         });
@@ -1021,6 +1101,40 @@ mod tests {
 
     /// Runs a real agent CLI end to end: `OSIRIS_AGENT_E2E=claude` (or `codex`, `gemini`, `grok`…)
     /// `cargo test --release -p osiris agent_e2e -- --ignored --nocapture`.
+    /// The model chip's list comes from the agent's real CLI (`OSIRIS_AGENT_E2E`, default claude).
+    #[test]
+    #[ignore = "starts a real agent CLI"]
+    fn agent_models_e2e() {
+        let provider = std::env::var("OSIRIS_AGENT_E2E").unwrap_or_else(|_| "claude".into());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        std::fs::create_dir_all(dir.join(".data")).unwrap();
+        // SAFETY: set before any thread of this test reads the environment.
+        unsafe { std::env::set_var("OSIRIS_AGENT_DATA", dir.join(".data")) };
+        let notify: Notify = Arc::new(|| {});
+        let hub = Arc::new(Hub::new(&dir, notify).unwrap());
+        let t0 = std::time::Instant::now();
+        while hub.store.lock().provider(&provider).is_none() && t0.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let p = hub.store.lock().provider(&provider).cloned().expect("provider listed");
+        assert!(p.installed, "{provider} CLI not found");
+        hub.load_models(&provider, true);
+        assert!(hub.store.lock().models[&provider].loading);
+        let t0 = std::time::Instant::now();
+        while hub.store.lock().models[&provider].loading && t0.elapsed().as_secs() < 150 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let s = hub.store.lock();
+        let st = &s.models[&provider];
+        assert!(!st.loading && st.error.is_none(), "model lookup failed: {:?}", st.error);
+        let p = s.provider(&provider).unwrap();
+        let model = p.config.iter().find(|o| o.category.as_deref() == Some("model")).expect("a model option");
+        let names: Vec<&str> = model.values.iter().map(|v| v.name.as_str()).collect();
+        eprintln!("{} models: {names:?} (current {:?})", p.name, model.current);
+        assert!(!names.is_empty());
+    }
+
     #[test]
     #[ignore]
     fn agent_e2e() {
