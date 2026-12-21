@@ -177,6 +177,7 @@ impl App {
     fn paint_frame(&mut self) {
         self.hits.clear();
         self.console_links.clear();
+        self.web_links.clear();
         let t = self.theme;
         self.gfx.clear(t.frame);
         self.paint_project_tint();
@@ -1182,6 +1183,7 @@ impl App {
         }
         self.console_scroll = self.console_scroll.clamp(0.0, max_scroll);
         self.gfx.clip(body);
+        let mut web = Vec::new();
         let mut links = Vec::new();
         let first = (self.console_scroll / lh) as usize;
         let n = (body.h / lh) as usize + 2;
@@ -1198,6 +1200,10 @@ impl App {
             let r = R::new(body.x + 12.0-dx, y, body.w - 24.0+dx, lh);
             if i < lines.len() {
                 let (s, text) = &lines[i];
+                for (at,url) in super::web_links::urls(text) {
+                    let x=r.x+self.gfx.measure(&text[..at],Font::Code);
+                    web.push((R::new(x,y,self.gfx.measure(url,Font::Code),lh),url));
+                }
                 if let Some(id) = sel_id
                     && let Some((xa, xb)) = self.console_sel_span(id, i, text)
                 {
@@ -1246,9 +1252,10 @@ impl App {
                 }
             }
         }
-        self.gfx.unclip();
         self.hit(body, if input.is_some() { Hit::ConsoleInput } else { Hit::Console });
         // Links register after the body so they win the hit test; indices stay valid until the next paint.
+        for (rect,url) in web { self.web_link(body,rect,url,url); }
+        self.gfx.unclip();
         for (lr, target) in links {
             let i = self.console_links.len() as u16;
             self.console_links.push(target);

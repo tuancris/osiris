@@ -3,6 +3,12 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.3
+
+- On Windows and macOS, Terminal and Git output now highlight HTTP and HTTPS links. Click a repository or pull request URL to open it in your default browser.
+- Wrapped terminal links open as one address. Dragging across a link does not launch the browser.
+- Dragging the terminal divider now reveals history smoothly. The shell receives the new dimensions on release.
+
 ## 0.2.2
 
 ### Osiris for macOS

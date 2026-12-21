@@ -111,6 +111,9 @@ impl App {
     }
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.pressed_url.is_some() && (x-self.last_click.1).hypot(y-self.last_click.2)>4. {
+            self.pressed_url=None;
+        }
         self.mouse = (x, y);
         match self.drag {
             Drag::Select => {
@@ -209,6 +212,10 @@ impl App {
         let clicks = if now.duration_since(t).as_millis() < 450 && (x - lx).abs() < 4.0 && (y - ly).abs() < 4.0 { n + 1 } else { 1 };
         self.last_click = (now, x, y, clicks);
         let h = self.hit_at(x, y);
+        self.pressed_url = match h {
+            Some(Hit::WebLink(i)) => self.web_links.get(i).cloned(),
+            _ => None,
+        };
         self.pressed = h;
         self.mouse_hover = None;
         self.ide.signature = None;
@@ -537,6 +544,13 @@ impl App {
             Some(Hit::ProjCollapse) => self.collapse_all(),
             Some(Hit::TabClose(i)) => self.close_tab(i),
             Some(Hit::FindClose) => self.close_find(),
+            Some(Hit::WebLink(i)) => {
+                if let Some(url)=self.pressed_url.take()
+                    && self.web_links.get(i)==Some(&url)
+                    && (x-self.last_click.1).hypot(y-self.last_click.2)<=4. {
+                    super::update::open_url(&url);
+                }
+            }
             Some(Hit::ConsoleLink(i)) => {
                 if let Some((p, line)) = self.console_links.get(i as usize).cloned() {
                     self.goto(&p, line, 0);

@@ -116,6 +116,7 @@ pub enum Hit {
     FindReplace,
     /// A file:line reference in a console (index into `console_links`).
     ConsoleLink(u16),
+    WebLink(usize),
     /// 0 Match Case, 1 Words, 2 Regex, 3 toggle the replace row.
     FindOpt(u8),
     /// 0 previous, 1 next, 2 Replace, 3 Replace All.
@@ -318,6 +319,8 @@ pub struct App {
 
     pub find: Option<super::find::FindBar>,
     pub nav: super::find::NavHistory,
+    pub web_links: Vec<String>,
+    pub pressed_url: Option<String>,
     pub console_links: Vec<(PathBuf, usize)>,
     pub popup: Option<Popup>,
     pub files: Arc<parking_lot::Mutex<Vec<PathBuf>>>,
@@ -398,6 +401,8 @@ impl App {
             term_history: Vec::new(),
             find: None,
             nav: Default::default(),
+            web_links: Vec::new(),
+            pressed_url: None,
             console_links: Vec::new(),
             popup: None,
             files: Arc::default(),

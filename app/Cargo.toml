@@ -25,6 +25,7 @@ ropey.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 regex = "1"
+url = "2"
 ignore = "0.4"
 memchr = "2"
 

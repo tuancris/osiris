@@ -25,6 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 #[derive(Default)]
 struct Screen {
     lines: VecDeque<Vec<char>>,
+    continued: VecDeque<bool>,
     colors:VecDeque<Vec<u32>>,
     fg:u32,
     x: usize,
@@ -64,16 +65,64 @@ fn ansi(n:usize)->u32{
         _=>0
     }
 }
+// Include the partial row at the top instead of moving the baseline by a full cell.
+fn viewport(end:usize,bottom:f32,height:f32,lh:f32)->(usize,f32){
+    let start=end.saturating_sub((height/lh).ceil() as usize);
+    (start,bottom-height.max((end-start) as f32*lh))
+}
+
+#[test]
+fn stable_baseline(){
+    for h in 50..650 {
+        let (start,y)=viewport(100,800.,h as f32,21.);
+        assert_eq!(y+(100-start) as f32*21.,800.);
+        assert!(y<=800.-h as f32 && y>779.-h as f32);
+        assert_eq!(viewport(2,800.,h as f32,21.),(0,800.-h as f32));
+    }
+}
+
 impl Screen {
+    fn draw_urls(&self,a:&mut App,r:R,start:usize,end:usize,top:f32,cw:f32,lh:f32){
+        let mut first=start;
+        while first>0 && self.continued.get(first)==Some(&true){first-=1;}
+        while first<end {
+            let mut last=first+1;
+            while self.continued.get(last)==Some(&true){last+=1;}
+            if last==first+1 && !self.lines[first].contains(&':') {
+                first=last;
+                continue;
+            }
+            let text:String=self.lines.range(first..last).flatten().collect();
+            for (at,url) in super::web_links::urls(&text){
+                let mut left=text[..at].chars().count();
+                let mut rest=url;
+                for row in first..last {
+                    let len=self.lines[row].len();
+                    if left>=len {left-=len;continue}
+                    let cut=rest.char_indices().nth(len-left).map_or(rest.len(),|(i,_)|i);
+                    let label=&rest[..cut];
+                    if row>=start && row<end {
+                        let rect=R::new(r.x+left as f32*cw,top+(row-start) as f32*lh,label.chars().count() as f32*cw,lh);
+                        a.web_link(r,rect,label,url);
+                    }
+                    rest=&rest[cut..];
+                    if rest.is_empty(){break}
+                    left=0;
+                }
+            }
+            first=last;
+        }
+    }
+
     fn base(&self) -> usize {
         self.lines.len().saturating_sub(self.rows)
     }
     fn ensure(&mut self) {
         while self.lines.len() <= self.y {
-            self.colors.push_back(vec![]);self.lines.push_back(vec![])
+            self.continued.push_back(false);self.colors.push_back(vec![]);self.lines.push_back(vec![])
         }
         while self.lines.len() > 3000 {
-            self.lines.pop_front();self.colors.pop_front();
+            self.continued.pop_front();self.lines.pop_front();self.colors.pop_front();
             self.dropped = self.dropped.wrapping_add(1);
             self.y = self.y.saturating_sub(1)
         }
@@ -81,11 +130,13 @@ impl Screen {
 }
 impl vte::Perform for Screen {
     fn print(&mut self, c: char) {
-        if self.x >= self.cols {
+        let wrap=self.x >= self.cols;
+        if wrap {
             self.x = 0;
             self.y += 1
         }
         self.ensure();
+        if self.x==0 { self.continued[self.y]=wrap; }
         let line = &mut self.lines[self.y];
         if line.len() <= self.x {
             line.resize(self.x + 1, ' ')
@@ -167,12 +218,12 @@ impl vte::Perform for Screen {
             },
             'J' if k == 2 || k == 3 => {
                 self.dropped = self.dropped.wrapping_add(self.lines.len());
-                self.lines.clear();self.colors.clear();
+                self.continued.clear();self.lines.clear();self.colors.clear();
                 self.x = 0;
                 self.y = 0
             }
             'J' if k == 0 => {
-                self.colors.truncate(self.y+1);self.colors[self.y].truncate(self.x);self.lines.truncate(self.y + 1);
+                self.continued.truncate(self.y+1);self.colors.truncate(self.y+1);self.colors[self.y].truncate(self.x);self.lines.truncate(self.y + 1);
                 self.lines[self.y].truncate(self.x)
             }
             'X' => {
@@ -707,18 +758,23 @@ impl Panel for Terminal {
             match &mut tab.state {
                 State::Ready(tab) => {
                     let mut s = tab.screen.lock();
-                    if !s.lines.is_empty() && (s.cols, s.rows) != (cols, rows) {
+                    if !matches!(a.drag,super::app::Drag::SplitBottom{..}|super::app::Drag::SplitProject{..}|super::app::Drag::SplitRight{..})
+                        && !s.lines.is_empty() && (s.cols, s.rows) != (cols, rows) {
                         s.cols = cols;
                         s.rows = rows;
                         drop(s);
                         let _ = tab.manager.resize(tab.info.id, cols as u16, rows as u16);
                         s = tab.screen.lock()
                     }
-                    tab.scroll = tab.scroll.min(s.base());
-                    let start = s.base() - tab.scroll;
+                    a.push_hit(r, Hit::Panel(t, H_BODY));
+                    tab.scroll = tab.scroll.min(s.lines.len().saturating_sub(rows));
+                    let end=s.lines.len()-tab.scroll;
+                    let (start,top)=viewport(end,r.b(),r.h,lh);
+                    let rows=end-start;
+                    a.gfx.clip(r);
                     for (i, line) in s.lines.iter().skip(start).take(rows).enumerate() {
                         if self.match_row==Some((start+i).wrapping_add(s.dropped)){
-                            a.gfx.fill(R::new(r.x,r.y+i as f32*lh,r.w,lh),a.theme.tree_selected);
+                            a.gfx.fill(R::new(r.x,top+i as f32*lh,r.w,lh),a.theme.tree_selected);
                         }
                         let colors=&s.colors[start+i];
                         let color=|j:usize|colors.get(j).copied().unwrap_or(0);
@@ -729,10 +785,11 @@ impl Panel for Terminal {
                             while end<line.len() && color(end)==c{end+=1}
                             let offset=from as f32*cw;
                             if offset>=r.w{break}
-                            a.gfx.text(&line[from..end].iter().collect::<String>(),R::new(r.x+offset,r.y+i as f32*lh,r.w-offset,lh),Font::Code,if c==0{a.theme.fg_strong}else if a.theme.dark{c}else{on_light(c)},Align::Left);
+                            a.gfx.text(&line[from..end].iter().collect::<String>(),R::new(r.x+offset,top+i as f32*lh,r.w-offset,lh),Font::Code,if c==0{a.theme.fg_strong}else if a.theme.dark{c}else{on_light(c)},Align::Left);
                             from=end;
                         }
                     }
+                    s.draw_urls(a,r,start,end,top,cw,lh);
                     if s.closed {
                         a.gfx.text(
                             "Process finished",
@@ -743,13 +800,14 @@ impl Panel for Terminal {
                         )
                     } else if (a.caret_on || !crate::state::options().terminal.cursor_blink) && a.focus == Focus::Panel(t) && s.y >= start && s.y < start + rows {
                         let x = r.x + s.x as f32*cw;
-                        let y = r.y + (s.y-start) as f32*lh;
+                        let y = top + (s.y-start) as f32*lh;
                         match crate::state::options().terminal.cursor_shape.as_str() {
                             "block" => a.gfx.fill(R::new(x,y,cw,lh),(a.theme.caret & 0xffffff00)|130),
                             "underline" => a.gfx.fill(R::new(x,y+lh-2.,cw,2.),a.theme.caret),
                             _ => a.gfx.fill(R::new(x,y,2.,lh),a.theme.caret)
                         }
                     }
+                    a.gfx.unclip();
                 }
                 State::Failed(e) => {
                     let e = e.clone();
@@ -757,7 +815,6 @@ impl Panel for Terminal {
                 }
                 State::Starting(_) => {}
             }
-            a.push_hit(r, Hit::Panel(t, H_BODY))
         } else {
             a.ui_empty(r, "No active sessions", &[])
         }
@@ -945,6 +1002,18 @@ mod tests {
         p.advance(&mut s,b"\r\x1b[0mX\x1b[K");
         assert_eq!(s.colors[0],vec![0]);
     }
+    #[test]
+    fn wrapped_git_link() {
+        let mut screen = Screen { cols: 13, rows: 3, ..Default::default() };
+        let mut parser = vte::Parser::new();
+        parser.advance(&mut screen,b"To https://github.com/org/repo.git\r\nnext");
+        assert_eq!(screen.continued, [false,true,true,false]);
+        let text:String=screen.lines.range(..3).flatten().collect();
+        assert_eq!(crate::win::web_links::urls(&text).next(),Some((3,"https://github.com/org/repo.git")));
+        parser.advance(&mut screen,b"\x1b[2Jnew");
+        assert_eq!(screen.continued,[false]);
+    }
+
     #[test]
     fn conpty_handshake() {
         let mut screen = Screen { cols: 100, rows: 20, ..Default::default() };

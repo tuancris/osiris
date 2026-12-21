@@ -38,6 +38,7 @@ mod update;
 mod whatsnew;
 mod vcs;
 mod terminal;
+mod web_links;
 pub(crate) mod vim;
 
 use app::{App, Focus, Hit, WM_FILES_INDEXED, WM_RUN_OUTPUT};
@@ -728,7 +729,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = dips(hwnd, pt.x, pt.y);
                 let cursor = with_app(|a| match a.hit_at(x, y) {
                     Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::FindReplace) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
-                    Some(Hit::ConsoleLink(_)) | Some(Hit::Page(_)) => IDC_HAND,
+                    Some(Hit::WebLink(_) | Hit::ConsoleLink(_)) | Some(Hit::Page(_)) => IDC_HAND,
                     Some(Hit::Panel(t, id)) => {
                         if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
                     }
