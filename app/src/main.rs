@@ -1,4 +1,4 @@
-//! Osiris â€” a native IDE. Rust + Win32 on Windows, Rust + AppKit on macOS.
+//! Osiris — a native IDE. Rust + Win32 on Windows, Rust + AppKit on macOS.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(target_os = "macos")]

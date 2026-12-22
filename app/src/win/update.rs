@@ -1,4 +1,4 @@
-//! Updates from GitHub Releases (`tuancris/osiris` unless Settings â€º Updates names another
+//! Updates from GitHub Releases (`tuancris/osiris` unless Settings › Updates names another
 //! repository). A check runs shortly after startup and every 6 hours while Osiris runs
 //! (when "Check for updates automatically" is on); a newer release is announced with
 //! "Update and Restart", "Release Notes" and "Skip this version". Update and Restart
@@ -31,7 +31,7 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    /// Lower-case hex sha256 from the asset's `digest` (`sha256:â€¦`), when GitHub reports one.
+    /// Lower-case hex sha256 from the asset's `digest` (`sha256:…`), when GitHub reports one.
     pub sha256: Option<String>,
 }
 
@@ -76,7 +76,7 @@ pub fn normalize_repo(value: &str) -> Option<String> {
     (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
-/// The repository to check: Settings â€º Updates, else Osiris's own.
+/// The repository to check: Settings › Updates, else Osiris's own.
 pub fn repo() -> String {
     crate::state::get("update.repo").and_then(|r| normalize_repo(&r)).unwrap_or_else(|| DEFAULT_REPO.to_string())
 }
@@ -93,7 +93,7 @@ fn skipped() -> Option<String> {
 /// and offers a skipped version again.
 pub fn check(app: &mut App, manual: bool) {
     if manual {
-        app.flash("Checking for updatesâ€¦");
+        app.flash("Checking for updates…");
     }
     let notify = update_waker(app);
     let repo = repo();
@@ -214,7 +214,7 @@ pub fn summary(notes: &str) -> Option<String> {
         super::whatsnew::plain_inline(l, &mut plain);
         let mut plain = plain.trim().to_string();
         if plain.chars().count() > 60 {
-            plain = plain.chars().take(57).collect::<String>().trim_end().to_string() + "â€¦";
+            plain = plain.chars().take(57).collect::<String>().trim_end().to_string() + "…";
         }
         lines.push(plain);
         if lines.len() == 3 {
@@ -227,8 +227,8 @@ pub fn summary(notes: &str) -> Option<String> {
 fn progress_text(done: u64, total: Option<u64>) -> String {
     let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
     match total.filter(|t| *t > 0) {
-        Some(t) => format!("Downloading updateâ€¦ {:.1} of {:.1} MB ({}%)", mb(done), mb(t), (done * 100 / t).min(100)),
-        None => format!("Downloading updateâ€¦ {:.1} MB", mb(done)),
+        Some(t) => format!("Downloading update… {:.1} of {:.1} MB ({}%)", mb(done), mb(t), (done * 100 / t).min(100)),
+        None => format!("Downloading update… {:.1} MB", mb(done)),
     }
 }
 
@@ -245,7 +245,7 @@ pub fn skip(app: &mut App) {
     let Some(r) = PENDING.lock().clone() else { return };
     crate::state::set("update.skip", &r.version);
     app.balloon = None;
-    app.flash(format!("Osiris {} will not be offered again. Help â€º Check for Updates still finds it.", r.version));
+    app.flash(format!("Osiris {} will not be offered again. Help › Check for Updates still finds it.", r.version));
 }
 
 pub fn open_url(url: &str) {
@@ -522,7 +522,7 @@ pub fn pick_asset(assets: &[serde_json::Value]) -> Option<Asset> {
     })
 }
 
-/// `sha256:<64 hex>` â†’ the lower-case hex; other algorithms are not checked.
+/// `sha256:<64 hex>` → the lower-case hex; other algorithms are not checked.
 pub fn parse_digest(d: &str) -> Option<String> {
     let (alg, hex) = d.trim().split_once(':')?;
     (alg.eq_ignore_ascii_case("sha256") && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
@@ -814,6 +814,6 @@ mod tests {
         let notes = "### Highlights\n\n- **Native** Win32 + Direct2D UI, [no WebView](https://x)\n- Starts in `150 ms`\n- Third\n- Fourth\n";
         assert_eq!(summary(notes).unwrap(), "Native Win32 + Direct2D UI, no WebView\nStarts in 150 ms\nThird");
         assert_eq!(summary(""), None);
-        assert!(summary(&format!("- {}", "word ".repeat(30))).unwrap().ends_with('â€¦'));
+        assert!(summary(&format!("- {}", "word ".repeat(30))).unwrap().ends_with('…'));
     }
 }
