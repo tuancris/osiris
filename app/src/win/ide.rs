@@ -366,7 +366,7 @@ impl App {
                     dap::Event::Stopped{path,line}=>{*loc=path.map(|p|(p,line));alerts.push("Background debugger paused".to_owned());}
                     dap::Event::Continued=>*loc=None,
                     dap::Event::Error(e)|dap::Event::Info(e)=>alerts.push(e),
-                    dap::Event::StepTargets(_)=>{}
+                    dap::Event::StepTargets(_)|dap::Event::FullValue(..)=>{}
                     dap::Event::Ended=>return false,
                 }
             }
@@ -384,6 +384,7 @@ impl App {
                     }
                     let opts=crate::state::options();
                     if opts.debugger.show_on_breakpoint { self.bottom_tool = Some(Tool::Debug); }
+                    self.debug_stopped();
                     if opts.debugger.focus_app_on_breakpoint { self.raise(); }
                 }
                 dap::Event::Continued => self.ide.exec_line = None,
@@ -395,6 +396,7 @@ impl App {
                     self.flash("Debug session ended");
                 }
                 dap::Event::Error(m) | dap::Event::Info(m) => self.flash(m),
+                dap::Event::FullValue(name, text, copy) => self.debug_full_value(name, text, copy),
                 dap::Event::StepTargets(t) => super::actions::gaps_run::step_targets(self, t),
             }
         }
@@ -408,7 +410,14 @@ impl App {
 
     // ---------------------------------------------------------------- debug
 
-    pub fn install_debug(&mut self,d:Dap){
+    pub fn install_debug_as(&mut self,mut d:Dap,title:&str){
+        d.title=title.to_owned();
+        self.install_debug(d);
+    }
+    pub fn install_debug(&mut self,mut d:Dap){
+        // Watches belong to the workbench, not to one session.
+        if d.watches.is_empty(){d.watches=super::debug_view::saved_watches().into_iter().map(|w|(w,None)).collect();}
+        if d.title.is_empty(){d.title=d.program().and_then(|p|p.file_name().map(|n|n.to_string_lossy().into_owned())).unwrap_or_else(||"Debug".into());}
         let line=self.ide.exec_line.take();
         if let Some(old)=self.ide.dap.replace(d) && old.is_active(){self.ide.background.push((old,line));}
     }
@@ -529,7 +538,9 @@ impl App {
 
     pub fn debug_cmd(&mut self, f: impl FnOnce(&mut Dap)) {
         if let Some(d) = self.ide.dap.as_mut() {
+            let n:Vec<String>=d.watches.iter().map(|w|w.0.clone()).collect();
             f(d);
+            if d.watches.len()!=n.len()||d.watches.iter().zip(&n).any(|(w,o)|w.0!=*o){super::debug_view::save_watches(d.watches.iter().map(|w|w.0.as_str()));}
         }
     }
 

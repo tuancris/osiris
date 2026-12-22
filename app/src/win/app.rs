@@ -93,8 +93,10 @@ pub enum Hit {
     TreeEdit,
     OtherPane(usize),
     SearchTab(usize),
-    DebugButton(usize),
-    DebugSession(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunDebug,RunStep(bool),RunMore,RunBar(u8),RunWidgetMore,RunPage(usize),
+    /// The Debug window: `debug_view` ids of its toolbar, fields, scroll bars and splitter.
+    Dbg(u8),
+    /// A debug session's tab (`usize::MAX`: the shown session) and its close button.
+    DebugSession(usize),DebugClose(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunDebug,RunStep(bool),RunMore,RunBar(u8),RunWidgetMore,RunPage(usize),
     Tab(usize),
     TabClose(usize),
     EditorText,
@@ -125,6 +127,8 @@ pub enum Hit {
     PopupRow(usize),
     DebugThread,DebugFrame(usize),
     DebugVar(usize),
+    DebugVarArrow(usize),
+    DebugVarShow(usize),
     Problem(usize),
     /// Problems: 0-1 tabs, 2-3 previous/next, 4-5 expand/collapse all, 6-8 severities.
     ProblemAct(u8),
@@ -184,6 +188,8 @@ pub enum Drag {
     Dialog,
     DialogFrame { edges: u8, x0: f32, y0: f32, r0: R },
     ConsoleThumb { grab: f32 },
+    DebugThumb { vars: bool, grab: f32 },
+    DebugSplit { x0: f32, w0: f32 },
     TreeThumb { grab: f32 },
     TreeMove { x0: f32, y0: f32 },
     ConsoleSelect,
@@ -350,6 +356,7 @@ pub struct App {
     pub tree_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
     pub con: super::console_view::ConsoleUi,
+    pub dbg: super::debug_view::DebugUi,
     pub recent: super::search::recent::Recent,
     pub proj: super::project_view::ProjectUi,
     pub console_follow: bool,
@@ -443,6 +450,7 @@ impl App {
             tree_thumb: (0., 0., 0.),
             console_scroll: 0.0,
             con: Default::default(),
+            dbg: Default::default(),
             recent: Default::default(),
             proj: Default::default(),
             console_follow: true,

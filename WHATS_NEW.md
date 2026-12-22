@@ -3,6 +3,16 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.11
+
+- The Debug tool window is rebuilt: a tab per session, icon buttons with tooltips, and Threads & Variables beside a resizable splitter.
+- Variables have colored values, types and icons. Locals show at the top level, and values changed by the last step stand out.
+- Type an expression above the variables to evaluate it or keep it as a watch. Watches are remembered between sessions.
+- Press F2 on a variable to change its value. Long values open in full with **Show**.
+- Runs of library frames fold into one row. Click it to show them.
+- Mute Breakpoints and Rerun are on the toolbar. The debug console has a prompt that evaluates in the selected frame.
+- Buttons in the Run and Debug tool windows show their name and shortcut when you rest the pointer on them.
+
 ## 0.2.10
 
 - The Git tool window has a branch tree with search, filters for text or hash, branch, user, date and path, a commit list with author and date, and a details pane with changed files and the full message. Older commits load as you scroll.

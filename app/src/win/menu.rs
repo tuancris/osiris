@@ -57,6 +57,8 @@ pub enum Action {
     CodeAction(usize),
     /// Debugger Watches: add an expression, or remove the n-th watch.
     AddWatch(String),
+    /// Puts an expression in the Debug window's evaluate field.
+    DebugEval(String),
     RemoveWatch(usize),
     /// Gutter ▶: the test declared on this line of the active file.
     RunTest(usize),

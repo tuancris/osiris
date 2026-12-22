@@ -62,6 +62,8 @@ pub enum Event {
     StepTargets(Vec<(i64, String)>),
     /// A short status message.
     Info(String),
+    /// The whole value of a variable, cut short in the tree: (name, text, copy it instead of showing it).
+    FullValue(String, String, bool),
 }
 
 enum Req {
@@ -88,6 +90,8 @@ enum Req {
     Eval,
     /// "Evaluate and log" of a suspending breakpoint.
     Log,
+    /// The whole value of a variable: its name, the short value, and whether to copy it.
+    Full(String, String, bool),
 }
 
 pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
@@ -128,6 +132,8 @@ static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 pub struct Dap {
     /// Orders the session tabs of the Debug tool window.
     pub id: u64,
+    /// The run configuration (or file) this session debugs: its tab, and what Rerun starts again.
+    pub title: String,
     wire: Wire,
     parent: Option<Wire>,
     seq: i64,
@@ -688,6 +694,7 @@ impl Dap {
             parent: None,
             seq: 1,
             pending: HashMap::new(),
+            title: String::new(),
             state: State::Starting,
             console,
             launch,
@@ -893,7 +900,7 @@ impl Dap {
             self.before = std::mem::take(&mut self.seen);
         }
         self.pending
-            .retain(|_, req| !matches!(req, Req::StackTrace | Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::SetVariable(..)));
+            .retain(|_, req| !matches!(req, Req::StackTrace | Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::Full(..) | Req::SetVariable(..)));
         self.frames.clear();
         for (_, value) in &mut self.watches {
             *value = None;
@@ -941,7 +948,7 @@ impl Dap {
     pub fn select_frame(&mut self, i: usize) -> Option<(Option<PathBuf>, usize)> {
         let f = self.frames.get(i)?.clone();
         self.frame = i;
-        self.pending.retain(|_, r| !matches!(r, Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::SetVariable(..)));
+        self.pending.retain(|_, r| !matches!(r, Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::Full(..) | Req::SetVariable(..)));
         self.eval = None;
         self.seen.clear();
         for (_, value) in &mut self.watches {
@@ -1064,6 +1071,33 @@ impl Dap {
         self.refresh_watches();
     }
 
+    /// Asks for the whole value of a row (adapters cut long ones short): [`Event::FullValue`].
+    pub fn full_value(&mut self, key: &str, name: &str, short: &str, copy: bool) -> Option<Event> {
+        let frame = self.frame_id();
+        let expr = if key == "#eval" { self.eval.as_ref().map(|e| e.0.clone()) } else { self.expr_for_key(key) };
+        let (Some(frame), Some(expr)) = (frame, expr) else { return Some(Event::FullValue(name.into(), short.into(), copy)) };
+        self.request("evaluate", json!({ "expression": expr, "frameId": frame, "context": "clipboard" }), Req::Full(name.into(), short.into(), copy));
+        None
+    }
+
+    /// Moves a watch up or down; its value moves with it.
+    pub fn move_watch(&mut self, i: usize, down: bool) -> bool {
+        let j = if down { i + 1 } else { i.wrapping_sub(1) };
+        if i >= self.watches.len() || j >= self.watches.len() {
+            return false;
+        }
+        self.pending.retain(|_, r| !matches!(r, Req::Evaluate(_)));
+        self.watches.swap(i, j);
+        let (a, b) = (format!("#watch{i}"), format!("#watch{j}"));
+        let moved = |k: &String| {
+            let (h, rest) = k.split_at(k.find('/').unwrap_or(k.len()));
+            if h == a { format!("{b}{rest}") } else if h == b { format!("{a}{rest}") } else { k.clone() }
+        };
+        self.expanded = self.expanded.iter().map(moved).collect();
+        self.refresh_watches();
+        true
+    }
+
     pub fn remove_watch(&mut self, i: usize) {
         if i < self.watches.len() {
             self.pending.retain(|_, r| !matches!(r, Req::Evaluate(_)));
@@ -1163,7 +1197,12 @@ impl Dap {
                 self.walk(reference, &key, 1, &mut out, &mut want);
             }
         }
-        for (name, reference) in self.scopes.clone() {
+        for (i, (name, reference)) in self.scopes.clone().into_iter().enumerate() {
+            // The first scope (Locals) shows its variables at the top level, like IDEA.
+            if i == 0 {
+                self.walk(reference, &name, 0, &mut out, &mut want);
+                continue;
+            }
             let expanded = self.expanded.contains(&name);
             out.push(VarRow {
                 depth: 0,
@@ -1275,6 +1314,7 @@ impl Dap {
                             }
                             Req::SetVariable(..) => out.push(Event::Error(format!("Set Value: {m}"))),
                             Req::Hover => self.hover_value = None,
+                            Req::Full(name, short, copy) => out.push(Event::FullValue(name, short, copy)),
                             Req::Variables(r) => {
                                 self.vars.insert(r, Vec::new());
                             }
@@ -1448,6 +1488,10 @@ impl Dap {
                     var.value = body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned();
                     *v = Some(Ok(var));
                 }
+            }
+            Req::Full(name, short, copy) => {
+                let v = body.get("result").and_then(Value::as_str).filter(|v| !v.is_empty()).map_or(short, str::to_owned);
+                out.push(Event::FullValue(name, v, copy));
             }
             Req::SetVariable(parent, name) => {
                 if let Some(v) = self.vars.get_mut(&parent).and_then(|l| l.iter_mut().find(|v| v.name == name)) {

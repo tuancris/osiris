@@ -7,16 +7,6 @@ use super::gfx::{Align, Font, R, wide};
 use crate::icons;
 
 /// Debug tool window toolbar: label and command, as in OpenIDEA's DebugToolWindow.
-pub const DEBUG_BUTTONS: [(&str, &str); 7] = [
-    ("Step Over  F8", "debug.over"),
-    ("Step Into  F7", "debug.into"),
-    ("Step Out  Shift+F8", "debug.out"),
-    ("Run to Cursor  Alt+F9", "debug.runtocursor"),
-    ("Pause", "debug.pause"),
-    ("Stop", "debug.stop"),
-    ("Resume  F9", "debug.resume"),
-];
-
 pub const TITLE_H: f32 = 40.0;
 pub const STATUS_H: f32 = 32.0;
 pub const STRIPE_W: f32 = 40.0;
@@ -209,6 +199,7 @@ impl App {
         self.paint_balloon();
         if self.dialog.is_none() {
             self.paint_mouse_hover();
+            self.paint_tip();
         }
         if self.popup.is_some() {
             self.paint_popup();
@@ -1018,29 +1009,7 @@ impl App {
         let tool = self.bottom_tool.unwrap_or(Tool::Run);
         match tool {
             Tool::Run => self.paint_run(r),
-            Tool::Debug => {
-                self.panel_header(r, Tool::Debug, &[(Hit::BottomStop, icons::STOP)]);
-                self.gfx.fill(R::new(r.x, r.y + HEADER_H - 1.0, r.w, 1.0), t.border);
-                let body = R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H - 4.0);
-                for (i,label) in ["Debugger","Console"].iter().enumerate(){
-                    let tr=R::new(r.x+92.+i as f32*86.,r.y+5.,84.,HEADER_H-7.);
-                    if tr.r()>r.r()-94.{break}
-                    let h=Hit::DebugConsole(i==1);
-                    self.button_bg(tr,h,4.);
-                    if self.debug_console==(i==1){self.gfx.fill(R::new(tr.x,tr.b()-2.,tr.w,2.),t.accent);}
-                    self.gfx.text(label,tr,Font::Ui13,t.fg_strong,Align::Center);self.hit(tr,h);
-                }
-                for i in 0..self.ide.background.len(){
-                    let tr=R::new(r.x+268.+i as f32*94.,r.y+5.,92.,HEADER_H-7.);
-                    if tr.r()>r.r()-94.{break}
-                    let h=Hit::DebugSession(i);self.button_bg(tr,h,4.);
-                    let label=if self.ide.background[i].1.is_some(){"Paused"}else{"Running"};
-                    self.gfx.text(&format!("{} {}",label,i+1),tr,Font::Ui13,t.fg_strong,Align::Center);self.hit(tr,h);
-                }
-                if self.debug_console && let Some(console)=self.ide.dap.as_ref().map(|d|d.console.clone()){
-                    let c=console.lock();self.paint_console(body,&c.lines,None,Some((&c.colors,c.line_id(0))))
-                }else{self.paint_debug(body);}
-            }
+            Tool::Debug => self.paint_debug(r),
             Tool::Problems => {
                 self.panel_header(r, Tool::Problems, &[]);
                 self.problems_tabs(r);
@@ -1253,54 +1222,6 @@ impl App {
                 self.gfx.text(&sig.doc, R::new(x + 12.0, y + 26.0, w - 24.0, 18.0), Font::Ui12, t.fg_muted, Align::Left);
             }
         }
-    }
-
-    fn paint_debug(&mut self, body: R) {
-        // Toolbar rule below: steps, Run to Cursor and Resume need a pause, Pause a running session.
-        let t = self.theme;
-        let Some(d) = self.ide.dap.as_mut() else {
-            self.empty_state(body, "Shift+F9 to debug · Ctrl+F8 toggles a breakpoint");
-            return;
-        };
-        let state = format!("{:?}{}", d.state, if d.stop_reason.is_empty() { String::new() } else { format!(" ({})", d.stop_reason) });
-        let thread=format!("Threads ({})  {}  ▾",d.threads.len(),d.threads.iter().find(|x|Some(x.0)==d.thread).map(|x|x.1.as_str()).unwrap_or("Select"));
-        let frames: Vec<(String, bool)> = d.frames.iter().enumerate().map(|(i, f)| {
-            let file = f.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            (format!("{}, {}:{}", f.name, file, f.line), i == d.frame)
-        }).collect();
-        let rows = d.rows();
-        let fw = (body.w * 0.32).max(200.0);
-        let mut x=body.x+6.;
-        let st=d.state;let paused=st==crate::model::dap::State::Stopped;
-        for (i,(label,_)) in DEBUG_BUTTONS.iter().enumerate(){
-            let w=self.gfx.measure(label,Font::Ui12)+16.;
-            if x+w>body.r(){break}
-            let r=R::new(x,body.y+1.,w,22.);
-            let h=Hit::DebugButton(i);
-            // Steps need a paused thread; Pause needs a running one. Stop always applies.
-            let on=match i{4=>st==crate::model::dap::State::Running,5=>st!=crate::model::dap::State::Ended,_=>paused};
-            if on{self.button_bg(r,h,4.);}
-            self.gfx.text(label,r,Font::Ui12,if on{t.fg_strong}else{t.fg_muted},Align::Center);
-            if on{self.hit(r,h);}x+=w;
-        }
-        if x<body.r(){self.gfx.text(&state,R::new(x,body.y,body.r()-x,24.),Font::Ui12,t.fg_muted,Align::Right);}
-        let fr = R::new(body.x, body.y + 24.0, fw, body.h - 24.0);
-        let vr = R::new(body.x + fw + 1.0, body.y + 24.0, body.w - fw - 1.0, body.h - 24.0);
-        self.gfx.fill(R::new(body.x + fw, body.y + 24.0, 1.0, body.h - 24.0), t.border);
-        self.gfx.clip(fr);
-        self.list_row(fr,0,&thread,t.fg_strong,false,Hit::DebugThread);
-        for (i, (s, sel)) in frames.iter().enumerate() {
-            self.list_row(fr, i+1, s, t.fg, *sel, Hit::DebugFrame(i));
-        }
-        self.gfx.unclip();
-        self.ide.var_keys = rows.iter().map(|r| r.key.clone()).collect();
-        self.gfx.clip(vr);
-        for (i, r) in rows.iter().enumerate() {
-            let arrow = if !r.has_children { "  " } else if r.expanded { "▾ " } else { "▸ " };
-            let text = if r.scope { format!("{}{}{}", "  ".repeat(r.depth), arrow, r.name) } else if r.ty.is_empty() { format!("{}{}{} = {}", "  ".repeat(r.depth), arrow, r.name, r.value) } else { format!("{}{}{} = {{{}}} {}", "  ".repeat(r.depth), arrow, r.name, r.ty, r.value) };
-            self.list_row(vr, i, &text, if r.scope { t.fg_strong } else { t.fg }, false, Hit::DebugVar(i));
-        }
-        self.gfx.unclip();
     }
 }
 

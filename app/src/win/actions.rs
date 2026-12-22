@@ -500,28 +500,14 @@ impl App {
                 self.refresh_title();
                 self.open_menu(self.tab_menu(),x,y);
             }
-            Some(Hit::DebugVar(i))=>{
-                if let Some(rows)=self.ide.dap.as_mut().map(|d|d.rows()) && let Some(r)=rows.get(i){
-                    let mut items=vec![m("Copy Name",Action::CopyText(r.name.clone())),
-                        m("Copy Value",Action::CopyText(r.value.clone())).enabled(!r.scope),
-                        m("Copy Name and Value",Action::CopyText(format!("{} = {}",r.name,r.value))).enabled(!r.scope),
-                        MenuItem::sep()];
-                    let d=self.ide.dap.as_ref();
-                    if let Some(n)=r.key.strip_prefix("#watch").and_then(|n|n.parse::<usize>().ok()){
-                        items.push(m("Remove Watch",Action::RemoveWatch(n)));
-                    }else if let Some(e)=d.and_then(|d|d.expr_for_key(&r.key)).filter(|_|!r.scope){
-                        items.push(m("Add to Watches",Action::AddWatch(e)));
-                    }
-                    items.push(m("New Watch…",Action::Cmd("debug.watch")));
-                    self.open_menu(items,x,y);
-                }
+            Some(Hit::DebugVar(i)|Hit::DebugVarArrow(i)|Hit::DebugVarShow(i))=>{
+                self.debug_var_click(i,1);
+                let items=self.debug_var_menu(i);if !items.is_empty(){self.open_menu(items,x,y);}
             }
             Some(Hit::DebugFrame(i))=>{
-                if let Some(f)=self.ide.dap.as_ref().and_then(|d|d.frames.get(i)){
-                    let mut items=vec![m("Copy Frame Name",Action::CopyText(f.name.clone()))];
-                    if let Some(p)=&f.path{items.push(m("Copy Source Location",Action::CopyText(format!("{}:{}",p.display(),f.line))));}
-                    self.open_menu(items,x,y);
-                }
+                self.debug_focus(super::debug_view::Pane::Frames);
+                self.debug_frame_go(i,false);
+                let items=self.debug_frame_menu(i);self.open_menu(items,x,y);
             }
             Some(Hit::ToolHeader(t)|Hit::PanelHeader(t)|Hit::ToolOptions(t)|Hit::PanelHide(t))=>{
                 let v=self.tool_options_menu(t);self.open_menu(v,x,y);
@@ -606,6 +592,9 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::RunTest(line) => {super::with_app(|a| a.run_test_at(line));}
         Action::SetIndent(n) => {super::with_app(|a| a.set_indent(n));}
         Action::RestartLsp(lang) => {super::with_app(|a| a.restart_lsp(lang));}
+        Action::DebugEval(e) => {
+            super::with_app(|app| app.debug_eval_recall(e));
+        }
         Action::AddWatch(e) => {
             super::with_app(|app| app.debug_cmd(|d| d.add_watch(e)));
         }
@@ -741,6 +730,9 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         }
         "debug.evaluate" | "debug.watch" => {
             super::with_app(|app| app.evaluate_dialog(c == "debug.watch"));
+        }
+        c if c.starts_with("debugview.") || c == "debug.rerun" => {
+            super::with_app(|app| app.debug_view_cmd(c));
         }
         "debug.resume" => {
             super::with_app(|app| app.debug_cmd(|d| d.resume()));

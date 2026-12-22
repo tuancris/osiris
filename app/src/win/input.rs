@@ -161,6 +161,10 @@ impl App {
                 self.tree_drag(x, y);
                 return true;
             }
+            Drag::DebugThumb { .. } | Drag::DebugSplit { .. } => {
+                self.debug_drag(x, y);
+                return true;
+            }
             Drag::ConsoleThumb { grab } => {
                 let track = self.hit_rect(Hit::ConsoleVScroll);
                 let (_, height, max) = self.console_thumb;
@@ -213,6 +217,7 @@ impl App {
         }
         let hover_changed = self.hover_track(x, y, h == Some(Hit::EditorText));
         if h != self.hover || header_hover_changed {
+            if h != self.hover { self.tip_track(h); }
             self.hover = h;
             return true;
         }
@@ -317,10 +322,14 @@ impl App {
             }
             Some(Hit::SplitRight) => self.drag = Drag::SplitRight { x0: x, w0: self.right_w },
             Some(Hit::DebugVar(i)) => {
-                if let Some(k) = self.ide.var_keys.get(i).cloned() {
-                    self.debug_cmd(|d| d.toggle(&k));
-                }
+                self.debug_var_click(i, clicks);
             }
+            Some(Hit::DebugVarArrow(i)) => {
+                self.debug_var_click(i, 1);
+                if let Some(k) = self.ide.var_keys.get(i).cloned() { self.debug_cmd(|d| d.toggle(&k)); }
+            }
+            Some(Hit::DebugVarShow(i)) => self.debug_var_show(i, false),
+            Some(Hit::Dbg(id)) => self.debug_press(id, x, y, clicks),
             Some(Hit::DebugThread)=>{
                 if let Some(d)=&self.ide.dap && !d.threads.is_empty(){
                     let items=d.threads.iter().map(|(id,name)|super::menu::MenuItem::new(format!("{name}  #{id}"),Action::Thread(*id)).checked(Some(*id)==d.thread)).collect();
@@ -328,10 +337,8 @@ impl App {
                 }
             }
             Some(Hit::DebugFrame(i)) => {
-                let target = self.ide.dap.as_mut().and_then(|d| d.select_frame(i));
-                if let Some((Some(p), line)) = target {
-                    self.goto(&p, line, 0);
-                }
+                self.debug_focus(super::debug_view::Pane::Frames);
+                self.debug_frame_go(i, clicks == 2);
             }
             Some(Hit::Problem(i)) => {
                 self.click_problem(i);
@@ -469,7 +476,8 @@ impl App {
             Some(Hit::RunPage(i))=>self.run_page=i,
             Some(Hit::RunTab(i))=>self.select_run_tab(i),
 
-            Some(Hit::DebugButton(i))=>return Command::Action(Action::Cmd(super::paint::DEBUG_BUTTONS[i].1)),
+            Some(Hit::DebugClose(i))=>self.debug_close(i, false),
+            Some(Hit::Dbg(id))=>if let Some(c)=self.debug_release(id){return Command::Action(Action::Cmd(c))},
             Some(Hit::MenuItem(d, i)) => {
                 if let Some(a) = self.menu_click(d, i as usize) {
                     return Command::Action(a);
@@ -674,6 +682,9 @@ impl App {
                 self.run_horizontal=(self.run_horizontal + if horizontal {-lines*24.} else {lines*24.}).max(0.);
                 return;
             }
+            if self.bottom_tool == Some(Tool::Debug) && !self.debug_console {
+                return self.debug_wheel(x, lines);
+            }
             if self.bottom_tool == Some(Tool::Problems) {
                 return self.problem_wheel(lines);
             }
@@ -768,7 +779,7 @@ impl App {
         let mut key = VIRTUAL_KEY(vk);
         self.caret_on = true;
         self.mouse_hover = None;
-        if self.console_key_first(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
+        if self.console_key_first(vk, &m) || self.debug_key(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
                 return (Command::None, true);
@@ -1397,6 +1408,7 @@ impl App {
         if super::vim::char(self, ch) { return true; }
         match self.focus {
             Focus::Panel(Tool::Agents) if super::whatsnew::active(self).is_some() => return false,
+            Focus::Panel(Tool::Debug) => return self.debug_char(ch),
             Focus::Panel(t) => {
                 let r = self.with_panel(t, |p, app| p.char(app, ch)).unwrap_or(false);
                 self.caret_on = true;

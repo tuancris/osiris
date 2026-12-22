@@ -1497,7 +1497,7 @@ impl App {
             match Dap::attach(&c.kind, &c.values, &project, &python, just_my_code, self.ide.breakpoints.clone(), self.notify()) {
                 Ok(d) => {
                     self.note_config_started(c);
-                    self.install_debug(d);
+                    self.install_debug_as(d,&c.name);
                     self.bottom_tool = Some(Tool::Debug);
                 }
                 Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
@@ -1561,7 +1561,7 @@ impl App {
                 match Dap::compiled_with(&src, &prog, &env, &cwd, self.ide.breakpoints.clone(), self.notify(), &project_info) {
                     Ok(d) => {
                         self.note_config_started(c);
-                        self.install_debug(d);
+                        self.install_debug_as(d,&c.name);
                         self.bottom_tool = Some(Tool::Debug);
                     }
                     Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
@@ -1592,7 +1592,7 @@ impl App {
                 };
                 if !path.is_file(){self.flash(format!("Missing debug entry point: {}",path.display()));return}
                 match Dap::compiled(&path,rest,&env,&cwd,self.ide.breakpoints.clone(),self.notify()){
-                    Ok(d)=>{self.note_config_started(c);self.install_debug(d);self.bottom_tool=Some(Tool::Debug);}
+                    Ok(d)=>{self.note_config_started(c);self.install_debug_as(d,&c.name);self.bottom_tool=Some(Tool::Debug);}
                     Err(e)=>self.debug_failed(e, super::debugtools::Retry::Config(i)),
                 }
                 return;
@@ -1625,7 +1625,7 @@ impl App {
                 adapter,
             ) {
                 Ok(d) => {
-                    self.note_config_started(c); self.install_debug(d);
+                    self.note_config_started(c); self.install_debug_as(d,&c.name);
                     self.bottom_tool = Some(Tool::Debug);
                 }
                 Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
