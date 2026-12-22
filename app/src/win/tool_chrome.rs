@@ -98,6 +98,9 @@ impl App {
     pub fn tool_own_items(&mut self, t: Tool) -> Vec<MenuItem> {
         match t {
             Tool::Project => self.project_options(),
+            // A panel painting its own header is out of the map; asking for it would put an empty
+            // one in its place.
+            _ if !self.panels.contains_key(&t) => Vec::new(),
             _ => self.with_panel(t, |p, app| p.actions(app).into_iter().map(|(id, icon, name)| MenuItem::new(name, Action::Panel(t,id)).icon(icon)).collect::<Vec<_>>()).unwrap_or_default(),
         }
     }

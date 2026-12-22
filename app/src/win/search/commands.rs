@@ -22,6 +22,7 @@ const COMMANDS: &[(&str, &str, Needs)] = &[
     ("navigate.recentLocations", "Ctrl+Shift+E", Needs::Nothing),
     ("navigate.switcher", "Ctrl+Tab", Needs::Nothing),
     ("navigate.switcherBack", "Ctrl+Shift+Tab", Needs::Nothing),
+    ("navigate.fileStructure", "Ctrl+F12", Needs::Nothing),
     ("find.inPath", "Ctrl+Shift+F", Needs::Project),
     ("find.replaceInPath", "Ctrl+Shift+R", Needs::Project),
 ];
@@ -74,6 +75,7 @@ pub fn key(a: &App, vk: u16, m: &Mods) -> Option<&'static str> {
     let id = match (m.ctrl, m.shift, m.alt, VIRTUAL_KEY(vk)) {
         (true, true, false, VK_F) if a.focus != Focus::Tree => "find.inPath",
         (true, true, false, VK_R) if a.focus != Focus::Tree => "find.replaceInPath",
+        (true, false, false, VK_F12) => "navigate.fileStructure",
         _ => return None,
     };
     supports(a, id).filter(|s| s.0).map(|_| id)
@@ -86,6 +88,7 @@ impl App {
             "navigate.recentLocations" => self.open_recent_places(false),
             "navigate.switcher" => self.open_switcher(false),
             "navigate.switcherBack" => self.open_switcher(true),
+            "navigate.fileStructure" => self.open_file_structure(),
             "find.inPath" => self.open_find_in_files(false),
             "find.replaceInPath" => self.open_find_in_files(true),
             _ => {}

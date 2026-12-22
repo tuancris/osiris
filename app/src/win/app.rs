@@ -63,6 +63,8 @@ pub enum Hit {
     Caption,
     MainMenu,
     MenuTitle(usize),
+    /// Search Everywhere's check box, Text toggles and links.
+    SearchOpt(u8),
     ProjectWidget,
     Branch,
     RunConfig,
@@ -124,6 +126,8 @@ pub enum Hit {
     DebugThread,DebugFrame(usize),
     DebugVar(usize),
     Problem(usize),
+    /// Problems: 0-1 tabs, 2-3 previous/next, 4-5 expand/collapse all, 6-8 severities.
+    ProblemAct(u8),
     PopupInput,
     FindBar,
     FindClose,
@@ -131,9 +135,9 @@ pub enum Hit {
     /// A file:line reference in a console (index into `console_links`).
     ConsoleLink(u16),
     WebLink(usize),
-    /// 0 Match Case, 1 Words, 2 Regex, 3 toggle the replace row.
+    /// 0 Match Case, 1 Words, 2 Regex, 3 toggle the replace row, 4 Preserve Case.
     FindOpt(u8),
-    /// 0 previous, 1 next, 2 Replace, 3 Replace All.
+    /// 0 previous, 1 next, 2 Replace, 3 Replace All, 4 Exclude, 5 clear.
     FindAct(u8),
     WelcomeOpen,
     StartPage(usize),
@@ -199,13 +203,28 @@ pub struct Popup {
     pub semantic_query:Option<String>,
     pub symbols:Option<std::sync::mpsc::Receiver<Vec<(String,PathBuf,usize,bool)>>>,
     pub query: String,
+    /// What is typed, with its caret; `query` follows it.
+    pub field: super::ui::TextField,
+    pub input: R,
+    /// Extras that cannot run now, listed with "Include disabled actions".
+    pub off: std::collections::HashSet<usize>,
+    pub disabled: bool,
+    pub icons: HashMap<usize, crate::icons::Icon>,
+    /// Text tab: Match Case, Words, Regex.
+    pub options: [bool; 3],
+    pub text: Option<crate::model::nav::search::Session>,
+    pub text_error: Option<String>,
+    pub text_rows: Vec<(PathBuf, String, crate::model::nav::search::LineHit)>,
+    pub colors: super::search::LineColors,
     pub selected: usize,
     pub scroll: usize,
     pub results: Vec<usize>,
 }
 
 impl Popup {
-    fn empty()->Self { Popup {extra_title:None,discovery:None,tab:0,extras:Vec::new(),indexed:false,scanned:false,scan_cancel:ide_core::CancellationToken::new(),semantic_start:None,semantic_query:None,symbols:None,query: String::new(), selected: 0, scroll: 0, results: Vec::new() } }
+    fn empty()->Self { Popup {extra_title:None,discovery:None,tab:0,extras:Vec::new(),indexed:false,scanned:false,scan_cancel:ide_core::CancellationToken::new(),semantic_start:None,semantic_query:None,symbols:None,query: String::new(),field:Default::default(),input:R::default(),off:Default::default(),disabled:false,icons:Default::default(),options:[false;3],text:None,text_error:None,text_rows:Vec::new(),colors:Default::default(), selected: 0, scroll: 0, results: Vec::new() } }
+    /// `query` may be set by code; the field then shows it.
+    pub fn sync(&mut self){if self.field.text!=self.query{self.field.set(self.query.clone());}}
     // Only the tail belongs to the current language-server query.
     fn clear_semantic(&mut self) {
         if let Some(start) = self.semantic_start.take() {
@@ -343,6 +362,7 @@ pub struct App {
     pub term_history: Vec<String>,
 
     pub find: Option<super::find::FindBar>,
+    pub problems: super::problems::Problems,
     pub nav: super::find::NavHistory,
     pub web_links: Vec<String>,
     pub pressed_url: Option<String>,
@@ -433,6 +453,7 @@ impl App {
 
             term_history: Vec::new(),
             find: None,
+            problems: Default::default(),
             nav: Default::default(),
             web_links: Vec::new(),
             pressed_url: None,
@@ -1110,9 +1131,12 @@ impl App {
     pub fn open_popup(&mut self) {
         fn flatten(items:Vec<super::menu::MenuItem>,group:&str,p:&mut Popup){
             for m in items{
-                if !m.enabled{continue}
+                if m.separator{continue}
                 if !m.children.is_empty(){flatten(m.children,&m.label,p);}
-                else if m.action!=Action::None{p.extras.push((m.label,format!("{group}   {}",m.shortcut),m.action,None,false));}
+                else{
+                    if !m.enabled||m.action==Action::None{p.off.insert(p.extras.len());}
+                    if let Some(i)=m.icon{p.icons.insert(p.extras.len(),i);}
+p.extras.push((m.label,format!("{group}   {}",m.shortcut),m.action,None,false));}
             }
         }
         let mut popup=Popup::empty();
@@ -1123,6 +1147,7 @@ impl App {
     }
 
     pub fn poll_catalog(&mut self){
+        self.poll_text();
         let Some(p)=&mut self.popup else{return};
         if let Some(rx)=&p.symbols && let Ok(batch)=rx.try_recv(){
             p.symbols=None;
@@ -1159,6 +1184,7 @@ impl App {
         }
     }
     pub fn filter_popup(&mut self) {
+        if self.popup.as_ref().is_some_and(|p|p.tab==super::search::everywhere::TEXT){return self.filter_text()}
         let notify=self.notify();
         let Some(p) = self.popup.as_mut() else { return };
         let files = self.files.lock();
@@ -1210,6 +1236,7 @@ impl App {
             });
         }
         for (i,(label,_,_,dest,class)) in p.extras.iter().enumerate(){
+            if !p.disabled && p.off.contains(&i){continue}
             if match p.tab{0=>!q.is_empty() && dest.is_none(),1=>*class,3=>dest.is_some(),4=>dest.is_none(),_=>false}{
                 if q.is_empty(){scored.push((0,usize::MAX-i));if scored.len()==500{break}}
                 else if let Some(s)=fuzzy(&label.to_lowercase(),&q){scored.push((s,usize::MAX-i))}
@@ -1226,7 +1253,9 @@ impl App {
         }
         if q.is_empty() {
             // Recently opened files first, like IDEA's Recent Files.
-            p.results = self.docs.iter().filter_map(|d| d.doc.path.as_ref()).filter_map(|path| files.binary_search(path).ok()).collect();
+            let mut seen=std::collections::HashSet::new();
+            p.results = self.recent.files.iter().chain(self.docs.iter().filter_map(|d| d.doc.path.as_ref()))
+                .filter_map(|path| files.binary_search(path).ok()).filter(|i|seen.insert(*i)).collect();
             p.selected = 0;
             p.scroll = 0;
             return;
@@ -1244,17 +1273,31 @@ impl App {
         p.scroll = 0;
     }
 
-    pub fn accept_popup(&mut self) {
+    pub fn accept_popup(&mut self) { self.accept_popup_in(false) }
+    /// Opens the selection, with `side` in the split to the right (Shift+Enter).
+    pub fn accept_popup_in(&mut self, side: bool) {
+        if let Some(p)=&self.popup && p.tab==super::search::everywhere::TEXT{
+            let Some((path,_,l))=p.text_rows.get(p.selected).cloned() else{return};
+            self.popup=None;self.focus=Focus::Editor;
+            if side{self.open_side(&path);}
+            self.goto(&path,l.line,l.col);
+            // The match is selected, as Find in Files does.
+            if let Some(d)=self.doc_mut().filter(|d|d.doc.path.as_ref()==Some(&path)){
+                d.doc.caret=(d.doc.anchor+l.match_len).min(d.doc.rope.len_chars());
+            }
+            return;
+        }
+        if self.popup.as_ref().is_some_and(|p|p.results.get(p.selected).is_some_and(|&i|p.off.contains(&(usize::MAX-i)))){return}
         if let Some(p)=&self.popup && let Some(&i)=p.results.get(p.selected) && let Some((_,_,action,dest,_))=p.extras.get(usize::MAX-i).cloned(){
             self.popup=None;self.focus=Focus::Editor;
-            if let Some((path,line))=dest{self.goto(&path,line,0)}else{self.pending_action=Some(action)}
+            if let Some((path,line))=dest{if side{self.open_side(&path);}self.goto(&path,line,0)}else{self.pending_action=Some(action)}
             return;
         }
         let path = self.popup.as_ref().and_then(|p| p.results.get(p.selected).copied()).and_then(|i| self.files.lock().get(i).cloned());
         self.popup = None;
         self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
         if let Some(p) = path {
-            self.open_file(&p);
+            if side { self.open_side(&p) } else { self.open_file(&p) }
         }
     }
 }

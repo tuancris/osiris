@@ -32,6 +32,8 @@ pub fn bench(root: &Path) -> Bench {
     }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // A new thread starts with whatever keys are held down on the machine.
+        let _ = SetKeyboardState(&[0u8; 256]);
         let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("search"), WS_POPUP, 0, 0, 1440, 900, None, None, None, None).unwrap();
         let mut a = App::new(h, Gfx::new(h, 96.).unwrap(), true);
         (a.width, a.height) = (1440., 900.);

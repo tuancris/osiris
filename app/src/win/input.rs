@@ -44,7 +44,7 @@ impl App {
             return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::Dialog(_) | Hit::DialogClose | Hit::DialogArea | Hit::DialogFrame(_))).map(|(_, h)| *h);
         }
         if self.popup.is_some() {
-            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::SearchTab(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)).map(|(_, h)| *h);
+            return self.hits.iter().rev().find(|(r, h)| r.contains(x, y) && matches!(h, Hit::SearchTab(_) | Hit::SearchOpt(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)).map(|(_, h)| *h);
         }
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
@@ -260,7 +260,7 @@ impl App {
                 return Command::Repaint;
             }
         }
-        if self.popup.is_some() && !matches!(h, Some(Hit::SearchTab(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)) {
+        if self.popup.is_some() && !matches!(h, Some(Hit::SearchTab(_) | Hit::SearchOpt(_) | Hit::PopupRow(_) | Hit::PopupInput | Hit::Popup)) {
             self.popup = None;
             self.focus = Focus::Editor;
         }
@@ -334,10 +334,9 @@ impl App {
                 }
             }
             Some(Hit::Problem(i)) => {
-                if let Some((p, l, c)) = self.ide.problem_list.get(i).cloned() {
-                    self.goto(&p, l, c);
-                }
+                self.click_problem(i);
             }
+            Some(Hit::ProblemAct(i)) => self.problem_action(i),
             Some(Hit::Gutter) => {
                 self.ide.comp = None;
                 self.ide.hover = None;
@@ -415,6 +414,8 @@ impl App {
                     self.refresh_title();
                 }
             }
+            Some(Hit::SearchOpt(i)) => self.click_search_option(i),
+            Some(Hit::PopupInput) => self.click_search_input(x, y, clicks),
             Some(Hit::SearchTab(i))=>{if let Some(p)=&mut self.popup{p.tab=i;}self.filter_popup();}
             Some(Hit::Tab(i)) => {
                 self.active = i;
@@ -661,7 +662,7 @@ impl App {
         }
         if self.popup.is_some() {
             if let Some(p) = self.popup.as_mut() {
-                let max = p.results.len().saturating_sub(14);
+                let max = p.results.len().saturating_sub(super::search::everywhere::ROWS);
                 p.scroll = ((p.scroll as f32 + lines).max(0.0) as usize).min(max);
             }
             return;
@@ -672,6 +673,9 @@ impl App {
             if self.bottom_tool==Some(Tool::Run) && (horizontal || mods().shift) {
                 self.run_horizontal=(self.run_horizontal + if horizontal {-lines*24.} else {lines*24.}).max(0.);
                 return;
+            }
+            if self.bottom_tool == Some(Tool::Problems) {
+                return self.problem_wheel(lines);
             }
             self.console_scroll = (self.console_scroll + lines * 20.0).max(0.0);
             self.console_follow = false;
@@ -723,7 +727,8 @@ impl App {
         self.focus = match t {
             Tool::Project => Focus::Tree,
 
-            Tool::Run | Tool::Debug | Tool::Problems => self.focus,
+            Tool::Problems => Focus::Panel(t),
+            Tool::Run | Tool::Debug => self.focus,
             _ if App::has_panel(t) => Focus::Panel(t),
             _ => self.focus,
         };
@@ -1135,7 +1140,7 @@ impl App {
             return (Command::Repaint, used || key == VK_ESCAPE);
         }
         if let Focus::Panel(t) = self.focus {
-            let used = self.with_panel(t, |p, app| p.key(app, vk, &m)).unwrap_or(false);
+            let used = if t == Tool::Problems { !m.ctrl && !m.alt && self.problem_key(vk) } else { self.with_panel(t, |p, app| p.key(app, vk, &m)).unwrap_or(false) };
             if !used && key == VK_ESCAPE {
                 self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
             }
@@ -1152,7 +1157,7 @@ impl App {
         }
         let consumed = match self.focus {
             Focus::Panel(_) | Focus::Dialog => false,
-            Focus::Popup => self.key_popup(key),
+            Focus::Popup => self.key_popup(key, &m),
             Focus::Find => self.key_find(key, &m),
             Focus::Tree => self.key_tree(key, &m),
             Focus::Console => self.key_console(key, m.ctrl),
@@ -1174,38 +1179,6 @@ impl App {
             }
         };
         (Command::Repaint, consumed)
-    }
-
-    fn key_popup(&mut self, key: VIRTUAL_KEY) -> bool {
-        let Some(p) = self.popup.as_mut() else { return false };
-        match key {
-            VK_ESCAPE => {
-                self.popup = None;
-                self.focus = if self.docs.is_empty() { Focus::Tree } else { Focus::Editor };
-            }
-            VK_TAB if p.extra_title.is_none() => {p.tab=(p.tab+if mods().shift{4}else{1})%5;self.filter_popup();}
-            VK_RETURN => self.accept_popup(),
-            VK_DOWN => {
-                if p.selected + 1 < p.results.len() {
-                    p.selected += 1;
-                }
-                if p.selected >= p.scroll + 14 {
-                    p.scroll = p.selected + 1 - 14;
-                }
-            }
-            VK_UP => {
-                p.selected = p.selected.saturating_sub(1);
-                if p.selected < p.scroll {
-                    p.scroll = p.selected;
-                }
-            }
-            VK_BACK => {
-                p.query.pop();
-                self.filter_popup();
-            }
-            _ => return false,
-        }
-        true
     }
 
     fn key_tree(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
@@ -1431,10 +1404,7 @@ impl App {
             }
             Focus::Dialog => return false,
             Focus::Popup => {
-                if let Some(p) = self.popup.as_mut() {
-                    p.query.push(ch);
-                }
-                self.filter_popup();
+                self.char_popup(ch);
             }
             Focus::Find => {
                 self.char_find(ch);

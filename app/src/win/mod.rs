@@ -27,6 +27,7 @@ mod input;
 mod keymap;
 mod menu;
 mod paint;
+mod problems;
 #[cfg(all(test, windows))]
 mod parity;
 mod panel;

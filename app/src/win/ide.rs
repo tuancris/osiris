@@ -34,7 +34,6 @@ pub struct Ide {
     pub term_cwd: Option<PathBuf>,
     pub debug_sel: usize,
     pub var_keys: Vec<String>,
-    pub problem_list: Vec<(PathBuf, usize, usize)>,
     /// Language server results for the code-navigation tool windows (Find Usages,
     /// Structure, Hierarchy, Documentation); drained by their `Panel::poll`.
     pub nav_events: Vec<lsp::Event>,

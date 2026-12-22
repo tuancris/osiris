@@ -2,7 +2,6 @@
 //! (40px titlebar, 40px stripes with 30px buttons, 6px island gaps with 10px
 //! corners, 41px tool window headers, 40px editor tab strip, 32px status bar).
 
-use std::path::PathBuf;
 use super::app::{Anchor, App, Focus, Hit, Tool};
 use super::gfx::{Align, Font, R, wide};
 use crate::icons;
@@ -1044,6 +1043,7 @@ impl App {
             }
             Tool::Problems => {
                 self.panel_header(r, Tool::Problems, &[]);
+                self.problems_tabs(r);
                 self.gfx.fill(R::new(r.x, r.y + HEADER_H - 1.0, r.w, 1.0), t.border);
                 let body = R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H - 4.0);
                 self.paint_problems(body);
@@ -1108,86 +1108,6 @@ impl App {
     }
 
     // ----------------------------------------------------------------- popup
-
-    fn paint_popup(&mut self) {
-        let t = self.theme;
-        let w = 670.0f32.min(self.width - 40.0);
-        let x = (self.width - w) / 2.0;
-        let y = TITLE_H + self.height * 0.1;
-        let rows_max = 14usize;
-        let Some(p) = &self.popup else { return };
-        let n = p.results.len().min(rows_max);
-        let q = p.query.clone();
-        let custom=p.extra_title;
-        let tab=p.tab;
-        let h = 76.0 + 1.0 + (n.max(1) as f32) * ROW_H + 8.0;
-        let r = R::new(x, y, w, h);
-        // Soft popup shadow.
-        for i in 1..=6 {
-            let s = i as f32 * 2.0;
-            self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 3.0, r.w + s, r.h + s), RADIUS + s / 2.0, 0x0000000a);
-        }
-        self.gfx.fill_round(r, RADIUS, t.popup);
-        self.gfx.stroke_round(r, RADIUS, t.border_popup, 1.0);
-        self.hit(r, Hit::Popup);
-        let mut left=x+10.;
-        for (i,label) in ["All","Classes","Files","Symbols","Actions"].iter().enumerate(){
-            if custom.is_some() && i!=3{continue}
-            let label=custom.unwrap_or(label);
-            let tw=self.gfx.measure(label,Font::Ui13)+22.;
-            let tr=R::new(left,y,tw,32.);
-            self.gfx.text(label,tr,Font::Ui13,if i==tab{t.fg_strong}else{t.fg_muted},Align::Center);
-            if i==tab{self.gfx.fill(R::new(left,y+30.,tw,2.),t.accent);}
-            self.hit(tr,Hit::SearchTab(i));left+=tw;
-        }
-        let y=y+32.;
-        self.gfx.icon(icons::SEARCH, t.dark, x + 12.0, y + 12.0, 20.0);
-        let input = R::new(x + 40.0, y, w - 52.0, 44.0);
-        if q.is_empty() {
-            self.gfx.text(if custom.is_some(){"Search files · Enter to open"}else if matches!(tab,1|3){"Search declarations in open files"}else{"Search Everywhere"}, input, Font::Ui15, t.fg_faint, Align::Left);
-        } else {
-            self.gfx.text(&q, input, Font::Ui15, t.fg_strong, Align::Left);
-        }
-        if self.caret_on {
-            let qw = self.gfx.measure(&q, Font::Ui15);
-            self.gfx.fill(R::new(input.x + qw, y + 13.0, 1.0, 18.0), t.caret);
-        }
-        self.hit(input, Hit::PopupInput);
-        self.gfx.fill(R::new(x, y + 44.0, w, 1.0), t.border_popup);
-        let files = self.files.clone();
-        let files = files.lock();
-        let p = self.popup.as_ref().unwrap();
-        let (selected, scroll) = (p.selected, p.scroll);
-        let results: Vec<usize> = p.results.iter().skip(scroll).take(rows_max).copied().collect();
-        if results.is_empty() {
-            let msg = if p.symbols.is_some(){"Scanning project…"}else if p.discovery.is_some(){"Loading…"}else if custom.is_some(){"Nothing found"}else if !self.files_ready { "Indexing…" } else if q.is_empty() { "No recent files" } else { "Nothing found" };
-            self.gfx.text(msg, R::new(x, y + 49.0, w, ROW_H), Font::Ui13, t.fg_muted, Align::Center);
-        }
-        for (i, fi) in results.into_iter().enumerate() {
-
-            let ry = y + 45.0 + 4.0 + i as f32 * ROW_H;
-            let rr = R::new(x + 6.0, ry, w - 12.0, ROW_H);
-            if scroll + i == selected {
-                self.gfx.fill_round(rr, 4.0, t.tree_selected);
-            } else if self.hover == Some(Hit::PopupRow(scroll + i)) {
-                self.gfx.fill_round(rr, 4.0, t.tree_hover);
-            }
-            if let Some((name,detail,_,_,_))=p.extras.get(usize::MAX-fi){
-                self.gfx.text(name,R::new(rr.x+14.,ry,rr.w*0.55,ROW_H),Font::Ui13,t.fg_strong,Align::Left);
-                self.gfx.text(detail,R::new(rr.x+rr.w*0.59,ry,rr.w*0.39,ROW_H),Font::Ui12,t.fg_muted,Align::Right);
-                self.hits.push((rr,Hit::PopupRow(scroll+i)));continue;
-            }
-            let Some(path)=files.get(fi) else{continue};
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            self.gfx.icon(icons::for_file(&name), t.dark, x + 14.0, ry + 4.0, 16.0);
-            let nw = self.gfx.measure(&name, Font::Ui13);
-            self.gfx.text(&name, R::new(x + 36.0, ry, nw + 2.0, ROW_H), Font::Ui13, t.fg_strong, Align::Left);
-            let rel = self.project.as_ref().and_then(|pr| path.parent().and_then(|pp| pp.strip_prefix(pr).ok())).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-            let px = x + 36.0 + nw + 8.0;
-            self.gfx.text(&rel, R::new(px, ry, (x + w - 12.0 - px).max(0.0), ROW_H), Font::Ui13, t.fg_muted, Align::Left);
-            self.hits.push((rr, Hit::PopupRow(scroll + i)));
-        }
-    }
 }
 
 fn hit_x(l: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, pos16: u32) -> (f32, f32) {
@@ -1382,35 +1302,6 @@ impl App {
         }
         self.gfx.unclip();
     }
-
-    fn paint_problems(&mut self, body: R) {
-        let t = self.theme;
-        let proj = self.project.clone().unwrap_or_default();
-        let mut list = Vec::new();
-        let mut texts = Vec::new();
-        let mut paths: Vec<&PathBuf> = self.ide.diags.keys().collect();
-        paths.sort();
-        for p in paths {
-            for dg in &self.ide.diags[p] {
-                let rel = p.strip_prefix(&proj).unwrap_or(p);
-                let sev = match dg.severity { 1 => ("Error", t.danger), 2 => ("Warning", t.warning), _ => ("Info", t.fg_muted) };
-                texts.push((format!("{}  {}:{}  {}", sev.0, rel.display(), dg.line + 1, dg.message.lines().next().unwrap_or_default()), sev.1));
-                list.push((p.clone(), dg.line as usize, dg.col as usize));
-            }
-        }
-        self.ide.problem_list = list;
-        if texts.is_empty() {
-            self.empty_state(body, "No problems found");
-            return;
-        }
-        self.gfx.clip(body);
-        for (i, (s, c)) in texts.iter().enumerate() {
-            self.list_row(body, i, s, *c, false, Hit::Problem(i));
-        }
-        self.gfx.unclip();
-    }
-
-
 }
 
 // ------------------------------------------------------- panels, dialogs

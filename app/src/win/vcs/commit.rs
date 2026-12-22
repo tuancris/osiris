@@ -1667,6 +1667,12 @@ impl CommitView {
     }
 }
 
+/// [`format_time`] relative to the current time.
+pub fn pretty(secs: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    format_time(secs, now)
+}
+
 /// IDEA's pretty date: "Moments ago", "5 min ago", "Today 10:42", "Yesterday 18:03", else the date.
 pub fn format_time(secs: i64, now: i64) -> String {
     if secs <= 0 {

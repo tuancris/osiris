@@ -44,6 +44,22 @@ fn m(label: &str, a: Action) -> MenuItem {
     MenuItem::new(label, a)
 }
 
+/// Takes the item called `label` out of `v`.
+fn take(v:&mut Vec<MenuItem>,label:&str)->Option<MenuItem>{
+    v.iter().position(|i|i.label==label).map(|i|v.remove(i))
+}
+/// Drops doubled, leading and trailing separators and empty submenus.
+fn tidy(v:Vec<MenuItem>)->Vec<MenuItem>{
+    let mut out:Vec<MenuItem>=Vec::with_capacity(v.len());
+    for i in v{
+        if i.separator && out.last().is_none_or(|l|l.separator){continue}
+        if !i.separator && i.children.is_empty() && i.action==Action::None && i.enabled{continue}
+        out.push(i);
+    }
+    while out.last().is_some_and(|i|i.separator){out.pop();}
+    out
+}
+
 impl App {
     /// The ⚙ menu of the title bar.
     pub fn settings_menu(&self) -> Vec<MenuItem> {
@@ -240,9 +256,8 @@ impl App {
                 if let Action::PathCmd(c,path)=i && c.starts_with("project."){*i=Action::SinglePath(c,path.clone());}
             }
         }
-        v.push(m("Compare with Clipboard",Action::Cmd("edit.clipdiff")));
-        v.push(m("Rename File…",Action::PathCmd("tree.rename",p.clone())));
-        v.push(m("Select in Project View",Action::Menu(id::LOCATE)));
+        v.push(m("Compare with Clipboard",Action::Cmd("edit.clipdiff")).icon(icons::DIFF));
+        v.push(m("Rename File…",Action::PathCmd("tree.rename",p.clone())).icon(icons::EDIT).key("Shift+F6"));
         v
     }
     fn in_group(&self,i:usize)->bool{
@@ -253,15 +268,42 @@ impl App {
         for (label,c) in [("Close Other Tabs","tabs.closeothers"),("Close All Tabs","tabs.closeall"),
             ("Close Unmodified Tabs","tabs.clean"),("Close All but Pinned","tabs.unpinned"),
             ("Close Tabs to the Left","tabs.leftclose"),("Close Tabs to the Right","tabs.rightclose")]{
+            if c=="tabs.unpinned" && !self.docs.iter().any(|d|d.pinned){continue}
             v.push(m(label,Action::Cmd(c)).enabled((0..self.docs.len()).any(|i|self.close_match(i,c))));
         }
         v.push(MenuItem::sep());
-        v.extend(self.file_items());
-        v.extend([MenuItem::sep(),m("Split Right",Action::Cmd("tabs.right")),m("Split Down",Action::Cmd("tabs.down")),
-            m("Unsplit All",Action::Cmd("tabs.unsplit")).enabled(self.split.is_some()),
-            m(if self.docs[self.active].pinned{"Unpin Tab"}else{"Pin Tab"},Action::Cmd("tabs.pin")),
-            m("Configure Editor Tabs…",Action::Settings(Some("Editor Tabs".into())))]);
-        v
+        let mut files=self.file_items();
+        v.extend(take(&mut files,"File Color"));
+        v.push(MenuItem::sep());
+        v.extend(take(&mut files,"Copy Path/Reference…"));
+        v.push(MenuItem::sep());
+        v.push(m("Split Right",Action::Cmd("tabs.right")).icon(icons::SPLIT_RIGHT));
+        v.push(m("Split Down",Action::Cmd("tabs.down")).icon(icons::SPLIT_DOWN));
+        if self.split.is_some(){
+            v.extend(self.items(&[("editor.moveToOppositeGroup","Move to Opposite Group"),("editor.openInOppositeGroup","Open in Opposite Group"),
+                ("editor.changeSplitOrientation","Change Splitter Orientation")]));
+            v.push(m("Unsplit All",Action::Cmd("tabs.unsplit")));
+        }
+        v.push(MenuItem::sep());
+        v.push(m(if self.docs[self.active].pinned{"Unpin Tab"}else{"Pin Tab"},Action::Cmd("tabs.pin")).icon(icons::PIN));
+        if let Some(p)=self.doc().and_then(|d|d.doc.path.clone()){
+            v.push(m("Toggle Bookmark",Action::Cmd("bookmark.toggle")).icon(icons::BOOKMARK).key("F11"));
+            v.push(m("Select in Project View",Action::Menu(id::LOCATE)).key("Alt+F1").enabled(self.project.as_ref().is_some_and(|r|p.starts_with(r))));
+        }
+        v.push(m("Configure Editor Tabs…",Action::Settings(Some("Editor Tabs".into()))).icon(icons::SETTINGS16));
+        v.push(MenuItem::sep());
+        v.push(self.binding("editor.reopenClosedTab","Reopen Closed Tab",""));
+        v.push(MenuItem::sep());
+        for group in [&["Send to Agent"][..],&["Open In"],&["Local History","Git"],&["Compare With…","Compare with Clipboard"],&["Rename File…"]]{
+            for label in group{v.extend(take(&mut files,label));}
+            v.push(MenuItem::sep());
+        }
+        tidy(v)
+    }
+    /// Menu items for OpenIDEA action ids; the ones Osiris cannot run at all are left out.
+    fn items(&self,ids:&[(&'static str,&str)])->Vec<MenuItem>{
+        ids.iter().map(|(id,label)|if id.is_empty(){MenuItem::sep()}else{self.binding(id,label,"")})
+            .filter(|i|i.separator||i.action!=Action::None).collect()
     }
     fn close_match(&self,i:usize,c:&str)->bool{
         let d=&self.docs[i];
@@ -280,42 +322,63 @@ impl App {
     pub fn editor_context_menu(&self) -> Vec<MenuItem> {
         let has_sel = self.doc().is_some_and(|d| d.doc.has_selection());
         let title = self.doc().map(|d| d.doc.title()).unwrap_or_default();
-        let mut items=vec![
-            MenuItem::sub("Go To",vec![
-            m("Go to Declaration or Usages", Action::Cmd("goto.declaration")).key("Ctrl+B"),
-            m("Find Usages", Action::Cmd("find.usages")).key("Alt+F7")]),
-            m("Quick Documentation", Action::Cmd("code.quickdoc")).key("Ctrl+Q"),
-            MenuItem::sub("Folding",vec![m("Expand",Action::Cmd("fold.expand")),m("Collapse",Action::Cmd("fold.collapse")),
-                m("Expand All",Action::Cmd("fold.expandall")),m("Collapse All",Action::Cmd("fold.collapseall"))]),
-            MenuItem::sub("Refactor", vec![m("Rename…", Action::Cmd("refactor.rename")).key("Shift+F6")]),
-            m("Reformat Code", Action::Cmd("code.reformat")).key("Ctrl+Alt+L"),
-            m("Show Context Actions", Action::Cmd("code.actions")).key("Alt+Enter"),
-            m("Annotate with Git Blame",Action::Cmd("edit.blame")),
-            m("Resolve Conflicts…",Action::Cmd("edit.resolve")),
-            m("Find…",Action::Menu(id::FIND)).key("Ctrl+F"),
-            MenuItem::sep(),
-            m("Cut", Action::Menu(id::CUT)).key("Ctrl+X").enabled(has_sel),
-            m("Copy", Action::Menu(id::COPY)).key("Ctrl+C").enabled(has_sel),
-            m("Copy Path", Action::Cmd("edit.copypath")).key("Ctrl+Shift+C"),
-            m("Paste", Action::Menu(id::PASTE)).key("Ctrl+V"),
-            MenuItem::sep(),
-            m("Comment with Line Comment", Action::Menu(id::COMMENT)).key("Ctrl+/"),
-            m("Toggle Bookmark", Action::Cmd("bookmark.toggle")).key("F11"),
-            m("Toggle Line Breakpoint", Action::Cmd("debug.breakpoint")).key("Ctrl+F8"),
-            m("Run to Cursor", Action::Cmd("debug.runtocursor")).key("Alt+F9").enabled(self.ide.dap.as_ref().is_some_and(|d|d.state==crate::model::dap::State::Stopped)),
-            MenuItem::sep(),
-            m(&format!("Run '{title}'"), Action::Menu(id::RUN)).icon(icons::RUN).key("Ctrl+Shift+F10"),
-            m(&format!("Debug '{title}'"), Action::Cmd("run.debug")).icon(icons::DEBUG),
-            MenuItem::sep(),
-            m("Select All",Action::Menu(id::SELECT_ALL)).key("Ctrl+A"),
-            m("Duplicate Line or Selection",Action::Menu(id::DUPLICATE)).key("Ctrl+D"),
-        ];
-        if self.doc().and_then(|d|d.doc.path.as_deref()).and_then(|p|p.parent()?.file_name()?.to_str()).is_some_and(|s|s.starts_with("osiris-ssh-")){
-            items.insert(0,m("Upload to SSH Host…",Action::Panel(Tool::RemoteHost,81)));
+        let mut files=self.file_items();
+        let mut items=vec![m("Show Context Actions",Action::Cmd("code.actions")).icon(icons::INTENTION).key("Alt+Enter"),MenuItem::sep()];
+        // Like IDEA, Cut and Copy only with a selection.
+        if has_sel{
+            items.push(m("Cut",Action::Menu(id::CUT)).icon(icons::CUT).key("Ctrl+X"));
+            items.push(m("Copy",Action::Menu(id::COPY)).icon(icons::COPY).key("Ctrl+C"));
         }
-
-        items.extend(self.file_items());
-        items
+        items.push(m("Paste",Action::Menu(id::PASTE)).icon(icons::DB_PASTE).key("Ctrl+V"));
+        let mut special=take(&mut files,"Copy Path/Reference…").map(|i|i.children).unwrap_or_default();
+        special.extend(self.items(&[("editor.copyReference","Copy Reference"),("",""),("code.pasteAsPlainText","Paste as Plain Text"),("code.pasteFromHistory","Paste from History…")]));
+        items.push(MenuItem::sub("Copy / Paste Special",special));
+        items.extend(self.items(&[("editor.toggleColumnSelection","Column Selection Mode")]));
+        items.push(MenuItem::sep());
+        if has_sel{items.extend(self.items(&[("find.inPath","Find in Files…")]));}
+        items.push(m("Find Usages",Action::Cmd("find.usages")).key("Alt+F7"));
+        items.push(MenuItem::sub("Go To",self.items(&[("navigate.declaration","Declaration or Usages"),("navigate.implementation","Implementation(s)"),
+            ("navigate.typeDeclaration","Type Declaration"),("navigate.superMethod","Super Method"),("navigate.relatedSymbol","Related Symbol…"),
+            ("navigate.gotoTest","Test"),("",""),("navigate.callHierarchy","Call Hierarchy"),("navigate.typeHierarchy","Type Hierarchy"),
+            ("navigate.methodHierarchy","Method Hierarchy")])));
+        items.push(MenuItem::sep());
+        items.push(MenuItem::sub("Folding",vec![m("Expand",Action::Cmd("fold.expand")),m("Collapse",Action::Cmd("fold.collapse")),
+            m("Expand All",Action::Cmd("fold.expandall")),m("Collapse All",Action::Cmd("fold.collapseall"))]));
+        items.push(MenuItem::sep());
+        items.push(m("Rename…",Action::Cmd("refactor.rename")).key("Shift+F6"));
+        items.push(MenuItem::sub("Refactor",tidy(self.items(&[("refactor.thisMenu","Refactor This…"),("",""),("refactor.move","Move…"),
+            ("refactor.changeSignature","Change Signature…"),("refactor.extractVariable","Extract Variable…"),("refactor.extractConstant","Extract Constant…"),
+            ("refactor.extractMethod","Extract Method…"),("refactor.extractInterface","Extract Interface…"),("refactor.inline","Inline…"),
+            ("refactor.pullMembersUp","Pull Members Up…"),("refactor.pushMembersDown","Push Members Down…"),("",""),("refactor.safeDelete","Safe Delete…")]))));
+        items.extend(self.items(&[("code.generate","Generate…")]));
+        items.push(MenuItem::sep());
+        // Only files Osiris knows how to run offer it.
+        if self.project.as_deref().zip(self.doc().and_then(|d|d.doc.path.as_deref())).is_some_and(|(p,f)|crate::model::run::command_for(p,f).is_some()){
+        items.push(m(&format!("Run '{title}'"),Action::Menu(id::RUN)).icon(icons::RUN).key("Ctrl+Shift+F10"));
+        items.push(m(&format!("Debug '{title}'"),Action::Cmd("run.debug")).icon(icons::DEBUG));
+        }
+        if self.ide.dap.as_ref().is_some_and(|d|d.state==crate::model::dap::State::Stopped){
+            items.push(m("Run to Cursor",Action::Cmd("debug.runtocursor")).key("Alt+F9"));
+        }
+        items.push(MenuItem::sep());
+        items.extend(take(&mut files,"Send to Agent"));
+        items.push(MenuItem::sep());
+        items.push(m("Split Right",Action::Cmd("tabs.right")).icon(icons::SPLIT_RIGHT));
+        items.extend(take(&mut files,"Open In"));
+        if self.doc().and_then(|d|d.doc.path.as_deref()).and_then(|p|p.parent()?.file_name()?.to_str()).is_some_and(|s|s.starts_with("osiris-ssh-")){
+            items.push(m("Upload to SSH Host…",Action::Panel(Tool::RemoteHost,81)));
+        }
+        items.push(MenuItem::sep());
+        items.extend(take(&mut files,"Local History"));
+        if let Some(mut git)=take(&mut files,"Git"){
+            git.children.push(MenuItem::sep());
+            git.children.push(m("Annotate with Git Blame",Action::Cmd("edit.blame")));
+            git.children.push(m("Resolve Conflicts…",Action::Cmd("edit.resolve")));
+            items.push(git);
+        }
+        items.push(MenuItem::sep());
+        for l in ["Compare With…","Compare with Clipboard"]{items.extend(take(&mut files,l));}
+        tidy(items)
     }
 
     /// Right click on a Project view row.

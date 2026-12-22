@@ -52,6 +52,7 @@ struct Row {
     suffix: String,
     depth: usize,
     call: Option<serde_json::Value>,
+    icon: Option<icons::Icon>,
 }
 impl Row {
     fn at(path: &Path, line: usize, col: usize, label: impl Into<String>) -> Self {
@@ -63,7 +64,7 @@ impl Row {
 }
 fn outline(rows: &mut Vec<Row>, path: &Path, items: &[lsp::Symbol], depth: usize) {
     for s in items {
-        rows.push(Row { depth, suffix: s.detail.clone(), ..Row::server(path, s.line, s.col, &s.name) });
+        rows.push(Row { depth, suffix: s.detail.clone(), icon: Some(crate::win::search::structure::icon(s.kind)), ..Row::server(path, s.line, s.col, &s.name) });
         outline(rows, path, &s.children, depth + 1);
     }
 }
@@ -110,6 +111,9 @@ pub(crate) struct Nav {
     source: Option<PathBuf>,
     token: u64,
     loaded: bool,
+    /// Structure: document version of the rows, and the one of the last frame.
+    shown: Option<u64>,
+    seen: u64,
 }
 fn buffers(a: &App) -> HashMap<PathBuf, String> {
     a.docs
@@ -211,8 +215,16 @@ impl Nav {
             }
             Tool::Structure => {
                 self.source = a.doc().and_then(|d| d.doc.path.clone());
-                if a.lsp_document_symbols().is_none() {
-                    self.status = "Structure unavailable · No language server".into()
+                self.shown = None;
+                if let Some(d) = a.doc().filter(|d| d.page.is_none() && d.doc.rope.len_bytes() <= 4 * 1024 * 1024) {
+                    self.shown = Some(d.doc.version);
+                    if let Some(path) = &d.doc.path {
+                        outline(&mut self.rows, path, &crate::model::outline::symbols(path, &d.doc.rope.to_string()), 0);
+                    }
+                }
+                // A server only fills in for languages without a grammar.
+                if self.rows.is_empty() && a.lsp_document_symbols().is_none() {
+                    self.status = if a.doc().is_some() { "No symbols" } else { "No structure" }.into()
                 }
             }
             Tool::Documentation => {
@@ -486,6 +498,15 @@ impl Panel for Nav {
         if t == Tool::Structure && self.source != a.doc().and_then(|d| d.doc.path.clone()) {
             self.refresh(a)
         }
+        // After an edit the outline follows once the text stood still for a frame.
+        if t == Tool::Structure && let Some(v) = a.doc().map(|d| d.doc.version) {
+            if self.shown.is_some_and(|s| s != v) && self.seen == v {
+                let (sel, scroll) = (self.selected, self.scroll);
+                self.refresh(a);
+                (self.selected, self.scroll) = (sel.min(self.rows.len().saturating_sub(1)), scroll);
+            }
+            self.seen = v;
+        }
         let hit = |id| Hit::Panel(t, id);
         if t == Tool::Find {
             let w = (b.w - 98.).max(80.);
@@ -536,7 +557,7 @@ impl Panel for Nav {
                 r.depth,
                 false,
                 false,
-                None,
+                r.icon,
                 &r.label,
                 &r.suffix,
                 self.selected == i && t != Tool::Documentation,

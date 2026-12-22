@@ -7,6 +7,7 @@ pub mod editor;
 pub mod lsp;
 pub mod wire;
 pub mod highlight;
+pub mod outline;
 pub mod run;
 pub mod runconfig;
 pub mod tree;

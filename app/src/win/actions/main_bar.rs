@@ -96,7 +96,7 @@ impl App {
         if item.enabled { item.action } else { Action::None }
     }
 
-    fn binding(&self, c: &'static str, label: &str, hint: &str) -> MenuItem {
+    pub(super) fn binding(&self, c: &'static str, label: &str, hint: &str) -> MenuItem {
         use Action::{Cmd as C, Menu as A, Tool as T};
         use id::*;
         let doc = self.doc().is_some();

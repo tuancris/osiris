@@ -3,6 +3,15 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.10
+
+- The Git tool window has a branch tree with search, filters for text or hash, branch, user, date and path, a commit list with author and date, and a details pane with changed files and the full message. Older commits load as you scroll.
+- Problems shows the current file or all project errors as a tree. Filter by severity, step through problems, and collapse files.
+- Search Everywhere has a Text tab, highlights matches, lists recent files first and can include disabled actions. The search text can now be edited at any position.
+- Ctrl+F12 opens a File Structure popup. The popup and the Structure tool window work without a language server for languages Osiris can parse.
+- The find bar has Match Case, Words and Regex inside the field. Replace can preserve case and exclude single matches.
+- Editor and tab context menus are shorter, with related commands grouped together. Run and Debug appear only for files Osiris can run.
+
 ## 0.2.9
 
 - Windows: Follow the active Map AI Claude Code version when discovering models and starting agents. Explicit CLI paths still take precedence.

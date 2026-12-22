@@ -4,9 +4,11 @@
 use super::app::{App, Focus, Hit};
 use super::gfx::{Align, Font, R};
 use super::input::Mods;
+use super::search::{Inline, search_field};
 use super::ui::TextField;
 use crate::icons;
 use crate::model::editor::search::{self, Cache, Query};
+use crate::model::nav::search::like_case;
 use std::path::PathBuf;
 use std::time::Instant;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -24,6 +26,11 @@ pub struct FindBar {
     pub word: bool,
     pub regex: bool,
     pub cache: Cache,
+    /// Replacements follow the case of the text they replace.
+    pub preserve: bool,
+    /// Matches Replace All leaves alone, valid for the document state in `seen`.
+    pub excluded: Vec<(usize, usize)>,
+    seen: (usize, u64),
     rects: [R; 2],
 }
 
@@ -31,11 +38,14 @@ impl FindBar {
     pub fn new(q: &str) -> Self {
         let mut field = TextField::new(q).placeholder("Find");
         field.anchor = 0;
-        field.search_icon = true;
         Self { field, ..Default::default() }
     }
     pub fn query(&self) -> Query {
         Query { text: self.field.text.clone(), case: self.case, word: self.word, regex: self.regex }
+    }
+    fn replacement(&self, rope: &ropey::Rope, m: (usize, usize), with: &str) -> String {
+        let new = search::replacement(rope, &self.query(), m, with);
+        if self.preserve { like_case(&rope.slice(m.0..m.1).to_string(), &new) } else { new }
     }
     pub fn height(&self) -> f32 {
         if self.replace.is_some() { ROW_H * 2.0 } else { ROW_H }
@@ -173,6 +183,13 @@ impl App {
         let q = fb.query();
         let id = &od.doc as *const _ as usize;
         fb.cache.update(id, od.doc.version, &od.doc.rope, &q);
+        // Any edit or another file makes the excluded ranges meaningless.
+        let seen = (id, od.doc.version as u64);
+        if fb.seen != seen {
+            fb.seen = seen;
+            fb.excluded.clear();
+        }
+        fb.excluded.retain(|m| fb.cache.matches.binary_search(m).is_ok());
     }
 
     /// Selects the next/previous match. `from_start` re-searches from the selection start
@@ -198,14 +215,20 @@ impl App {
         self.find_refresh();
         let Some(fb) = self.find.as_ref() else { return };
         let Some(with) = fb.replace.as_ref().map(|r| r.text.clone()) else { return };
-        let q = fb.query();
         let Some(od) = self.docs.get(self.active) else { return };
         let sel = od.doc.selection();
         if fb.cache.current(sel).is_none() {
             self.find_step(true, true);
             return;
         }
-        let text = search::replacement(&od.doc.rope, &q, sel, &with);
+        if fb.excluded.contains(&sel) {
+            self.find_step(true, false);
+            return;
+        }
+        let text = fb.replacement(&od.doc.rope, sel, &with);
+        // The other excluded matches move with the text.
+        let delta = text.chars().count() as isize - (sel.1 - sel.0) as isize;
+        let moved: Vec<(usize, usize)> = fb.excluded.iter().map(|&(s, e)| if s >= sel.1 { ((s as isize + delta) as usize, (e as isize + delta) as usize) } else { (s, e) }).collect();
         if let Some(od) = self.doc_mut() {
             od.doc.replace_ranges(&[(sel.0, sel.1, text.clone())]);
             let p = sel.0 + text.chars().count();
@@ -213,6 +236,10 @@ impl App {
             od.doc.anchor = p;
         }
         self.after_find_edit();
+        self.find_refresh();
+        if let Some(fb) = self.find.as_mut() {
+            fb.excluded = moved;
+        }
         self.find_step(true, true);
     }
 
@@ -220,9 +247,8 @@ impl App {
         self.find_refresh();
         let Some(fb) = self.find.as_ref() else { return };
         let Some(with) = fb.replace.as_ref().map(|r| r.text.clone()) else { return };
-        let q = fb.query();
         let Some(od) = self.docs.get(self.active) else { return };
-        let edits: Vec<(usize, usize, String)> = fb.cache.matches.iter().map(|&m| (m.0, m.1, search::replacement(&od.doc.rope, &q, m, &with))).collect();
+        let edits: Vec<(usize, usize, String)> = fb.cache.matches.iter().filter(|m| !fb.excluded.contains(m)).map(|&m| (m.0, m.1, fb.replacement(&od.doc.rope, m, &with))).collect();
         let n = edits.len();
         if n == 0 {
             return;
@@ -233,6 +259,25 @@ impl App {
         }
         self.after_find_edit();
         self.status = Some((format!("{n} occurrence{} replaced", if n == 1 { "" } else { "s" }), Instant::now()));
+    }
+
+    /// Excludes the current match from Replace All (or includes it again) and moves on.
+    pub fn exclude_match(&mut self) {
+        self.find_refresh();
+        let Some(sel) = self.doc().map(|d| d.doc.selection()) else { return };
+        let Some(fb) = self.find.as_mut() else { return };
+        if fb.cache.current(sel).is_none() {
+            return self.find_step(true, true);
+        }
+        match fb.excluded.iter().position(|m| *m == sel) {
+            Some(i) => {
+                fb.excluded.remove(i);
+            }
+            None => {
+                fb.excluded.push(sel);
+                self.find_step(true, false);
+            }
+        }
     }
 
     /// Keeps highlighting and the language server in step after a find/replace edit.
@@ -333,6 +378,11 @@ impl App {
             Hit::FindOpt(0) => fb.case = !fb.case,
             Hit::FindOpt(1) => fb.word = !fb.word,
             Hit::FindOpt(2) => fb.regex = !fb.regex,
+            Hit::FindOpt(4) => fb.preserve = !fb.preserve,
+            Hit::FindAct(5) => {
+                fb.field.set("");
+                fb.in_replace = false;
+            }
             Hit::FindOpt(_) => {
                 if fb.replace.is_some() {
                     fb.replace = None;
@@ -351,6 +401,7 @@ impl App {
             Hit::FindAct(1) => self.find_step(true, false),
             Hit::FindAct(2) => self.replace_one(),
             Hit::FindAct(3) => self.replace_all(),
+            Hit::FindAct(4) => self.exclude_match(),
             _ => {}
         }
     }
@@ -367,24 +418,17 @@ impl App {
         self.button_bg(chev, Hit::FindOpt(3), 4.0);
         self.gfx.icon(if fb.replace.is_some() { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, chev.x + 2.0, chev.y + 2.0, 16.0);
         self.push_hit(chev, Hit::FindOpt(3));
-        let fw = (r.w * 0.4).clamp(200.0, 520.0);
+        let fw = 362.0f32.min(r.w * 0.55).max(200.0);
         let field = R::new(chev.r() + 4.0, r.y + 4.0, fw, 28.0);
-        fb.rects[0] = field;
-        self.ui_field(&mut fb.field, field, focused && !fb.in_replace, Hit::FindBar);
-        // Option toggles: Match Case, Words, Regex.
-        let mut x = field.r() + 6.0;
-        for (i, (label, on, tip)) in [("Cc", fb.case, 0u8), ("W", fb.word, 1), (".*", fb.regex, 2)].into_iter().enumerate() {
-            let b = R::new(x, r.y + 7.0, 24.0, 22.0);
-            if on {
-                self.gfx.fill_round(b, 4.0, (t.accent & 0xffff_ff00) | 0x40);
-                self.gfx.stroke_round(b, 4.0, t.accent, 1.0);
-            } else {
-                self.button_bg(b, Hit::FindOpt(tip), 4.0);
-            }
-            self.gfx.text(label, b, Font::Ui12, if on { t.fg_strong } else { t.fg_muted }, Align::Center);
-            self.push_hit(b, Hit::FindOpt(i as u8));
-            x += 26.0;
-        }
+        // Hit ids of the field: 0-2 are the toggles, 5 clears, anything else is the text.
+        let wrap = |id: u32| match id {
+            0..=2 => Hit::FindOpt(id as u8),
+            5 => Hit::FindAct(5),
+            _ => Hit::FindBar,
+        };
+        let inline = [Inline::new(0, icons::MATCH_CASE, fb.case), Inline::new(1, icons::EXACT_WORDS, fb.word), Inline::new(2, icons::REGEX, fb.regex)];
+        fb.rects[0] = search_field(self, &mut fb.field, field, focused && !fb.in_replace, &wrap, 9, None, Some(5), &inline);
+        let mut x = field.r() + 4.0;
         // Counter.
         self.find = Some(fb);
         self.find_refresh();
@@ -407,28 +451,34 @@ impl App {
         let lw = self.gfx.measure(&label, Font::Ui12).min(220.0);
         self.gfx.text(&label, R::new(x + 6.0, r.y, lw + 4.0, ROW_H), Font::Ui12, if bad { t.danger } else { t.fg_muted }, Align::Left);
         x += lw + 14.0;
-        for (i, ic) in [(0u8, icons::CHEVRON_UP), (1, icons::CHEVRON_DOWN)] {
+        for (i, ic) in [(0u8, icons::ARROW_UP), (1, icons::ARROW_DOWN)] {
             let b = R::new(x, r.y + 7.0, 22.0, 22.0);
             self.button_bg(b, Hit::FindAct(i), 4.0);
             self.gfx.icon(ic, t.dark, b.x + 3.0, b.y + 3.0, 16.0);
             self.push_hit(b, Hit::FindAct(i));
             x += 24.0;
         }
-        let close = R::new(r.r() - 32.0, r.y + 6.0, 24.0, 24.0);
+        let close = R::new((x + 4.0).min(r.r() - 28.0), r.y + 6.0, 24.0, 24.0);
         self.button_bg(close, Hit::FindClose, 6.0);
         self.gfx.icon(icons::CLOSE, t.dark, close.x + 4.0, close.y + 4.0, 16.0);
         self.push_hit(close, Hit::FindClose);
         let mut fb = fb;
         if let Some(mut rf) = fb.replace.take() {
             let rr = R::new(field.x, r.y + ROW_H + 4.0, fw, 28.0);
-            fb.rects[1] = rr;
-            self.ui_field(&mut rf, rr, focused && fb.in_replace, Hit::FindReplace);
+            let keep = [Inline::new(4, icons::PRESERVE_CASE, fb.preserve)];
+            let wrap = |id: u32| if id == 4 { Hit::FindOpt(4) } else { Hit::FindReplace };
+            fb.rects[1] = search_field(self, &mut rf, rr, focused && fb.in_replace, &wrap, 9, None, None, &keep);
             let has = !fb.cache.matches.is_empty();
-            let bx = rr.r() + 6.0;
-            let w1 = self.button_w("Replace");
-            self.ui_button(R::new(bx, rr.y, w1, 28.0), "Replace", false, has, Hit::FindAct(2));
-            let w2 = self.button_w("Replace All");
-            self.ui_button(R::new(bx + w1 + 6.0, rr.y, w2, 28.0), "Replace All", false, has, Hit::FindAct(3));
+            let out = fb.excluded.contains(&sel);
+            let mut bx = rr.r() + 6.0;
+            for (id, label, on) in [(2u8, "Replace", has && !out), (3, "Replace All", fb.excluded.len() < fb.cache.matches.len()), (4, if out { "Include" } else { "Exclude" }, has)] {
+                let w = self.button_w(label);
+                if bx + w > r.r() - 4.0 {
+                    break;
+                }
+                self.ui_button(R::new(bx, rr.y, w, 28.0), label, false, on, Hit::FindAct(id));
+                bx += w + 6.0;
+            }
             fb.replace = Some(rf);
         }
         self.find = Some(fb);
