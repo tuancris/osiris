@@ -100,6 +100,7 @@ pub enum Hit {
     Tab(usize),
     TabClose(usize),
     EditorText,
+    EditorHScroll(usize),
     EditorVScroll,
     ConsoleVScroll,
     /// The console find bar: 0 field, 1-3 options, 4 previous, 5 next, 6 close.
@@ -193,6 +194,7 @@ pub enum Drag {
     TreeThumb { grab: f32 },
     TreeMove { x0: f32, y0: f32 },
     ConsoleSelect,
+    HThumb { index: usize, grab: f32 },
     VThumb { y0: f32, s0: f32 },
 }
 
@@ -353,6 +355,7 @@ pub struct App {
     pub past_runs:Vec<(String,Arc<Vec<(crate::model::run::Stream,String)>>)> ,
     pub terminal: Runner,
     pub console_thumb: (f32, f32, f32), // top, height, maximum scroll
+    pub editor_thumbs: std::collections::HashMap<usize,(f32,f32,f32)>,
     pub tree_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
     pub con: super::console_view::ConsoleUi,
@@ -447,6 +450,7 @@ impl App {
             debug_console:false,run_tab:0,run_page:0,run_horizontal:0.,closed_history:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
             terminal: Runner::new(),
             console_thumb: (0., 0., 0.),
+            editor_thumbs: Default::default(),
             tree_thumb: (0., 0., 0.),
             console_scroll: 0.0,
             con: Default::default(),

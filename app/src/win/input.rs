@@ -100,7 +100,7 @@ impl App {
         }
         // Horizontal: approximate with the monospace cell (exact for ASCII).
         let text = d.line_text(line);
-        let cols: usize = text.chars().take(col).map(|c| if c == '\t' { 4 } else { 1 }).sum();
+        let cols = crate::model::editor::carets::cells_for_col(&text,col,crate::state::options().editor.tab_size.clamp(1,16) as usize);
         let cx = cols as f32 * char_w;
         let width = (body.r() - text_x - 16.0).max(char_w);
         if cx < d.scroll_x {
@@ -116,8 +116,23 @@ impl App {
         }
         self.mouse = (x, y);
         match self.drag {
+            Drag::HThumb { index, grab } => {
+                let track = self.hit_rect(Hit::EditorHScroll(index));
+                if let Some(&(_,len,max)) = self.editor_thumbs.get(&index)
+                    && track.w > len && let Some(od) = self.docs.get_mut(index) {
+                    od.doc.scroll_x = max*((x-track.x-grab*len)/(track.w-len)).clamp(0.,1.);
+                }
+                return true;
+            }
             Drag::Select => {
-                if let Some(p) = self.pos_at(x, y)
+                let left = self.text_x;
+                let right = (self.editor_rect.r()-16.).max(left);
+                let edge = x-x.clamp(left,right);
+                if edge != 0. && let Some(&(_,_,max)) = self.editor_thumbs.get(&self.active)
+                    && let Some(od) = self.doc_mut() {
+                    od.doc.scroll_x = (od.doc.scroll_x+edge.clamp(-64.,64.)).clamp(0.,max);
+                }
+                if let Some(p) = self.pos_at(x.clamp(left,right), y)
                     && let Some(od) = self.doc_mut()
                 {
                     if super::actions::gaps::column_mode() && let Some((l,c))=super::actions::gaps::pivot(){
@@ -401,6 +416,14 @@ impl App {
                 self.drag = Drag::TreeThumb { grab };
                 if !inside { self.on_mouse_move(x, y); }
             }
+            Some(Hit::EditorHScroll(index)) => {
+                if let Some(&(left,len,_)) = self.editor_thumbs.get(&index) {
+                    let inside = (left..=left+len).contains(&x);
+                    let grab = if inside { (x-left)/len } else { 0.5 };
+                    self.drag = Drag::HThumb { index, grab };
+                    if !inside { self.on_mouse_move(x,y); }
+                }
+            }
             Some(Hit::EditorVScroll) => {
                 let s0 = self.doc().map(|d| d.doc.scroll_line).unwrap_or(0.0);
                 self.drag = Drag::VThumb { y0: y, s0 };
@@ -452,7 +475,7 @@ impl App {
             self.tree_drop(mods().ctrl);
             return Command::Repaint;
         }
-        if matches!(self.drag, Drag::ConsoleThumb { .. } | Drag::TreeThumb { .. }) {
+        if matches!(self.drag, Drag::HThumb { .. } | Drag::ConsoleThumb { .. } | Drag::TreeThumb { .. }) {
             self.on_mouse_move(x, y);
         }
         let was = self.pressed.take();
@@ -867,6 +890,14 @@ impl App {
         // Extra shortcuts never take keys from text input: the terminal, the find bar, a dialog.
         // AltGr arrives as Ctrl+Alt; on layouts like German or Polish it types characters, so it never triggers extra shortcuts.
         let altgr=m.ctrl&&m.alt&&unsafe{windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_RMENU.0 as i32)}<0;
+        if self.focus == Focus::Editor && self.popup.is_none() && !altgr &&
+            m.ctrl && m.alt && m.shift && matches!(key,VK_LEFT|VK_RIGHT)
+            && self.doc().is_some_and(|od|od.doc.has_selection() && od.doc.extra.is_empty()) {
+            self.doc_mut().unwrap().doc.slide_selection(key==VK_RIGHT);
+            self.after_edit();
+            self.ensure_caret_visible();
+            return (Command::Repaint,true);
+        }
         let typing=altgr||matches!(self.focus,Focus::Panel(Tool::Terminal)|Focus::Find|Focus::Dialog|Focus::Popup|Focus::Console);
         if self.popup.is_none() && !typing && let Some(action)=super::settings::extra_action(vk,&m){
             let mapped=match action.as_str(){
@@ -1125,7 +1156,7 @@ impl App {
                     }
                     return (Command::Repaint, true);
                 }
-                VK_RETURN | VK_TAB => {
+                VK_RETURN | VK_TAB if !m.shift => {
                     self.accept_completion();
                     return (Command::Repaint, true);
                 }
@@ -1668,6 +1699,57 @@ fn project_tree_scrollbar_drags() {
         a.on_wheel(body.x+40.,body.y+40.,-120.,false);
         a.paint();
         assert!(a.tree_scroll>0.);
+        let _=DestroyWindow(h);
+    }
+}
+
+#[test]
+fn editor_horizontal_drag_keeps_selection() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::w;
+    let tmp=tempfile::tempdir().unwrap();
+    let path=tmp.path().join("long.py");
+    std::fs::write(&path,"x".repeat(800)).unwrap();
+    unsafe {
+        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
+        let h=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("STATIC"),w!("long"),WS_POPUP,0,0,1440,900,None,None,None,None).unwrap();
+        let mut a=App::new(h,super::gfx::Gfx::new(h,96.).unwrap(),true);
+        a.width=1440.; a.height=900.;
+        a.open_file(&path);
+        a.paint();
+        let i=a.active;
+        let track=a.hit_rect(Hit::EditorHScroll(i));
+        let (left,len,max)=a.editor_thumbs[&i];
+        a.docs[i].doc.anchor=4;
+        a.docs[i].doc.caret=20;
+        let y=track.y+5.;
+        assert_eq!(a.hit_at(left+4.,y),Some(Hit::EditorHScroll(i)));
+        a.on_mouse_down(left+4.,y);
+        a.on_mouse_move(track.r()+100.,y-60.);
+        a.on_mouse_up(track.r()+100.,y-60.);
+        assert_eq!(a.docs[i].doc.scroll_x,max);
+        assert_eq!(a.docs[i].doc.selection(),(4,20));
+        a.paint();
+        a.on_mouse_down(track.x+1.,y);
+        a.on_mouse_up(track.x+1.,y);
+        assert_eq!(a.docs[i].doc.scroll_x,0.);
+        assert!(len<track.w);
+        a.drag=Drag::Select;
+        a.on_mouse_move(track.r()+60.,a.editor_rect.y+5.);
+        assert!(a.docs[i].doc.scroll_x>0.);
+        a.on_mouse_move(track.x-80.,a.editor_rect.y+5.);
+        assert_eq!(a.docs[i].doc.scroll_x,0.);
+        a.drag=Drag::None;
+        let d=&mut a.docs[i].doc;
+        d.anchor=0; d.caret=800;
+        d.insert("short",EditKind::Other);
+        a.paint();
+        assert!(!a.editor_thumbs.contains_key(&i));
+        a.docs[i].doc.undo();
+        a.paint();
+        assert_eq!(a.editor_thumbs[&i].2,max);
+        drop(a);
         let _=DestroyWindow(h);
     }
 }

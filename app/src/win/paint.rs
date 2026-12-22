@@ -572,8 +572,10 @@ impl App {
                 let old=std::mem::replace(&mut self.active,i);
                 self.paint_text(second,true);
                 self.active=old;
+                let bar = self.hit_rect(Hit::EditorHScroll(i));
                 self.hits.truncate(start);
                 self.hit(second,Hit::OtherPane(i));
+                if bar.w > 0. { self.hit(bar,Hit::EditorHScroll(i)); }
                 self.gfx.stroke_round(second,0.,t.border_popup,1.);
             }
             self.gfx.unclip();
@@ -747,6 +749,25 @@ impl App {
         let gutter = self.gutter_width();
         let text_x = body.x + gutter + 1.0 + 4.0;
         self.text_x = text_x;
+        let index = self.active;
+        let viewport = (body.r()-text_x-16.).max(1.);
+        let mut bar = None;
+        self.editor_thumbs.remove(&index);
+        if let Some(od) = self.docs.get_mut(index) {
+            let d = &mut od.doc;
+            let tab = crate::state::options().editor.tab_size.clamp(1,16) as usize;
+            let width = if d_path_wrap(d.path.as_deref()) { 0. }
+                else { (d.longest_line_cells(tab)+1) as f32 * self.gfx.char_w };
+            let max = (width-viewport).max(0.);
+            d.scroll_x = d.scroll_x.clamp(0.,max);
+            if max > 0. && viewport > 32. && body.h > 24. {
+                let track = R::new(text_x,body.b()-12.,viewport,12.);
+                let len = (viewport*viewport/width).clamp(24.,viewport-1.);
+                let left = text_x + d.scroll_x/max*(viewport-len);
+                self.editor_thumbs.insert(index,(left,len,max));
+                bar = Some((track,left,len));
+            }
+        }
         // Bookmarks: the tool window loads local project state into `ide.bookmarks` on first use.
         if !self.panels.contains_key(&Tool::Bookmarks) {
             self.with_panel(Tool::Bookmarks, |p, app| p.poll(app));
@@ -998,6 +1019,14 @@ impl App {
         if !secondary {
             self.paint_stripe_marks(body, marks.as_ref().map(|m| m.as_slice()));
             self.paint_inspections(body);
+        }
+        if let Some((track,left,len)) = bar {
+            let hot = track.contains(self.mouse.0,self.mouse.1) ||
+                matches!(self.drag,super::app::Drag::HThumb{index:i,..} if i==index);
+            self.gfx.fill(track,t.island);
+            self.gfx.fill_round(R::new(left,track.y+2.,len,8.),4.,
+                if hot { t.scrollbar_thumb_hover } else { t.scrollbar_thumb });
+            self.hit(track,Hit::EditorHScroll(index));
         }
     }
 

@@ -3,6 +3,13 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.12
+
+- Long lines now have a draggable horizontal scrollbar. Drag a selection past either edge to scroll without releasing the mouse.
+- Use Tab and Shift+Tab to indent and outdent selected lines. Selections ending at the next line's start no longer cause an out-of-bounds access.
+- Move selected text one character left or right with Ctrl+Alt+Shift+Left/Right on Windows.
+- Includes the Debug tool window improvements from 0.2.11.
+
 ## 0.2.11
 
 - The Debug tool window is rebuilt: a tab per session, icon buttons with tooltips, and Threads & Variables beside a resizable splitter.

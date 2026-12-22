@@ -81,6 +81,7 @@ thread_local! {
 #[cfg(target_os = "macos")]
 mod workspaces;
 
+const TIMER_SELECT_EDGE: usize = 12;
 const TIMER_CARET: usize = 1;
 const TIMER_HIGHLIGHT: usize = 2;
 const ICO: &[u8] = include_bytes!("../../../assets/osiris.ico");
@@ -679,6 +680,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = dips(hwnd, px, py);
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
+                if with_app_ref(|a| matches!(a.drag,app::Drag::Select) &&
+                    (x<a.text_x || x>a.editor_rect.r()-16.)).unwrap_or(false) {
+                    SetTimer(Some(hwnd), TIMER_SELECT_EDGE, 32, None);
+                }
                 if with_app(|a| a.on_mouse_move(x, y)).unwrap_or(false) {
                     invalidate(hwnd);
                 }
@@ -830,6 +835,18 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_TIMER => {
                 match wp.0 {
+                    TIMER_SELECT_EDGE => {
+                        let changed = with_app(|a| {
+                            let (x,y) = a.mouse;
+                            if !matches!(a.drag,app::Drag::Select) || (x>=a.text_x && x<=a.editor_rect.r()-16.) {
+                                return false;
+                            }
+                            let before = a.doc().map(|d|d.doc.scroll_x);
+                            a.on_mouse_move(x,y);
+                            before != a.doc().map(|d|d.doc.scroll_x)
+                        }).unwrap_or(false);
+                        if changed { invalidate(hwnd); } else { let _=KillTimer(Some(hwnd),TIMER_SELECT_EDGE); }
+                    }
                     TIMER_CARET => {
                         // An unfocused or minimized frame shows a steady caret (as IDEA does) and is
                         // not repainted: blinking it redrew the whole workbench twice a second.

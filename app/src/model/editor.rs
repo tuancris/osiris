@@ -63,6 +63,8 @@ pub struct Document {
     pub goal_col: Option<usize>,
     pub scroll_line: f32,
     pub scroll_x: f32,
+    // Tab size and a histogram of line widths. Only edited lines need rescanning.
+    widths: (usize, std::collections::BTreeMap<usize, usize>),
     /// Bumped on every text change; the highlighter keys its cache on it.
     pub version: u64,
     saved_version: u64,
@@ -123,6 +125,7 @@ impl Document {
             goal_col: None,
             scroll_line: 0.0,
             scroll_x: 0.0,
+            widths: Default::default(),
             version: 1,
             saved_version: 1,
             bom: false, disk_stamp: None, changed_lines: Default::default(),
@@ -309,8 +312,24 @@ impl Document {
         } else {
             self.changed_lines.splice(first_line..=last_line,std::iter::repeat_n(true,added+1));
         }
+        let tab = self.widths.0;
+        if tab != 0 {
+            for line in first_line..=last_line {
+                let width = Self::line_cells(self.rope.line(line), tab);
+                if let Some(n) = self.widths.1.get_mut(&width) {
+                    *n -= 1;
+                    if *n == 0 { self.widths.1.remove(&width); }
+                }
+            }
+        }
         self.rope.remove(at..at + remove_len);
         self.rope.insert(at, insert);
+        if tab != 0 {
+            for line in first_line..=first_line+added {
+                let width = Self::line_cells(self.rope.line(line), tab);
+                *self.widths.1.entry(width).or_default() += 1;
+            }
+        }
         let ins = insert.chars().count();
         if !self.folds.is_empty() {
             let col = at - self.rope.line_to_char(first_line);
@@ -577,16 +596,18 @@ impl Document {
         let joined = new.join("\n");
         let had_sel = self.has_selection();
         let caret_line_col = self.line_col(self.caret);
-        let delta_caret = new[caret_line_col.0 - first].chars().count() as isize - old[caret_line_col.0 - first].chars().count() as isize;
+        if new == old { return; }
+        let remap = |(line,col): (usize,usize)| {
+            if line > last { return (line,col); }
+            let i = line-first;
+            let delta = new[i].chars().count() as isize - old[i].chars().count() as isize;
+            (line,col.saturating_add_signed(delta))
+        };
+        let (al,ac) = remap(self.line_col(self.anchor));
+        let (cl,cc) = remap(caret_line_col);
         self.apply(start, end - start, &joined, EditKind::Other);
-        if had_sel || first != last {
-            self.anchor = start;
-            self.caret = start + joined.chars().count();
-        } else {
-            let col = (caret_line_col.1 as isize + delta_caret).max(0) as usize;
-            self.caret = self.pos(first, col);
-            self.anchor = self.caret;
-        }
+        self.caret = self.pos(cl,cc);
+        self.anchor = if had_sel { self.pos(al,ac) } else { self.caret };
     }
 
     pub fn indent_or_tab(&mut self) {
@@ -596,7 +617,7 @@ impl Document {
             self.move_horizontal(1,false);
             return;
         }
-        if self.has_selection() && self.selected_lines().0 != self.selected_lines().1 {
+        if self.has_selection() {
             let unit = self.indent.clone();
             self.edit_lines(|l| if l.is_empty() { String::new() } else { format!("{unit}{l}") });
         } else {
@@ -609,6 +630,39 @@ impl Document {
                 self.insert(&" ".repeat(n), EditKind::Typing);
             }
         }
+    }
+
+    fn line_cells(line: ropey::RopeSlice<'_>, tab: usize) -> usize {
+        line.chars().fold(0, |w,c| w + match c {
+            '\t' => tab - w % tab,
+            '\r' | '\n' => 0,
+            _ => 1,
+        })
+    }
+
+    pub fn longest_line_cells(&mut self, tab: usize) -> usize {
+        if self.widths.0 != tab {
+            self.widths = (tab, Default::default());
+            for line in self.rope.lines() {
+                *self.widths.1.entry(Self::line_cells(line, tab)).or_default() += 1;
+            }
+        }
+        self.widths.1.last_key_value().map_or(0, |(&w,_)| w)
+    }
+
+    pub fn slide_selection(&mut self, right: bool) {
+        let (a,b) = self.selection();
+        if a == b || (if right { b == self.rope.len_chars() } else { a == 0 }) { return; }
+        let neighbor = self.rope.char(if right { b } else { a-1 });
+        if matches!(neighbor, '\r' | '\n') { return; }
+        let text = self.selected_text();
+        let (anchor,caret) = (self.anchor,self.caret);
+        let (start, replacement) = if right { (a,format!("{neighbor}{text}")) }
+            else { (a-1,format!("{text}{neighbor}")) };
+        self.apply(start,b-a+1,&replacement,EditKind::Other);
+        let shift = if right { 1 } else { -1 };
+        self.anchor = anchor.saturating_add_signed(shift);
+        self.caret = caret.saturating_add_signed(shift);
     }
 
     pub fn unindent(&mut self) {
@@ -1045,4 +1099,21 @@ mod tests {
         d.backspace();
         assert_eq!(d.line_text(0), "    x");
     }
+}
+
+#[test]
+fn selection_moves_and_line_boundary_indent() {
+    let mut d=Document::from_text(None,"    abc\nxyz");
+    d.indent="    ".into();
+    d.anchor=0; d.caret=8;
+    d.unindent();
+    assert_eq!(d.selected_text(),"abc\n");
+    d.indent_or_tab();
+    assert_eq!(d.rope.to_string(),"    abc\nxyz");
+    d.anchor=7; d.caret=5;
+    d.slide_selection(false);
+    assert_eq!(d.rope.to_string(),"    bca\nxyz");
+    assert_eq!(d.selected_text(),"bc");
+    d.slide_selection(true);
+    assert_eq!((d.anchor,d.caret),(7,5));
 }
