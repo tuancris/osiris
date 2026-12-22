@@ -331,6 +331,7 @@ pub struct App {
     pub tree_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
     pub con: super::console_view::ConsoleUi,
+    pub recent: super::search::recent::Recent,
     pub proj: super::project_view::ProjectUi,
     pub console_follow: bool,
     pub console_view: Option<super::console_sel::ConsoleView>,
@@ -422,6 +423,7 @@ impl App {
             tree_thumb: (0., 0., 0.),
             console_scroll: 0.0,
             con: Default::default(),
+            recent: Default::default(),
             proj: Default::default(),
             console_follow: true,
             console_view: None,

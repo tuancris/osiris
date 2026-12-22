@@ -534,6 +534,11 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
                 LRESULT(0)
             }
+            WM_SYSKEYUP | WM_KEYUP if matches!(wp.0, 0x11 | 0xa2 | 0xa3) => {
+                with_app(|a| a.switcher_released());
+                invalidate(hwnd);
+                LRESULT(0)
+            }
             WM_SYSKEYUP | WM_KEYUP if wp.0==0x12 => {
                 if with_app(|a| std::mem::take(&mut a.alt_menu_pending) && a.dialog.is_none() && a.popup.is_none() && crate::state::options().appearance.main_menu_alt).unwrap_or(false){
                     with_app(|a|if a.menu.is_some(){a.menu=None}else{a.open_title(0)});

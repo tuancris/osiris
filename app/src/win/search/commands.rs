@@ -18,6 +18,10 @@ enum Needs {
 
 /// (action id, shortcut shown in menus, requirement)
 const COMMANDS: &[(&str, &str, Needs)] = &[
+    ("navigate.recentFiles", "Ctrl+E", Needs::Nothing),
+    ("navigate.recentLocations", "Ctrl+Shift+E", Needs::Nothing),
+    ("navigate.switcher", "Ctrl+Tab", Needs::Nothing),
+    ("navigate.switcherBack", "Ctrl+Shift+Tab", Needs::Nothing),
     ("find.inPath", "Ctrl+Shift+F", Needs::Project),
     ("find.replaceInPath", "Ctrl+Shift+R", Needs::Project),
 ];
@@ -78,6 +82,10 @@ pub fn key(a: &App, vk: u16, m: &Mods) -> Option<&'static str> {
 impl App {
     pub(crate) fn nav_command(&mut self, id: &str) {
         match id {
+            "navigate.recentFiles" => self.open_recent_files(false),
+            "navigate.recentLocations" => self.open_recent_places(false),
+            "navigate.switcher" => self.open_switcher(false),
+            "navigate.switcherBack" => self.open_switcher(true),
             "find.inPath" => self.open_find_in_files(false),
             "find.replaceInPath" => self.open_find_in_files(true),
             _ => {}

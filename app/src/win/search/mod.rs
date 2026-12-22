@@ -2,6 +2,7 @@
 //! File Structure and the parts they share (a movable/resizable shell, the search field with
 //! its inline buttons, highlighted code rows and the file preview).
 
+pub(super) mod recent;
 pub(super) mod commands;
 pub(super) mod files;
 #[cfg(all(test, windows))]

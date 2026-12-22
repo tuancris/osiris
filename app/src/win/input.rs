@@ -918,7 +918,11 @@ impl App {
             }
             (true, true, false, VK_O) => return (Command::OpenProject, true),
             (true, false, false, VK_O) => return (Command::OpenFile, true),
-            (true, true, false, VK_N) | (true, false, false, VK_E) => {
+            (true, _, false, VK_E) => {
+                if m.shift { self.open_recent_places(false); } else { self.open_recent_files(false); }
+                return (Command::Repaint, true);
+            }
+            (true, true, false, VK_N) => {
                 self.open_popup();
                 return (Command::Repaint, true);
             }
@@ -1061,11 +1065,7 @@ impl App {
                 return (Command::Repaint, true);
             }
             (true, _, false, VK_TAB) => {
-                if !self.docs.is_empty() {
-                    let n = self.docs.len();
-                    self.active = if m.shift { (self.active + n - 1) % n } else { (self.active + 1) % n };
-                    self.focus = Focus::Editor;
-                }
+                self.open_switcher(m.shift);
                 return (Command::Repaint, true);
             }
             (true, false, true, VK_LEFT) | (true, false, true, VK_RIGHT) if !altgr => {

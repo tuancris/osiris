@@ -161,6 +161,7 @@ impl App {
     }
 
     pub fn paint(&mut self) {
+        self.track_recent();
         if !self.gfx.begin() {
             return;
         }

@@ -154,7 +154,6 @@ impl App {
             "diff.compareWithClipboard" => (C("edit.clipdiff"), ""),
             "navigate.searchEverywhere" => (C("search.everywhere"), "Double Shift"),
             "navigate.gotoFile" => (A(GOTO_FILE), "Ctrl+Shift+N"),
-            "navigate.recentFiles" => (A(GOTO_FILE), "Ctrl+E"),
             "navigate.gotoLine" => (C("goto.line"), "Ctrl+G"),
             "navigate.back" => (C("nav.back"), "Ctrl+Alt+Left"),
             "navigate.forward" => (C("nav.forward"), "Ctrl+Alt+Right"),

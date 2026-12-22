@@ -254,3 +254,27 @@ fn big_tree_speed() {
         println!("{q} [{mask}]: first {first:?}, all {:?}, {}", t.elapsed(), s.summary());
     }
 }
+
+#[test]
+fn recent_shortcuts_select_the_previous_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(tmp.path().join(name), name).unwrap();
+    }
+    let mut b = bench(tmp.path());
+    for name in ["a.txt", "b.txt"] {
+        let path = tmp.path().join(name);
+        b.a.open_file(&path);
+        b.a.track_recent();
+    }
+    b.key("ctrl+e");
+    b.dialog(|_: &mut super::recent::RecentFiles| ());
+    b.key("enter");
+    assert_eq!(b.text(), "a.txt");
+    b.key("ctrl+shift+e");
+    b.dialog(|_: &mut super::recent::RecentPlaces| ());
+    b.key("esc");
+    b.key("ctrl+tab");
+    b.a.switcher_released();
+    assert_eq!(b.text(), "b.txt");
+}
