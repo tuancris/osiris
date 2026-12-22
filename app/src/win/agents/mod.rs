@@ -171,6 +171,7 @@ enum Pick {
     Provider(String),
     AddAgent,
     Config(String, String),
+    RefreshModels(String),
     Isolation(Isolation),
     McpServers,
     CodingAgents,
@@ -521,6 +522,11 @@ impl Agents {
             .flat_map(|p| p.config.iter())
             .filter(|o| matches!(o.category.as_deref(), Some("model" | "thought_level" | "mode")))
         {
+            let model = opt.category.as_deref() == Some("model");
+            let lookup = model.then(|| hub.store.lock().models.get(&self.provider).cloned()).flatten();
+            if !opt.values.is_empty() && lookup.as_ref().is_some_and(|m| !m.loading && m.error.is_none()) {
+                self.config.retain(|c| c.id != opt.id || opt.values.iter().any(|v| v.value == c.value));
+            }
             let cur = self
                 .config
                 .iter()
@@ -529,6 +535,12 @@ impl Agents {
                 .or_else(|| opt.current.clone())
                 .unwrap_or_default();
             let label = opt.values.iter().find(|v| v.value == cur).map(|v| v.name.clone()).unwrap_or(cur);
+            let label = match lookup {
+                Some(m) if m.loading => "Refreshing models…".to_owned(),
+                Some(m) if m.error.is_some() => format!("{label} · Retry"),
+                _ if model && label.is_empty() => "Select model".to_owned(),
+                _ => label,
+            };
             if label.is_empty() || tx > bx.r() - 160.0 {
                 continue;
             }
@@ -1401,6 +1413,18 @@ impl Agents {
                 self.pick(label, Pick::Config(task.clone().unwrap_or_default() + "\u{1}" + &opt.id, v.value.clone()))
                     .checked(cur.as_deref() == Some(v.value.as_str())),
             );
+        }
+        if task.is_none() && opt.category.as_deref() == Some("model") {
+            let state = hub.store.lock().models.get(&self.provider).cloned();
+            let label = match state {
+                Some(m) if m.loading => "Refreshing models…",
+                Some(m) if m.error.is_some() => "Refresh failed · Retry",
+                _ => "Refresh models",
+            };
+            if !items.is_empty() {
+                items.push(MenuItem::sep());
+            }
+            items.push(self.pick(label, Pick::RefreshModels(self.provider.clone())).icon(icons::REFRESH));
         }
         app.open_menu(items, x, y);
     }
@@ -2362,6 +2386,11 @@ impl Panel for Agents {
             Pick::Swarm|Pick::Compare(_,_) if self.home.text.trim().is_empty()=>app.flash("Enter a task first"),
             Pick::Swarm=>self.launch(app,true,None),
             Pick::Compare(pid,cfg)=>self.launch(app,false,Some((pid,cfg))),
+            Pick::RefreshModels(pid) => {
+                if let Some(hub) = &self.hub {
+                    hub.load_models(&pid, true);
+                }
+            }
             Pick::Provider(pid) => {
                 self.provider = pid.clone();
                 self.config.clear();

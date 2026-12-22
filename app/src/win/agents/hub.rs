@@ -455,7 +455,7 @@ impl Hub {
         {
             let mut s = self.store.lock();
             let st = s.models.entry(provider.to_string()).or_default();
-            if st.loading && !force {
+            if st.loading {
                 return;
             }
             st.loading = true;
@@ -1192,20 +1192,23 @@ mod tests {
         }
         let p = hub.store.lock().provider(&provider).cloned().expect("provider listed");
         assert!(p.installed, "{provider} CLI not found");
-        hub.load_models(&provider, true);
-        assert!(hub.store.lock().models[&provider].loading);
-        let t0 = std::time::Instant::now();
-        while hub.store.lock().models[&provider].loading && t0.elapsed().as_secs() < 150 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        // Repeat with a warm catalog to exercise manual refresh.
+        for _ in 0..2 {
+            hub.load_models(&provider, true);
+            assert!(hub.store.lock().models[&provider].loading);
+            let t0 = std::time::Instant::now();
+            while hub.store.lock().models[&provider].loading && t0.elapsed().as_secs() < 150 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let s = hub.store.lock();
+            let st = &s.models[&provider];
+            assert!(!st.loading && st.error.is_none(), "model lookup failed: {:?}", st.error);
+            let p = s.provider(&provider).unwrap();
+            let model = p.config.iter().find(|o| o.category.as_deref() == Some("model")).expect("a model option");
+            let names: Vec<&str> = model.values.iter().map(|v| v.name.as_str()).collect();
+            eprintln!("{} models: {names:?} (current {:?})", p.name, model.current);
+            assert!(!names.is_empty());
         }
-        let s = hub.store.lock();
-        let st = &s.models[&provider];
-        assert!(!st.loading && st.error.is_none(), "model lookup failed: {:?}", st.error);
-        let p = s.provider(&provider).unwrap();
-        let model = p.config.iter().find(|o| o.category.as_deref() == Some("model")).expect("a model option");
-        let names: Vec<&str> = model.values.iter().map(|v| v.name.as_str()).collect();
-        eprintln!("{} models: {names:?} (current {:?})", p.name, model.current);
-        assert!(!names.is_empty());
     }
 
     #[test]

@@ -3,6 +3,11 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.8
+
+- Windows: In New Agent Task, open the model picker and choose **Refresh models** to fetch the latest list from your agent CLI. Osiris keeps your selection if it is still available. If the lookup fails, choose Retry.
+- macOS: Version update only. The Windows model picker is not available on macOS.
+
 ## 0.2.7
 
 - Windows workbench updates include a searchable Git branch picker, push review, editor gutter actions, run configurations and tool window controls.
