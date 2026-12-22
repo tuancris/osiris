@@ -39,7 +39,30 @@ pub fn search_path_in(dir: &Path) -> OsString {
 }
 
 fn search_path_for(dir: Option<&Path>) -> OsString {
-    crate::process::cached_search_path(dir, || compute_search_path(dir))
+    let path = crate::process::cached_search_path(dir, || compute_search_path(dir));
+    // Map AI can upgrade Claude while Osiris is open. Keep explicit PATH precedence.
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let root = PathBuf::from(appdata).join("Mach/engines/claude");
+        if let Some(active) = active_claude(&root) {
+            let mut dirs: Vec<_> = std::env::split_paths(&path).collect();
+            let index = dirs.iter().position(|d| d == &root).unwrap_or(dirs.len());
+            dirs.insert(index, active);
+            return std::env::join_paths(dirs).unwrap_or(path);
+        }
+    }
+    path
+}
+
+#[cfg(windows)]
+fn active_claude(root: &Path) -> Option<PathBuf> {
+    let marker = std::fs::read_to_string(root.join("current")).ok()?;
+    let version = marker.trim();
+    if !version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let dir = root.join("versions").join(version);
+    dir.join("claude.exe").is_file().then_some(dir)
 }
 
 fn compute_search_path(dir: Option<&Path>) -> OsString {
