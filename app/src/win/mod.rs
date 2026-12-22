@@ -969,7 +969,6 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 if with_app(|a| a.save_before_leaving()) != Some(true) {
                     return LRESULT(0);
                 }
-                #[cfg(target_os = "macos")]
                 if wp.0 == 1 && with_app(update::launch_after_save) != Some(true) {
                     return LRESULT(0);
                 }

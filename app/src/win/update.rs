@@ -1,4 +1,4 @@
-//! Updates from GitHub Releases (`tuancris/osiris` unless Settings › Updates names another
+//! Updates from GitHub Releases (`tuancris/osiris` unless Settings â€º Updates names another
 //! repository). A check runs shortly after startup and every 6 hours while Osiris runs
 //! (when "Check for updates automatically" is on); a newer release is announced with
 //! "Update and Restart", "Release Notes" and "Skip this version". Update and Restart
@@ -31,7 +31,7 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    /// Lower-case hex sha256 from the asset's `digest` (`sha256:…`), when GitHub reports one.
+    /// Lower-case hex sha256 from the asset's `digest` (`sha256:â€¦`), when GitHub reports one.
     pub sha256: Option<String>,
 }
 
@@ -76,7 +76,7 @@ pub fn normalize_repo(value: &str) -> Option<String> {
     (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
-/// The repository to check: Settings › Updates, else Osiris's own.
+/// The repository to check: Settings â€º Updates, else Osiris's own.
 pub fn repo() -> String {
     crate::state::get("update.repo").and_then(|r| normalize_repo(&r)).unwrap_or_else(|| DEFAULT_REPO.to_string())
 }
@@ -93,7 +93,7 @@ fn skipped() -> Option<String> {
 /// and offers a skipped version again.
 pub fn check(app: &mut App, manual: bool) {
     if manual {
-        app.flash("Checking for updates…");
+        app.flash("Checking for updatesâ€¦");
     }
     let notify = update_waker(app);
     let repo = repo();
@@ -214,7 +214,7 @@ pub fn summary(notes: &str) -> Option<String> {
         super::whatsnew::plain_inline(l, &mut plain);
         let mut plain = plain.trim().to_string();
         if plain.chars().count() > 60 {
-            plain = plain.chars().take(57).collect::<String>().trim_end().to_string() + "…";
+            plain = plain.chars().take(57).collect::<String>().trim_end().to_string() + "â€¦";
         }
         lines.push(plain);
         if lines.len() == 3 {
@@ -227,8 +227,8 @@ pub fn summary(notes: &str) -> Option<String> {
 fn progress_text(done: u64, total: Option<u64>) -> String {
     let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
     match total.filter(|t| *t > 0) {
-        Some(t) => format!("Downloading update… {:.1} of {:.1} MB ({}%)", mb(done), mb(t), (done * 100 / t).min(100)),
-        None => format!("Downloading update… {:.1} MB", mb(done)),
+        Some(t) => format!("Downloading updateâ€¦ {:.1} of {:.1} MB ({}%)", mb(done), mb(t), (done * 100 / t).min(100)),
+        None => format!("Downloading updateâ€¦ {:.1} MB", mb(done)),
     }
 }
 
@@ -245,7 +245,7 @@ pub fn skip(app: &mut App) {
     let Some(r) = PENDING.lock().clone() else { return };
     crate::state::set("update.skip", &r.version);
     app.balloon = None;
-    app.flash(format!("Osiris {} will not be offered again. Help › Check for Updates still finds it.", r.version));
+    app.flash(format!("Osiris {} will not be offered again. Help â€º Check for Updates still finds it.", r.version));
 }
 
 pub fn open_url(url: &str) {
@@ -419,13 +419,34 @@ fn finish(app: &mut App) -> bool {
             );
             return false;
         }
-        // /S: silent; /UPDATE: wait for Osiris to exit, then start it again (osiris.nsi).
-        match std::process::Command::new(&_path).args(["/S", "/UPDATE"]).spawn() {
-            Ok(_) => true,
-            Err(e) => {
-                app.notice("Cannot start the installer", e.to_string(), 2, vec![]);
-                false
-            }
+        true
+    }
+}
+
+// NSIS requires /D= to be the last argument and unquoted even for paths with spaces.
+#[cfg(windows)]
+fn installer_command(setup: &std::path::Path, exe: &std::path::Path) -> std::io::Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    let dir = exe.parent().ok_or_else(|| std::io::Error::other("Missing installation directory"))?;
+    if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("osiris.exe")) {
+        return Err(std::io::Error::other("Use the installer manually for a renamed Osiris executable"));
+    }
+    let mut dest = std::ffi::OsString::from("/D=");
+    dest.push(dir);
+    let mut cmd = std::process::Command::new(setup);
+    cmd.args(["/S", "/UPDATE"]).arg(format!("/WAITPID={}", std::process::id())).raw_arg(dest);
+    Ok(cmd)
+}
+
+#[cfg(windows)]
+pub fn launch_after_save(app: &mut App) -> bool {
+    let mut ready = READY.lock();
+    let Some((_, path)) = ready.as_ref() else { return false };
+    match std::env::current_exe().and_then(|exe| installer_command(path, &exe)).and_then(|mut cmd| cmd.spawn()) {
+        Ok(_) => { ready.take(); true }
+        Err(e) => {
+            app.notice("Cannot start the installer", e.to_string(), 2, vec![("Retry".into(), Action::Cmd("update.restart"))]);
+            false
         }
     }
 }
@@ -501,7 +522,7 @@ pub fn pick_asset(assets: &[serde_json::Value]) -> Option<Asset> {
     })
 }
 
-/// `sha256:<64 hex>` → the lower-case hex; other algorithms are not checked.
+/// `sha256:<64 hex>` â†’ the lower-case hex; other algorithms are not checked.
 pub fn parse_digest(d: &str) -> Option<String> {
     let (alg, hex) = d.trim().split_once(':')?;
     (alg.eq_ignore_ascii_case("sha256") && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
@@ -671,6 +692,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn update_destination_is_the_running_install() {
+        use std::path::Path;
+        let setup = Path::new(r"C:\Temp\setup.exe");
+        let exe = Path::new(r"D:\My Apps\Osiris\osiris.exe");
+        let cmd = installer_command(setup, exe).unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args[0], "/S");
+        assert_eq!(args[1], "/UPDATE");
+        assert_eq!(args[2], std::ffi::OsStr::new(&format!("/WAITPID={}", std::process::id())));
+        assert_eq!(args[3], r"/D=D:\My Apps\Osiris");
+        assert!(installer_command(setup, Path::new(r"C:\Temp\other.exe")).is_err());
+    }
+
+    #[test]
     fn compares_versions() {
         assert!(newer("v0.2.0", "0.1.59"));
         assert!(newer("0.1.60", "0.1.59"));
@@ -778,6 +814,6 @@ mod tests {
         let notes = "### Highlights\n\n- **Native** Win32 + Direct2D UI, [no WebView](https://x)\n- Starts in `150 ms`\n- Third\n- Fourth\n";
         assert_eq!(summary(notes).unwrap(), "Native Win32 + Direct2D UI, no WebView\nStarts in 150 ms\nThird");
         assert_eq!(summary(""), None);
-        assert!(summary(&format!("- {}", "word ".repeat(30))).unwrap().ends_with('…'));
+        assert!(summary(&format!("- {}", "word ".repeat(30))).unwrap().ends_with('â€¦'));
     }
 }

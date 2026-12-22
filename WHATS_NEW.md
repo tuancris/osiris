@@ -3,6 +3,12 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.13
+
+- Windows updates target the running installation, wait for exit and verify the new version before relaunching. Failed replacements report an error instead of silently restarting the old version.
+- If an older installation still prompts repeatedly, close all Osiris windows and run the Windows installer once in the same folder as your existing osiris.exe.
+- macOS Universal is rebuilt at the same version. The installer changes are Windows-specific.
+
 ## 0.2.12
 
 - Long lines now have a draggable horizontal scrollbar. Drag a selection past either edge to scroll without releasing the mouse.
