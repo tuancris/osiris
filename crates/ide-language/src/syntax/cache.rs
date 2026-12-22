@@ -242,9 +242,10 @@ impl SyntaxCache {
             |m| &mut m.highlights,
             || {
                 self.with_tree(doc, lang, version, text, |g, tree, text| {
-                    Some(highlight::highlights(g.highlight_query()?, tree, text))
+                    highlight::highlights(&self.syntax, g, tree, text)
                 })
                 .or_else(|| super::external::highlights(lang, text))
+                .or_else(|| highlight::fallback(&self.syntax, lang, text))
             },
         )))
     }

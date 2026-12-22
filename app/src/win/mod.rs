@@ -4,9 +4,18 @@
 mod actions;
 pub(crate) mod agents;
 mod app;
+mod chrome;
 mod console_sel;
+mod console_view;
+mod run_view;
+mod project_view;
+mod tool_chrome;
 mod hover;
 pub(crate) mod debugtools;
+mod beforelaunch;
+mod dialog_focus;
+mod envdialog;
+mod newproject;
 mod dialogs;
 mod find;
 mod refactor;
@@ -18,12 +27,15 @@ mod input;
 mod keymap;
 mod menu;
 mod paint;
+#[cfg(all(test, windows))]
+mod parity;
 mod panel;
 mod panels;
 #[cfg_attr(target_os = "macos", path = "macos/prewarm.rs")]
 mod prewarm;
 mod runconfigs;
 mod runchooser;
+mod search;
 mod typepicker;
 mod settings;
 mod ssh;
@@ -331,7 +343,7 @@ fn run_command(hwnd: HWND, cmd: Command) {
     match cmd {
         Command::OpenProject => {
             if let Some(p) = sys::pick(hwnd, true) {
-                with_app(|a| a.open_project(&p));
+                with_app(|a| a.open_project_with_policy(&p));
             }
         }
         Command::OpenFile => {
@@ -479,14 +491,9 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
         STOP => {
             with_app(|a| a.stop_runs());
         }
-        ABOUT => sys::info(
-            hwnd,
-            "About Osiris",
-            &format!(
-                "Osiris {}\n\nA native IDE: Rust + Win32 on Windows, Rust + AppKit on macOS.\nNo WebView, no JavaScript runtime.\n\nDerived from OpenIDEA (Apache-2.0). See NOTICE.",
-                env!("CARGO_PKG_VERSION")
-            ),
-        ),
+        ABOUT => {
+            with_app(|a| a.open_dialog(Box::new(dialogs::AboutDialog::default())));
+        }
         _ => {}
     }
     invalidate(hwnd);
@@ -1103,12 +1110,16 @@ fn native_tool_frames() {
                 a.on_mouse_up(add.x+5., add.y+5.);
                 a.paint();
                 assert!(a.hit_rect(Hit::Dialog(typepicker::H_SEARCH)).w > 0.);
-                for remaining in [true, false] {
+                // The first outside click closes the type popup, a second one leaves the modal dialog open.
+                for _ in 0..2 {
                     a.on_mouse_down(4., 200.);
                     a.on_mouse_up(4., 200.);
-                    assert_eq!(a.dialog.is_some(), remaining);
+                    assert!(a.dialog.is_some());
                     a.paint();
+                    assert_eq!(a.hit_rect(Hit::Dialog(typepicker::H_SEARCH)).w, 0.);
                 }
+                a.close_dialog();
+                a.paint();
                 for t in Tool::ALL {
                     assert!(!a.stripe_context_menu(t).is_empty());
                     a.left_tool=None;
@@ -1395,11 +1406,11 @@ fn openidea_look_parity() {
         a.show_tool(Tool::Run);
         a.hits.clear();
         a.paint();
-        for hit in [Hit::BottomRerun, Hit::RunDebug, Hit::RunStep(false), Hit::RunStep(true), Hit::RunFollow, Hit::ClearRun, Hit::RunMore, Hit::RunTab(0), Hit::CloseRun(0)] {
+        for hit in [Hit::BottomRerun, Hit::RunDebug, Hit::RunStep(false), Hit::RunStep(true), Hit::RunFollow, Hit::ClearRun, Hit::RunMore, Hit::RunTab(0), Hit::CloseRun(0), Hit::RunBar(0), Hit::RunBar(1), Hit::RunBar(2)] {
             assert!(a.hit_rect(hit).w > 0., "{hit:?}");
         }
         let tab = a.hit_rect(Hit::RunTab(0));
-        assert_eq!(tab.h, 28., "Islands tab height");
+        assert_eq!(tab.h, 22., "Islands tab height");
         a.console_step_link(true);
         assert_eq!(a.console_sel.map(|s| s.anchor.0), Some(1), "first trace line");
         a.console_step_link(true);

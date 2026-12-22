@@ -157,6 +157,10 @@ impl App {
                 }
                 return true;
             }
+            Drag::TreeMove { .. } => {
+                self.tree_drag(x, y);
+                return true;
+            }
             Drag::ConsoleThumb { grab } => {
                 let track = self.hit_rect(Hit::ConsoleVScroll);
                 let (_, height, max) = self.console_thumb;
@@ -228,6 +232,7 @@ impl App {
         };
         self.pressed = h;
         self.mouse_hover = None;
+        if self.tree_edit_press(h, x, y, clicks) { return Command::Repaint; }
         self.ide.signature = None;
         if let Some(Hit::MenuTitle(i)) = h {
             if self.menu.as_ref().and_then(|m|m.title)==Some(i) { self.menu=None; } else { self.open_title(i); }
@@ -247,6 +252,9 @@ impl App {
                 return Command::Repaint;
             }
             if h.is_none() {
+                if !self.dialog.as_ref().is_some_and(|d| d.dismiss_outside()) {
+                    return Command::Repaint;
+                }
                 self.close_dialog();
                 self.last_click.3 = 0;
                 return Command::Repaint;
@@ -284,8 +292,13 @@ impl App {
                 let chevron_x = self.layout().left.map(|r| r.x + 12.0 + row_depth as f32 * 18.0).unwrap_or(0.0);
                 let on_chevron = x >= chevron_x && x < chevron_x + 16.0;
                 if on_chevron && self.rows[i].nested{self.set_expanded(i,!self.rows[i].expanded);}
-                else if clicks == 2 || (on_chevron && self.rows[i].is_dir) {
+                else if on_chevron && self.rows[i].is_dir {
                     self.toggle_row(i);
+                } else {
+                    use crate::model::tree;
+                    let single = tree::options() & if self.rows[i].is_dir { tree::CLICK_EXPAND } else { tree::CLICK_OPEN } != 0;
+                    if clicks == if single { 1 } else { 2 } { self.toggle_row(i); }
+                    else if clicks == 1 { self.drag = Drag::TreeMove { x0: x, y0: y }; }
                 }
             }
             Some(Hit::TreeArea) => self.focus = Focus::Tree,
@@ -299,6 +312,7 @@ impl App {
             }
             Some(Hit::Dialog(id)) => {
                 self.drag = Drag::Dialog;
+                self.dialog_pressed(id);
                 self.with_dialog(|d, app| d.click(app, id, x, y, clicks));
             }
             Some(Hit::SplitRight) => self.drag = Drag::SplitRight { x0: x, w0: self.right_w },
@@ -324,17 +338,15 @@ impl App {
                     self.goto(&p, l, c);
                 }
             }
+            Some(Hit::Gutter) => {
+                self.ide.comp = None;
+                self.ide.hover = None;
+                self.click_gutter(x, y);
+            }
             Some(Hit::EditorText) => {
                 self.focus = Focus::Editor;
                 self.ide.comp = None;
                 self.ide.hover = None;
-                if x < self.text_x - 4.0 && x > self.text_x - 26.0 {
-                    if let Some(p) = self.pos_at(self.text_x, y) {
-                        let line = self.doc().map(|d| d.doc.rope.char_to_line(p)).unwrap_or(0);
-                        self.toggle_breakpoint_at(line);
-                    }
-                    return Command::Repaint;
-                }
                 if clicks==1 && mods().alt && mods().shift && let Some(p)=self.pos_at(x,y) && let Some(od)=self.doc_mut(){od.doc.toggle_caret(p);return Command::Repaint;}
                 if let Some(od)=self.doc_mut(){od.doc.collapse_carets(); od.doc.whole_words=false;}
                 if clicks == 1 && mods().ctrl && let Some(p) = self.pos_at(x, y) {
@@ -388,6 +400,8 @@ impl App {
                 self.drag = Drag::VThumb { y0: y, s0 };
             }
             Some(Hit::SplitProject) => self.drag = Drag::SplitProject { x0: x, w0: self.project_w },
+            Some(Hit::ToolHeader(t)) => self.tool_header_press(t, clicks, mods().shift),
+            Some(Hit::ConsoleFind(i)) => self.console_find_click(i, x, y, clicks),
             Some(Hit::SplitBottom) => self.drag = Drag::SplitBottom { y0: y, h0: self.bottom_h },
             Some(Hit::DebugSession(i))=>self.switch_debug(i),
             Some(Hit::OtherPane(i))=>{
@@ -424,6 +438,12 @@ impl App {
     }
 
     pub fn on_mouse_up(&mut self, x: f32, y: f32) -> Command {
+        if self.proj.drop.is_some() {
+            self.drag = Drag::None;
+            self.pressed = None;
+            self.tree_drop(mods().ctrl);
+            return Command::Repaint;
+        }
         if matches!(self.drag, Drag::ConsoleThumb { .. } | Drag::TreeThumb { .. }) {
             self.on_mouse_move(x, y);
         }
@@ -479,17 +499,7 @@ impl App {
             }
             Some(Hit::MainMenu) => return Command::MainMenu,
             Some(Hit::StartPage(id)) => match id {
-                0 => {
-                    let initial = std::env::var("USERPROFILE").map(|p| format!(r"{p}\Documents\untitled")).unwrap_or_default();
-                    self.open_dialog(Box::new(super::dialogs::InputDialog::new("New Project","Location of new project folder", &initial, |a,path| {
-                        let p=std::path::PathBuf::from(path.trim());
-                        if !p.is_absolute() { a.flash("Enter an absolute folder path"); return }
-                        match std::fs::create_dir(&p) {
-                            Ok(()) => { a.open_project(&p); }
-                            Err(e) => a.flash(&format!("Cannot create project · {e}")),
-                        }
-                    })));
-                }
+                0 => return Command::Action(Action::Cmd("file.newProject")),
                 1 => return Command::Action(Action::Settings(Some("Appearance".into()))),
                 2 => return Command::Action(Action::Plugins),
                 3 => return Command::OpenFile,
@@ -537,6 +547,7 @@ impl App {
             Some(Hit::RunFollow) => { self.console_follow=!self.console_follow; }
             Some(Hit::RunDebug) => self.rerun_console_as(true),
             Some(Hit::RunStep(down)) => self.console_step_link(down),
+            Some(Hit::ConsoleFold) => self.console_toggle_fold(),
             Some(Hit::RunMore) => {
                 let r=self.hit_rect(Hit::RunMore);
                 self.open_menu_below(vec![super::menu::MenuItem::new("Edit Configurations…",super::menu::Action::Cmd("run.configs"))],r);
@@ -557,8 +568,19 @@ impl App {
             }
             Some(Hit::Stripe(t)) => self.toggle_tool(t),
             Some(Hit::PanelHide(t)) => self.hide_tool(t),
+            Some(Hit::ToolOptions(t)) => {
+                let r = self.hit_rect(Hit::ToolOptions(t));
+                let v = self.tool_options_menu(t);
+                self.open_menu_below(v, r);
+            }
+            Some(Hit::PanelHeader(t)) => {
+                let r = self.hit_rect(Hit::PanelHeader(t));
+                let v = if t == Tool::Project { self.project_view_menu() } else { self.tool_own_items(t) };
+                if !v.is_empty() { self.open_menu_below(v, r); }
+            }
+            Some(Hit::RunBar(i)) => self.run_bar(i),
             Some(Hit::ProjLocate) => self.locate_active(),
-            Some(Hit::ProjExpand) => self.expand_one_level(),
+            Some(Hit::ProjExpand) => self.tree_expand_selected(),
             Some(Hit::ProjCollapse) => self.collapse_all(),
             Some(Hit::TabClose(i)) => self.close_tab(i),
             Some(Hit::FindClose) => self.close_find(),
@@ -587,13 +609,16 @@ impl App {
                     self.open_menu(items, x, y - 90.0);
                 }
             }
+            Some(h @ (Hit::Chrome(_) | Hit::StatusPos | Hit::StatusEnc | Hit::StatusIndent)) => self.click_chrome(h),
             Some(Hit::RunConfig) => {
                 self.open_config_chooser(super::runchooser::Mode::Select);
             }
             Some(Hit::Branch) => {
-                let r = self.hit_rect(Hit::Branch);
-                let items = self.branch_menu();
-                self.open_menu_below(items, r);
+                if self.vcs_root.is_some() { super::vcs::branches::open(self); } else {
+                    let r = self.hit_rect(Hit::Branch);
+                    let items = self.branch_menu();
+                    self.open_menu_below(items, r);
+                }
             }
             _ => {}
         }
@@ -609,6 +634,10 @@ impl App {
         }
         if self.dialog.is_some() {
             self.with_dialog(|d, app| d.wheel(app, x, y, lines));
+            return;
+        }
+        if matches!(self.hit_at(x, y), Some(Hit::Tab(_) | Hit::TabClose(_))) {
+            self.scroll_tabs(lines);
             return;
         }
         let lay = self.layout();
@@ -734,6 +763,7 @@ impl App {
         let mut key = VIRTUAL_KEY(vk);
         self.caret_on = true;
         self.mouse_hover = None;
+        if self.console_key_first(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
                 return (Command::None, true);
@@ -744,9 +774,14 @@ impl App {
             };
         }
         if self.dialog.is_some() {
+            if self.dialog_focus_key(vk, &m) {
+                return (Command::Repaint, true);
+            }
             let used = self.with_dialog(|d, app| d.key(app, vk, &m)).unwrap_or(false);
             if !used && key == VK_ESCAPE {
                 self.close_dialog();
+            } else if !used && self.dialog.is_some() {
+                self.dialog_default_key(vk, &m);
             }
             return (Command::Repaint, true);
         }
@@ -754,6 +789,7 @@ impl App {
             super::keymap::remap(vk,&mut m)
         }else{vk};
         key=VIRTUAL_KEY(vk);
+        if self.popup.is_none() && super::settings::extra_action(vk,&m).is_none() && let Some(c)=super::search::commands::key(self,vk,&m){return (Command::Action(Action::Cmd(c)),true)}
         if self.popup.is_none() && let Some(c)=super::actions::gaps::shortcut(self,vk,m.ctrl,m.shift,m.alt){return (if c.is_empty(){Command::Repaint}else{Command::Action(Action::Cmd(c))},true)}
         if let Some(r) = super::vim::key(self, vk) { return r; }
         if self.focus==Focus::Tree && self.popup.is_none() && m.alt && m.ctrl && !m.shift && matches!(key,VK_L|VK_Y) && let Some(r)=self.rows.get(self.tree_sel){
@@ -834,7 +870,7 @@ impl App {
             match action.as_str(){
                 "Search Everywhere"|"Recent Files"|"Go to File"=>self.open_popup(),
                 "Run Anything"=>return (Command::Action(Action::RunAnything),true),
-                "Find in Files"=>self.show_tool(Tool::Find),
+                "Find in Files"=>self.open_find_in_files(false),
                 "Save All"=>self.explicit_save(),
                 "Run"|"Debug"=>self.run_selected(action=="Debug"),
                 "Stop"=>self.stop_all(),
@@ -878,10 +914,6 @@ impl App {
             }
             (false, false, false, VK_F11) if self.focus == Focus::Editor => {
                 self.with_panel(Tool::Bookmarks, |p, app| p.action(app, super::panel::ACTION_TOGGLE_BOOKMARK));
-                return (Command::Repaint, true);
-            }
-            (true, true, false, VK_F) => {
-                self.show_tool(Tool::Find);
                 return (Command::Repaint, true);
             }
             (true, true, false, VK_O) => return (Command::OpenProject, true),
@@ -1382,6 +1414,9 @@ impl App {
         }
         if let Some(menu)=self.menu.as_mut() {return menu.project_search(Some(ch));}
         if self.dialog.is_some() {
+            // A focused button or check box takes no text.
+            if self.dlg.focus.is_some() && self.dlg.ring { return true; }
+            self.dlg.focus = None;
             let r = self.with_dialog(|d, app| d.char(app, ch)).unwrap_or(false);
             self.caret_on = true;
             return r;
@@ -1404,7 +1439,8 @@ impl App {
             Focus::Find => {
                 self.char_find(ch);
             }
-            Focus::Console => return self.console_char(ch),
+            Focus::Console => return self.console_find_char(ch) || self.console_char(ch),
+            Focus::Tree if self.proj.rename.is_some() => return self.tree_edit_char(ch),
             Focus::Tree => {
                 // Speed search: jump to the next row starting with the typed letter.
                 let lc = ch.to_lowercase().next().unwrap_or(ch);

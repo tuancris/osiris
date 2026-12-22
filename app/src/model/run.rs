@@ -350,6 +350,15 @@ impl Runner {
                 _ => program,
             };
             let mut cmd = Command::new(&program);
+            if config.is_some_and(|c| c.values.contains_key("$noSystemEnv")) {
+                // Without the system variables, except those Windows itself needs to start a process.
+                cmd.env_clear();
+                for k in ["SystemRoot", "SystemDrive", "windir"] {
+                    if let Some(v) = std::env::var_os(k) {
+                        cmd.env(k, v);
+                    }
+                }
+            }
             sdk_env(&mut cmd, sdk_root);
             cmd.args(&args)
                 .current_dir(cwd)

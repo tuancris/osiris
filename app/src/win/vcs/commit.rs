@@ -1837,6 +1837,7 @@ impl Panel for CommitView {
                                 self.stash_files_for = None;
                             }
                             self.rebuild();
+                            super::repo::set_roots(a.project.clone(), self.repos.iter().map(|r| (r.root.clone(), r.root.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect());
                             // The toolbar shows the branch of the active file's repository (as IDEA
                             // does with several roots), else the project's own repository.
                             let active = a.docs.get(a.active).and_then(|d| d.doc.path.as_ref()).map(|p| git::norm(p));

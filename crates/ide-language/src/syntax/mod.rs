@@ -365,8 +365,8 @@ impl Syntax {
     /// Highlighting from the grammar's own query; `None` without one.
     pub fn highlights(&self, lang: &LanguageId, text: &str) -> Option<SyntaxHighlights> {
         self.analyze(lang, text, |g, tree, text| {
-            Some(SyntaxHighlights::new(highlight::highlights(g.highlight_query()?, tree, text)))
-        })
+            highlight::highlights(self, g, tree, text)
+        }).or_else(|| highlight::fallback(self, lang, text)).map(SyntaxHighlights::new)
     }
 
     /// Comments and string literals of `text` (byte ranges, document order);

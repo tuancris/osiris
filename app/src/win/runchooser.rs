@@ -30,6 +30,7 @@ const CURRENT_FILE_LABEL: &str = "Current File";
 pub const MAX_RECENT: usize = 5;
 const ROW: f32 = 24.0;
 const SEPARATOR: f32 = 9.0;
+const SEARCH: f32 = 41.0;
 const MIN_WIDTH: f32 = 310.0;
 const MAX_WIDTH: f32 = 500.0;
 const ROW_CHROME_WIDTH: f32 = 160.0;
@@ -397,7 +398,7 @@ impl ConfigChooser {
             rows: Vec::new(),
             active: 0,
             scroll: 0.0,
-            anchor: (anchor.x, anchor.b() + 2.0),
+            anchor: (anchor.x, anchor.b() + 4.0),
             width,
             menu_row: None,
             last_mouse: app.mouse,
@@ -494,6 +495,14 @@ impl ConfigChooser {
     }
 
     fn open_more(&mut self, app: &mut App, row: usize, at: (f32, f32)) {
+        if let Some(Row::Current { .. }) = self.rows.get(row) {
+            self.menu_row = Some(row);
+            let items = vec![
+                MenuItem::new("Run", Action::Dialog(M_RUN)).icon(icons::RUN),
+                MenuItem::new("Debug", Action::Dialog(M_DEBUG)).icon(icons::DEBUG),
+            ];
+            return app.open_menu(items, at.0, at.1);
+        }
         let Some(Row::Config { index, .. }) = self.rows.get(row) else { return };
         let c = &self.configs[*index];
         let pinned = self.st.pinned.contains(&key_of(c));
@@ -570,7 +579,7 @@ impl ConfigChooser {
     }
 
     fn total_height(&self) -> f32 {
-        self.caption_h() + 34.0 + self.list_height() + self.hint_h() + 4.0
+        self.caption_h() + SEARCH + self.list_height() + self.hint_h() + 6.0
     }
 
     fn paint_name(&self, app: &mut App, text: &str, indices: &[usize], r: R, font: Font, color: u32) {
@@ -642,9 +651,9 @@ impl Dialog for ConfigChooser {
             y += self.caption_h();
         }
         // Search field (bare, like IDEA's popup search).
-        let sr = R::new(body.x, y, body.w, 34.0);
-        app.gfx.icon(icons::SEARCH, dark, sr.x + 10.0, sr.y + 9.0, 16.0);
-        let fr = R::new(sr.x + 28.0, sr.y + 4.0, sr.w - 36.0, 26.0);
+        let sr = R::new(body.x, y, body.w, SEARCH);
+        app.gfx.icon(icons::SEARCH, dark, sr.x + 17.0, sr.y + 13.0, 14.0);
+        let fr = R::new(sr.x + 37.0, sr.y + 7.0, sr.w - 48.0, 26.0);
         {
             let f = &mut self.query;
             let font = Font::Ui13;
@@ -682,8 +691,8 @@ impl Dialog for ConfigChooser {
             if ry > list.b() {
                 break;
             }
-            let rr = R::new(list.x + 4.0, ry, list.w - 8.0, h);
-            let inner = R::new(rr.x + 8.0, ry, rr.w - 16.0, h);
+            let rr = R::new(list.x + 6.0, ry, list.w - 12.0, h);
+            let inner = R::new(rr.x + 9.0, ry, rr.w - 18.0, h);
             let active = i == self.active;
             match &row {
                 Row::Section { label, group, collapsed, count } => {
@@ -725,7 +734,7 @@ impl Dialog for ConfigChooser {
                     let sel = &self.st.selected;
                     match &row {
                         Row::Edit => {
-                            app.gfx.icon(icons::EDIT, dark, inner.x, ry + 5.5, 13.0);
+                            // Text only, like Current File (PyCharm).
                             app.gfx.text(
                                 "Edit Configurations…",
                                 R::new(inner.x + 19.0, ry, inner.w - 19.0, h),
@@ -735,7 +744,6 @@ impl Dialog for ConfigChooser {
                             );
                         }
                         Row::Current { indices } => {
-                            app.gfx.icon(icons::FT_TEXT, dark, inner.x, ry + 5.5, 13.0);
                             let selected = sel.is_empty();
                             let f = if selected { Font::Ui13Bold } else { Font::Ui13 };
                             self.paint_name(
@@ -744,8 +752,16 @@ impl Dialog for ConfigChooser {
                                 indices,
                                 R::new(inner.x + 19.0, ry, inner.w - 19.0, h),
                                 f,
-                                if selected { t.fg_strong } else { t.fg },
+                                t.fg_strong,
                             );
+                            if active {
+                                let b = R::new(inner.r() - 16.0, ry + 2.0, 20.0, 20.0);
+                                if app.hover == Some(Hit::Dialog(H_MORE)) {
+                                    app.gfx.fill_round(b, 4.0, t.toolbar_hover);
+                                }
+                                app.gfx.icon(icons::MORE_V, dark, b.x + 3.5, ry + 5.5, 13.0);
+                                app.push_hit(b, Hit::Dialog(H_MORE));
+                            }
                         }
                         Row::All { count, expanded } => {
                             app.gfx.icon(
@@ -791,7 +807,7 @@ impl Dialog for ConfigChooser {
                                 );
                                 x += 14.0;
                             }
-                            let actions_w = if active { if running { 3.0 * 22.0 } else { 3.0 * 22.0 } } else { 0.0 };
+                            let actions_w = if active { 62.0 } else { 0.0 };
                             let target = c
                                 .values
                                 .get("$target")
@@ -819,14 +835,14 @@ impl Dialog for ConfigChooser {
                                 f,
                                 if selected { t.fg_strong } else { t.fg },
                             );
-                            x += name_w + 8.0;
+                            x = inner.r() - actions_w - tags_w + 6.0;
                             for s in &tags {
                                 let w = tag_w(app, s).min(inner.w * 0.35);
                                 app.gfx.text(s, R::new(x, ry, w, h), Font::Ui12, t.fg_faint, Align::Left);
                                 x += w;
                             }
                             if active {
-                                let mut bx = inner.r() - 22.0 * 3.0 + 4.0;
+                                let mut bx = inner.r() - 56.0;
                                 let btn = |app: &mut App, bx: f32, ic: Icon, id: u32, enabled: bool| {
                                     let b = R::new(bx, ry + 2.0, 20.0, 20.0);
                                     if enabled && app.hover == Some(Hit::Dialog(id)) {
@@ -837,16 +853,16 @@ impl Dialog for ConfigChooser {
                                 };
                                 if running {
                                     btn(app, bx, icons::RERUN, H_RERUN, true);
-                                    bx += 22.0;
+                                    bx += 20.0;
                                     btn(app, bx, icons::STOP, H_STOP, true);
                                 } else {
                                     btn(app, bx, icons::RUN, H_RUN, true);
-                                    bx += 22.0;
+                                    bx += 20.0;
                                     if super::runconfigs::debuggable(&c) {
                                         btn(app, bx, icons::DEBUG, H_DEBUG, true);
                                     }
                                 }
-                                bx += 22.0;
+                                bx += 20.0;
                                 btn(app, bx, icons::MORE_V, H_MORE, true);
                             }
                         }

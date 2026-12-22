@@ -196,7 +196,7 @@ pub fn to_theme(ui: &ThemeFile, scheme: Option<&ThemeFile>) -> Theme {
     set!(t.vcs_modified, "--vcs-modified");
     set!(t.tooltip, "--bg-tooltip");
     // Syntax, in `SyntaxHighlightKind` order.
-    let syn: [&[&str]; 26] = [
+    let syn: [&[&str]; ide_language::SyntaxHighlightKind::ALL.len()] = [
         &["--syn-keyword"],
         &["--syn-string"],
         &["--syn-escape", "--syn-string"],
@@ -223,6 +223,17 @@ pub fn to_theme(ui: &ThemeFile, scheme: Option<&ThemeFile>) -> Theme {
         &["--syn-punct", "--fg-editor"],
         &["--syn-param", "--syn-variable"],
         &["--syn-shell-command", "--syn-function"],
+        &["--syn-doc-comment-tag", "--syn-doc-comment"],
+        &["--syn-doc-comment-tag-value", "--syn-doc-comment"],
+        &["--syn-doc-markup", "--syn-doc-comment"],
+        &["--syn-docstring", "--syn-string"],
+        &["--syn-keyword-arg", "--syn-param"],
+        &["--syn-predefined", "--syn-builtin"],
+        &["--syn-python-fstring", "--syn-string"],
+        &["--syn-link", "--syn-function"],
+        &["--syn-markup-heading", "--syn-keyword"],
+        &["--syn-invalid"],
+        &["--fg-unused"],
     ];
     for (i, names) in syn.iter().enumerate() {
         if let Some(c) = get(names) {

@@ -2,6 +2,15 @@
 //! Nothing here runs until one of them is opened.
 
 mod agent;
+pub(super) mod branches;
+pub(super) mod cmds;
+mod files;
+pub(super) mod form;
+pub(super) mod forms;
+mod irebase;
+pub(super) mod ops;
+pub(super) mod push;
+pub(super) mod repo;
 mod commit;
 mod dialogs;
 pub(super) mod git;
@@ -44,6 +53,19 @@ pub(crate) mod ic {
     pub const PATCH: Icon = icon!("expui/vcs/patch");
     pub const COMMIT: Icon = icon!("expui/vcs/commit");
     pub const EXTERNAL: Icon = icon!("expui/ide/externalLink");
+    pub const TAG: Icon = icon!("osiris/vcs/tag");
+    pub const CURRENT: Icon = icon!("osiris/vcs/currentBranch");
+    pub const STAR: Icon = icon!("osiris/vcs/favorite");
+    pub const STAR_OFF: Icon = icon!("osiris/vcs/notFavorite");
+    pub const PUSH: Icon = icon!("expui/vcs/push");
+    pub const FETCH: Icon = icon!("expui/vcs/fetch");
+    pub const MERGE: Icon = icon!("expui/vcs/merge");
+    pub const REVERT: Icon = icon!("expui/vcs/revert");
+    pub const CHERRY: Icon = icon!("expui/vcs/cherryPick");
+    pub const ABORT: Icon = icon!("expui/vcs/abort");
+    pub const CONTINUE: Icon = icon!("expui/vcs/resolveContinue");
+    pub const INCOMING: Icon = icon!("expui/vcs/changesUpdate@12x12");
+    pub const OUTGOING: Icon = icon!("expui/vcs/changesPush@12x12");
     pub const AGENT: Icon = icon!("osiris/toolwindows/agents", light_only);
     /// White glyphs for the check boxes.
     pub const CHECK_WHITE: Icon = Icon { light: CHECK_SVG.as_bytes(), dark: None };

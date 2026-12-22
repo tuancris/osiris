@@ -10,9 +10,11 @@
 //! `#lua-match?` is understood; patterns with other predicates never match.
 
 use super::lines::LineIndex;
+use super::{Grammar, Syntax, parse};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tree_sitter::{Language, Query, QueryCursor, QueryMatch, QueryPredicateArg, StreamingIterator, Tree};
+use ide_core::LanguageId;
+use tree_sitter::{Language, Node, Query, QueryCursor, QueryMatch, QueryPredicateArg, StreamingIterator, Tree};
 
 /// Highlight classes sent to the UI, which maps each onto a Lezer tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -45,11 +47,33 @@ pub enum SyntaxHighlightKind {
     Parameter,
     /// A shell command name (`pgrep`, a script's own function).
     Command,
+    /// A doc comment's tag (`@param`, `:param:`).
+    DocTag,
+    /// The name a doc tag introduces.
+    DocTagValue,
+    /// HTML markup in a doc comment.
+    DocMarkup,
+    /// A Python docstring.
+    Docstring,
+    /// A keyword argument's name (`f(x=1)`).
+    KeywordArgument,
+    /// A name the language gives a meaning (`__init__`).
+    Predefined,
+    /// Python bytes and f-strings.
+    PrefixedString,
+    /// A Markdown link.
+    Link,
+    /// A Markdown heading.
+    Heading,
+    /// An invalid escape.
+    Invalid,
+    /// A parameter the function never reads.
+    Unused,
 }
 
 impl SyntaxHighlightKind {
     /// Every kind, in `as u32` order: the legend for [`SyntaxHighlights::data`].
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 37] = [
         Self::Keyword,
         Self::String,
         Self::StringSpecial,
@@ -76,6 +100,17 @@ impl SyntaxHighlightKind {
         Self::Punctuation,
         Self::Parameter,
         Self::Command,
+        Self::DocTag,
+        Self::DocTagValue,
+        Self::DocMarkup,
+        Self::Docstring,
+        Self::KeywordArgument,
+        Self::Predefined,
+        Self::PrefixedString,
+        Self::Link,
+        Self::Heading,
+        Self::Invalid,
+        Self::Unused,
     ];
 
     /// The kebab-case name plugins use (`doc-comment`, `function-call`, …).
@@ -176,6 +211,9 @@ const CAPTURES: &[(&str, Paint)] = {
         // A markup attribute name (XML): the Macro slot carries IDEA's `--syn-attribute` in every
         // built-in scheme (plain in the dark ones, blue in Light), where Attribute is the decorator colour.
         ("markup.attribute", Kind(K::Macro)),
+        ("markup.link", Kind(K::Link)),
+        ("markup.heading", Kind(K::Heading)),
+        ("string.prefixed", Kind(K::PrefixedString)),
         ("label", Kind(K::Label)),
         ("tag", Kind(K::Tag)),
         ("operator", Kind(K::Operator)),
@@ -310,8 +348,92 @@ fn lua_pattern_to_regex(pat: &str) -> String {
 /// Byte value for "no colour" in the paint buffer; kinds are `1 + index`.
 const NONE: u8 = 0;
 
-/// `[from, to, kind]` UTF-16 triples for `text`; see [`SyntaxHighlights::data`].
-pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str) -> Vec<u32> {
+/// Colours `out[start..end]`, one byte per byte of the text.
+fn fill(out: &mut [u8], start: usize, end: usize, kind: SyntaxHighlightKind) {
+    out[start..end].fill(1 + kind as u8);
+}
+
+/// How deep code nests in other languages (HTML in Markdown, scripts in that HTML).
+const MAX_INJECTIONS: u8 = 3;
+
+/// `[from, to, kind]` UTF-16 triples for `text`, parsed as `g` into `tree`; see [`SyntaxHighlights::data`].
+pub(crate) fn highlights(syntax: &Syntax, g: &Grammar, tree: &Tree, text: &str) -> Option<Vec<u32>> {
+    let mut painted = vec![NONE; text.len()];
+    paint(syntax, g, tree, text, &mut painted, 0).then(|| pack(&painted, text))
+}
+
+/// Highlighting of a language without a grammar of its own: a small lexer, or the HTML grammar for
+/// the documents built on it (Vue, Svelte); `None` when there is neither.
+pub(crate) fn fallback(syntax: &Syntax, lang: &LanguageId, text: &str) -> Option<Vec<u32>> {
+    if text.len() > super::MAX_PARSE_BYTES {
+        return None;
+    }
+    let mut painted = vec![NONE; text.len()];
+    let g = syntax.web_grammar(lang)?;
+    let tree = parse(&g.language, text, None)?;
+    paint(syntax, g, &tree, text, &mut painted, 0).then(|| pack(&painted, text))
+}
+
+/// Paints `text` as `lang` when anything here can: code embedded in another language.
+fn paint_embedded(syntax: &Syntax, lang: &str, text: &str, out: &mut [u8], depth: u8) {
+    if depth > MAX_INJECTIONS {
+        return;
+    }
+    if let Some(g) = syntax.grammar(&LanguageId::new(lang))
+        && let Some(tree) = parse(&g.language, text, None)
+    {
+        paint(syntax, g, &tree, text, out, depth);
+    }
+}
+
+fn paint(syntax: &Syntax, g: &Grammar, tree: &Tree, text: &str, out: &mut [u8], depth: u8) -> bool {
+    let Some(q) = g.highlight_query() else { return false };
+    paint_query(q, tree, text, out);
+    if g.spec.name == "html" {
+        paint_html_blocks(syntax, tree, text, out, depth);
+    } else if g.spec.name == "python" {
+        super::web::walk(tree.root_node(), &mut |n| {
+            if n.kind() == "keyword_argument" && let Some(key) = n.child_by_field_name("name") {
+                fill(out,key.start_byte(),key.end_byte(),SyntaxHighlightKind::KeywordArgument);
+            }
+            true
+        });
+    }
+    true
+}
+
+/// `<script>` and `<style>` bodies in their own language.
+fn paint_html_blocks(syntax: &Syntax, tree: &Tree, text: &str, out: &mut [u8], depth: u8) {
+    super::web::walk(tree.root_node(), &mut |n: Node<'_>| {
+        let default = match n.kind() {
+            "script_element" => "javascript",
+            "style_element" => "css",
+            _ => return true,
+        };
+        let mut c = n.walk();
+        let Some(body) = n.children(&mut c).find(|ch| ch.kind() == "raw_text") else { return false };
+        let head = &text[n.start_byte()..body.start_byte()];
+        let attribute = |name: &str| {
+            let at = head.find(&format!(" {name}="))? + name.len() + 2;
+            Some(head[at..].trim_start_matches(['"', '\'']).split(['"', '\'', ' ', '>']).next()?.to_ascii_lowercase())
+        };
+        let lang = match (attribute("lang").as_deref(), attribute("type").as_deref()) {
+            (Some("ts" | "typescript"), _) => "typescript",
+            (Some("tsx"), _) => "tsx",
+            (Some("scss"), _) => "scss",
+            (Some("less"), _) => "less",
+            (_, Some(t)) if t.ends_with("json") || t == "importmap" => "json",
+            // Templates (`text/xml`, `text/template`) are not scripts.
+            (_, Some(t)) if default == "javascript" && !t.contains("javascript") && t != "module" => return false,
+            _ => default,
+        };
+        let r = body.byte_range();
+        paint_embedded(syntax, lang, &text[r.clone()], &mut out[r], depth + 1);
+        false
+    });
+}
+
+fn paint_query(q: &HighlightQuery, tree: &Tree, text: &str, painted: &mut [u8]) {
     // (byte len, rank, start, end, paint): painted largest first, then by rank,
     // so inner nodes and winning patterns overwrite.
     let mut captures: Vec<(usize, usize, usize, usize, Paint)> = Vec::new();
@@ -333,15 +455,16 @@ pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str) -> Vec<u32
     }
     captures.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
 
-    let mut painted = vec![NONE; text.len()];
     for &(_, _, start, end, paint) in &captures {
-        let v = match paint {
-            Paint::Kind(k) => 1 + k as u8,
-            Paint::Clear => NONE,
-        };
-        painted[start..end].fill(v);
+        match paint {
+            Paint::Kind(k) => fill(painted, start, end, k),
+            Paint::Clear => painted[start..end].fill(NONE),
+        }
     }
+}
 
+/// The paint buffer as sorted, non-overlapping UTF-16 triples.
+fn pack(painted: &[u8], text: &str) -> Vec<u32> {
     let lines = LineIndex::new(text);
     let mut data = Vec::new();
     let mut i = 0;

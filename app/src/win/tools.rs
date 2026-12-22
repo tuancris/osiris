@@ -160,7 +160,12 @@ impl Tool {
         }
     }
 
+    /// Where the window shows: its default edge unless moved (Move To in its options menu).
     pub fn anchor(self) -> Anchor {
+        super::tool_chrome::moved(self).unwrap_or(self.default_anchor())
+    }
+
+    pub fn default_anchor(self) -> Anchor {
         match self {
             Tool::Project | Tool::Commit | Tool::Structure | Tool::Bookmarks | Tool::PullRequests => Anchor::Left,
             Tool::Maven
@@ -261,8 +266,6 @@ impl Tool {
                 | Tool::Notifications
                 | Tool::Database
                 | Tool::Agents
-                | Tool::Run
-                | Tool::Debug
                 | Tool::Terminal
                 | Tool::Problems
                 | Tool::Git

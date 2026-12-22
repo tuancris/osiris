@@ -3,6 +3,13 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.7
+
+- Windows workbench updates include a searchable Git branch picker, push review, editor gutter actions, run configurations and tool window controls.
+- Find results retain their filters when pinned. Settings and About have improved keyboard navigation.
+- Shared syntax highlighting handles embedded scripts and styles in HTML and distinguishes Python keyword arguments.
+- The shared workbench runs on Win32 and AppKit. Interactive testing for this release was performed on Windows.
+
 ## 0.2.6
 
 - Paste screenshots and image files into new and ongoing agent chats. Preview and remove attachments before sending.

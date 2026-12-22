@@ -42,6 +42,10 @@ pub struct VarRow {
     pub has_children: bool,
     pub expanded: bool,
     pub scope: bool,
+    /// The `variablesReference` holding this row (0: a scope, watch or evaluated expression).
+    pub parent: i64,
+    /// The value differs from the one at the previous stop.
+    pub changed: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -76,31 +80,27 @@ enum Req {
     StepTargets,
     /// Field watchpoint lookup for this expression.
     DataInfo(String),
+    /// `setBreakpoints` for a file's 0-based lines: keeps what the adapter verified.
+    SetBreakpoints(PathBuf, Vec<usize>),
+    /// Set Value of a variable: its container and name.
+    SetVariable(i64, String),
+    /// The evaluate field above the variables.
+    Eval,
+    /// "Evaluate and log" of a suspending breakpoint.
+    Log,
 }
 
 pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
 
-/// Breakpoint conditions by (file, 0-based line); shared by every debug session.
-static CONDITIONS: std::sync::Mutex<BTreeMap<(PathBuf, usize), String>> = std::sync::Mutex::new(BTreeMap::new());
-
 /// Sets or clears (`None`/blank) the condition of a breakpoint.
 pub fn set_condition(path: &Path, line: usize, condition: Option<&str>) {
-    let mut c = CONDITIONS.lock().unwrap_or_else(|e| e.into_inner());
-    match condition.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => {
-            c.insert((path.to_path_buf(), line), s.to_owned());
-        }
-        None => {
-            c.remove(&(path.to_path_buf(), line));
-        }
-    }
+    super::bp::update(path, line, |p| p.condition = condition.unwrap_or_default().trim().to_owned());
 }
 
 pub fn condition(path: &Path, line: usize) -> Option<String> {
-    CONDITIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&(path.to_path_buf(), line)).cloned()
+    Some(super::bp::props(path, line).condition).filter(|c| !c.trim().is_empty())
 }
 
-/// The `setBreakpoints` entries for a file's lines, with their conditions.
 static FUNCTION_BPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// Method breakpoints (function names), shared by every debug session.
 pub fn function_breakpoints() -> Vec<String> {
@@ -118,17 +118,16 @@ pub fn toggle_function_breakpoint(name: &str) -> bool {
     }
 }
 
+/// The `setBreakpoints` entries for a file's lines, with their properties.
 pub fn breakpoint_args(path: &Path, lines: &BTreeSet<usize>) -> Vec<Value> {
-    lines
-        .iter()
-        .map(|&l| match condition(path, l) {
-            Some(c) => json!({ "line": l + 1, "condition": c }),
-            None => json!({ "line": l + 1 }),
-        })
-        .collect()
+    lines.iter().map(|&l| super::bp::args(path, l)).collect()
 }
 
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct Dap {
+    /// Orders the session tabs of the Debug tool window.
+    pub id: u64,
     wire: Wire,
     parent: Option<Wire>,
     seq: i64,
@@ -165,6 +164,15 @@ pub struct Dap {
     muted: bool,
     /// Data breakpoints (field watchpoints) set this session.
     data_bps: Vec<Value>,
+    /// Breakpoints the adapter answered for: verified, or why not.
+    pub verified: HashMap<(PathBuf, usize), Result<(), String>>,
+    /// The expression typed above the variables and its value.
+    pub eval: Option<(String, Option<Result<Var, String>>)>,
+    /// Loaded values by row key, of this stop and of the previous one.
+    seen: HashMap<String, String>,
+    before: HashMap<String, String>,
+    /// The exception message of an exception stop.
+    pub stop_text: String,
 }
 
 /// A Java project's build output for debugging a file inside it.
@@ -675,6 +683,7 @@ impl Dap {
         let mut expanded = HashSet::new();
         expanded.insert("Locals".to_owned());
         let mut d = Dap {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             wire,
             parent: None,
             seq: 1,
@@ -699,6 +708,11 @@ impl Dap {
             caps: Value::Null,
             muted: false,
             data_bps: Vec::new(),
+            verified: HashMap::new(),
+            eval: None,
+            seen: HashMap::new(),
+            before: HashMap::new(),
+            stop_text: String::new(),
             partial: String::new(),
             started_ok: false,
             adapter_python: python.to_path_buf(),
@@ -847,7 +861,7 @@ impl Dap {
         if self.state != State::Stopped {
             return;
         }
-        let mut set = self.breakpoints.get(path).cloned().unwrap_or_default();
+        let mut set = super::bp::active(path, &self.breakpoints.get(path).cloned().unwrap_or_default());
         if set.insert(line) && self.configured {
             self.send_breakpoints(path.to_path_buf(), set);
             self.run_to = Some(path.to_path_buf());
@@ -873,8 +887,13 @@ impl Dap {
     fn running(&mut self) {
         self.state = State::Running;
         self.hover_value = None;
+        self.eval = None;
+        self.stop_text.clear();
+        if !self.seen.is_empty() {
+            self.before = std::mem::take(&mut self.seen);
+        }
         self.pending
-            .retain(|_, req| !matches!(req, Req::StackTrace | Req::Scopes | Req::Variables(_) | Req::Evaluate(_)));
+            .retain(|_, req| !matches!(req, Req::StackTrace | Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::SetVariable(..)));
         self.frames.clear();
         for (_, value) in &mut self.watches {
             *value = None;
@@ -922,7 +941,9 @@ impl Dap {
     pub fn select_frame(&mut self, i: usize) -> Option<(Option<PathBuf>, usize)> {
         let f = self.frames.get(i)?.clone();
         self.frame = i;
-        self.pending.retain(|_, r| !matches!(r, Req::Scopes | Req::Variables(_) | Req::Evaluate(_)));
+        self.pending.retain(|_, r| !matches!(r, Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::SetVariable(..)));
+        self.eval = None;
+        self.seen.clear();
         for (_, value) in &mut self.watches {
             *value = None;
         }
@@ -941,8 +962,59 @@ impl Dap {
         }
         self.breakpoints.insert(path.to_path_buf(), lines.clone());
         if self.configured {
-            self.send_breakpoints(path.to_path_buf(), lines.clone());
+            self.send_breakpoints(path.to_path_buf(), super::bp::active(path, lines));
         }
+    }
+
+    /// Sends every breakpoint and exception filter again (Mute Breakpoints, the Breakpoints dialog).
+    pub fn resend_breakpoints(&mut self, all: &Breakpoints) {
+        if !self.configured {
+            self.breakpoints = all.clone();
+            return;
+        }
+        let gone: Vec<PathBuf> = self.breakpoints.keys().filter(|p| !all.contains_key(*p)).cloned().collect();
+        for p in gone {
+            self.set_breakpoints(&p, &BTreeSet::new());
+        }
+        for (p, l) in all {
+            self.set_breakpoints(p, l);
+        }
+        self.send_exception_filters();
+        self.send_function_breakpoints();
+    }
+
+    fn send_exception_filters(&mut self) {
+        let name = super::bp::adapter_name(self.launch["type"].as_str().unwrap_or_default()).to_owned();
+        let filters = super::bp::negotiate(&name, &self.caps);
+        if name == "debugpy" || self.caps["exceptionBreakpointFilters"].is_array() {
+            self.request("setExceptionBreakpoints", json!({ "filters": filters }), Req::Other);
+        }
+    }
+
+    /// The file this session launched, to start it again.
+    pub fn program(&self) -> Option<PathBuf> {
+        self.launch["program"].as_str().map(PathBuf::from)
+    }
+
+    /// Set Value: `setVariable` in the row's container.
+    pub fn set_variable(&mut self, parent: i64, name: &str, value: &str) -> Result<(), &'static str> {
+        if !self.cap("supportsSetVariable") {
+            return Err("This debugger can't change values");
+        }
+        if self.state != State::Stopped {
+            return Err("Pause the debugger first");
+        }
+        self.request("setVariable", json!({ "variablesReference": parent, "name": name, "value": value }), Req::SetVariable(parent, name.to_owned()));
+        Ok(())
+    }
+
+    /// Evaluates the expression typed above the variables in the selected frame.
+    pub fn evaluate_field(&mut self, expr: &str) {
+        let Some(frame) = self.frames.get(self.frame).map(|f| f.id) else { return };
+        self.pending.retain(|_, r| !matches!(r, Req::Eval));
+        self.expanded.remove("#eval");
+        self.eval = Some((expr.to_owned(), None));
+        self.request("evaluate", json!({ "expression": expr, "frameId": frame, "context": "watch" }), Req::Eval);
     }
 
     fn to_debuggee(&self, path: &Path) -> PathBuf {
@@ -979,8 +1051,9 @@ impl Dap {
             path
         };
         let bps = breakpoint_args(&path, &lines);
+        let req = Req::SetBreakpoints(path.clone(), lines.iter().copied().collect());
         let path = self.to_debuggee(&path);
-        self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }, "breakpoints": bps, "sourceModified": false }), Req::Other);
+        self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }, "breakpoints": bps, "sourceModified": false }), req);
     }
 
     pub fn add_watch(&mut self, expr: String) {
@@ -1053,6 +1126,18 @@ impl Dap {
     pub fn rows(&mut self) -> Vec<VarRow> {
         let mut out = Vec::new();
         let mut want: Vec<i64> = Vec::new();
+        if let Some((expr, v)) = &self.eval {
+            let expanded = self.expanded.contains("#eval");
+            let (value, ty, reference) = match v {
+                Some(Ok(v)) => (v.value.clone(), v.ty.clone(), v.reference),
+                Some(Err(e)) => (e.clone(), "error".into(), 0),
+                None => ("…".into(), String::new(), 0),
+            };
+            out.push(VarRow { depth: 0, key: "#eval".into(), name: expr.clone(), value, ty, has_children: reference > 0, expanded, scope: false, parent: 0, changed: false });
+            if expanded && reference > 0 {
+                self.walk(reference, "#eval", 1, &mut out, &mut want);
+            }
+        }
         for (wi, (expr, v)) in self.watches.iter().enumerate() {
             let key = format!("#watch{wi}");
             let expanded = self.expanded.contains(&key);
@@ -1071,6 +1156,8 @@ impl Dap {
                 has_children: reference > 0,
                 expanded,
                 scope: false,
+                parent: 0,
+                changed: false,
             });
             if expanded && reference > 0 {
                 self.walk(reference, &key, 1, &mut out, &mut want);
@@ -1087,9 +1174,16 @@ impl Dap {
                 has_children: true,
                 expanded,
                 scope: true,
+                parent: 0,
+                changed: false,
             });
             if expanded {
                 self.walk(reference, &name, 1, &mut out, &mut want);
+            }
+        }
+        for r in &out {
+            if r.parent != 0 && self.seen.get(&r.key) != Some(&r.value) {
+                self.seen.insert(r.key.clone(), r.value.clone());
             }
         }
         for r in want {
@@ -1117,6 +1211,8 @@ impl Dap {
                 has_children: v.reference > 0,
                 expanded,
                 scope: false,
+                parent: reference,
+                changed: self.before.get(&key).is_some_and(|b| *b != v.value),
             });
             if expanded && v.reference > 0 && depth < 12 {
                 self.walk(v.reference, &key, depth + 1, out, want);
@@ -1171,7 +1267,13 @@ impl Dap {
                                     w.1 = Some(Var { name: w.0.clone(), value: m, ty: String::new(), reference: 0 });
                                 }
                             }
-                            Req::Repl => self.console.lock().push(Stream::Err, m),
+                            Req::Repl | Req::Log => self.console.lock().push(Stream::Err, m),
+                            Req::Eval => {
+                                if let Some(e) = &mut self.eval {
+                                    e.1 = Some(Err(m));
+                                }
+                            }
+                            Req::SetVariable(..) => out.push(Event::Error(format!("Set Value: {m}"))),
                             Req::Hover => self.hover_value = None,
                             Req::Variables(r) => {
                                 self.vars.insert(r, Vec::new());
@@ -1286,6 +1388,9 @@ impl Dap {
                 // The topmost frame with source, like IDEA's "show execution point".
                 let top = self.frames.iter().position(|f| f.path.as_ref().is_some_and(|p| p.is_file())).unwrap_or(0);
                 if let Some((path, line)) = self.select_frame(top) {
+                    if self.stop_reason == "breakpoint" && let Some(p) = &path {
+                        self.log_breakpoint(&p.clone(), line);
+                    }
                     out.push(Event::Stopped { path, line });
                 }
             }
@@ -1336,7 +1441,34 @@ impl Dap {
                     });
                 }
             }
-            Req::Repl => {
+            Req::Eval => {
+                if let Some((expr, v)) = &mut self.eval {
+                    let mut var = parse_var(&body);
+                    var.name = expr.clone();
+                    var.value = body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    *v = Some(Ok(var));
+                }
+            }
+            Req::SetVariable(parent, name) => {
+                if let Some(v) = self.vars.get_mut(&parent).and_then(|l| l.iter_mut().find(|v| v.name == name)) {
+                    let new = parse_var(&body);
+                    v.value = new.value;
+                    v.reference = new.reference;
+                    if !new.ty.is_empty() {
+                        v.ty = new.ty;
+                    }
+                }
+                self.refresh_watches();
+            }
+            Req::SetBreakpoints(path, lines) => {
+                self.verified.retain(|(p, _), _| *p != path);
+                for (i, line) in lines.into_iter().enumerate() {
+                    let b = &body["breakpoints"][i];
+                    let state = if b["verified"].as_bool().unwrap_or(false) { Ok(()) } else { Err(b["message"].as_str().unwrap_or("Not verified").to_owned()) };
+                    self.verified.insert((path.clone(), line), state);
+                }
+            }
+            Req::Repl | Req::Log => {
                 let r = body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let mut c = self.console.lock();
                 for l in r.lines() {
@@ -1366,15 +1498,28 @@ impl Dap {
         }
     }
 
+    /// Actions of a suspending breakpoint: its "Breakpoint hit" message and "Evaluate and log".
+    fn log_breakpoint(&mut self, path: &Path, line: usize) {
+        if !self.breakpoints.get(path).is_some_and(|s| s.contains(&line)) {
+            return;
+        }
+        let p = super::bp::props(path, line);
+        if p.log_hit {
+            self.sys(super::bp::reached(path, line));
+        }
+        if !p.log.trim().is_empty() && let Some(id) = self.frames.get(self.frame).map(|f| f.id) {
+            self.request("evaluate", json!({ "expression": p.log.trim(), "frameId": id, "context": "repl" }), Req::Log);
+        }
+    }
+
     fn event(&mut self, ev: &str, body: Value, out: &mut Vec<Event>) {
         match ev {
             "initialized" => {
                 for (p, l) in self.breakpoints.clone() {
+                    let l = super::bp::active(&p, &l);
                     self.send_breakpoints(p, l);
                 }
-                if self.launch["type"] == "python" {
-                    self.request("setExceptionBreakpoints", json!({ "filters": ["uncaught"] }), Req::Other);
-                }
+                self.send_exception_filters();
                 self.send_function_breakpoints();
                 self.request("configurationDone", json!({}), Req::Other);
                 self.configured = true;
@@ -1403,12 +1548,13 @@ impl Dap {
             "stopped" => {
                 if std::mem::take(&mut self.muted) {
                     for (p, l) in self.breakpoints.clone() {
+                        let l = super::bp::active(&p, &l);
                         self.send_breakpoints(p, l);
                     }
                     self.run_to = None;
                 }
                 if let Some(p) = self.run_to.take() {
-                    let set = self.breakpoints.get(&p).cloned().unwrap_or_default();
+                    let set = super::bp::active(&p, &self.breakpoints.get(&p).cloned().unwrap_or_default());
                     self.send_breakpoints(p, set);
                 }
                 self.state = State::Stopped;
@@ -1419,6 +1565,7 @@ impl Dap {
                 if self.stop_reason == "exception"
                     && let Some(t) = body.get("text").or_else(|| body.get("description")).and_then(Value::as_str)
                 {
+                    self.stop_text = t.to_owned();
                     self.console.lock().push(Stream::Err, t.to_owned());
                 }
                 self.request("threads", json!({}), Req::Threads);

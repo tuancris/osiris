@@ -27,6 +27,8 @@ pub enum Action {
     /// Show (or focus) a tool window.
     Tool(Tool),
     RemoveStripe(Tool),
+    /// Move, maximize or hide a tool window from its options menu.
+    ToolView(Tool, super::tool_chrome::View),
     /// Open Settings, optionally on a page (by title).
     Settings(Option<String>),
     ProjectStructure,
@@ -56,6 +58,11 @@ pub enum Action {
     /// Debugger Watches: add an expression, or remove the n-th watch.
     AddWatch(String),
     RemoveWatch(usize),
+    /// Gutter ▶: the test declared on this line of the active file.
+    RunTest(usize),
+    /// Indentation of the active file: spaces, or 0 for tabs.
+    SetIndent(u8),
+    RestartLsp(&'static str),
 }
 
 #[derive(Clone, Debug)]

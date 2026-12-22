@@ -141,6 +141,16 @@ impl App {
             return None;
         }
         let row = ((y - v.body.y - PAD_Y + v.scroll) / v.lh).floor();
+        let rows = &self.con.rows;
+        if !rows.is_empty() {
+            // Soft wraps, the level filter or a folded command line: rows are parts of lines.
+            let rel = x - (v.body.x + PAD_X - v.dx);
+            let i = (row.max(0.0) as usize).min(rows.len() - 1);
+            let r = rows[i];
+            let text = lines.get(r.line)?.1.get(r.start..r.end)?;
+            let past = row >= rows.len() as f32;
+            return Some((r.line, r.start + if past { text.len() } else { self.console_byte_at(text, rel) }));
+        }
         if row >= lines.len() as f32 {
             let last = lines.len() - 1;
             return Some((last, lines[last].1.len()));
@@ -153,6 +163,7 @@ impl App {
     /// Mouse press on console text: start, extend (Shift) or word/line select (double/triple click).
     pub fn console_press(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
         self.focus = Focus::Console;
+        if let Some(f) = self.con.find.as_mut() { f.focused = false }
         let prev = self.console_sel;
         let r = self.with_console(|id, lines| {
             let p = self.console_pos(x, y, lines)?;
@@ -289,8 +300,8 @@ impl App {
         }
     }
 
-    /// Selection highlight span (x from, x to) for line `i` of the painted console.
-    pub fn console_sel_span(&self, id: usize, i: usize, text: &str) -> Option<(f32, f32)> {
+    /// Selected byte range of line `i`, and whether the selection continues past its end.
+    pub fn console_sel_bytes(&self, id: usize, i: usize, text: &str) -> Option<(usize, usize, bool)> {
         let sel = self.console_sel.filter(|s| s.id == id && !s.is_empty())?;
         let ((l0, b0), (l1, b1)) = sel.range();
         if i < l0 || i > l1 {
@@ -298,13 +309,8 @@ impl App {
         }
         let a = if i == l0 { floor_boundary(text, b0) } else { 0 };
         let b = if i == l1 { floor_boundary(text, b1) } else { text.len() };
-        let xa = self.gfx.measure(&text[..a], Font::Code);
-        let mut xb = self.gfx.measure(&text[..b.max(a)], Font::Code);
-        if i < l1 {
-            // The line break is part of the selection, as in the editor.
-            xb += 6.0;
-        }
-        (xb > xa).then_some((xa, xb))
+        // The line break is part of the selection, as in the editor.
+        Some((a, b.max(a), i < l1))
     }
 }
 
@@ -460,13 +466,7 @@ impl App {
             return;
         };
         self.console_sel = Some(ConsoleSel { id, anchor: (line, link.start), caret: (line, link.end) });
-        self.console_follow = false;
-        if let Some(v) = self.console_view {
-            let y = line as f32 * v.lh;
-            if y < self.console_scroll || y + v.lh > self.console_scroll + v.body.h - PAD_Y * 2.0 {
-                self.console_scroll = (y - v.body.h / 2.0).max(0.0);
-            }
-        }
+        self.console_reveal(line, link.start);
         let focus = self.focus;
         self.goto(&link.path, link.line, 0);
         self.ensure_caret_visible();

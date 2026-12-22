@@ -39,10 +39,15 @@ enum Answer {
     Log(Vec<String>, Vec<String>),
     Files(String, Vec<File>),
     Diff(DiffRequest),
+    Worktrees(Vec<String>),
 }
 
 #[derive(Default)]
 pub struct LogView {
+    tab: u32,
+    root: Option<std::path::PathBuf>,
+    worktrees: Vec<String>,
+    offset: usize,
     files: Vec<File>,
     graph:Vec<Lane>,
     rows: Vec<String>,
@@ -61,6 +66,8 @@ const COPY_HASH: u32 = 10;
 const NEW_BRANCH: u32 = 11;
 const NEW_TAG: u32 = 12;
 const RESET_HARD: u32 = 13;
+const EDIT_MESSAGE: u32 = 14;
+const REBASE_FROM: u32 = 15;
 
 /// IDEA's commit context menu in the Log: everything runs `git` in the terminal stream.
 fn commit_menu(hash: &str) -> Vec<crate::win::menu::MenuItem> {
@@ -70,6 +77,8 @@ fn commit_menu(hash: &str) -> Vec<crate::win::menu::MenuItem> {
     let p = |id| Action::Panel(Tool::Git, id);
     vec![
         item("Copy Revision Number", p(COPY_HASH)),
+        item("Edit Commit Message...", p(EDIT_MESSAGE)),
+        item("Interactively Rebase from Here...", p(REBASE_FROM)),
         MenuItem::sep(),
         item("Checkout Revision", g(&["checkout", hash])),
         item("New Branch…", p(NEW_BRANCH)),
@@ -130,7 +139,7 @@ fn commit_menu_runs_git_on_the_row() {
 }
 impl LogView {
     fn request(&mut self, a: &App, f: impl FnOnce(&Path) -> Res<Answer> + Send + 'static) {
-        let Some(p) = a.vcs_root.clone().or_else(|| a.project.clone()) else { return };
+        let Some(p) = self.root.clone().or_else(|| a.vcs_root.clone()).or_else(|| a.project.clone()) else { return };
         let notify = a.notify();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -139,7 +148,28 @@ impl LogView {
             notify()
         });
     }
-    fn refresh(&mut self, a: &App) {
+    pub fn show_branch(&mut self, a: &App, root: &Path, branch: &str) {
+        self.root = Some(root.to_path_buf());
+        self.filter = branch.to_owned();
+        self.set_tab(a, 0);
+    }
+    pub fn set_tab(&mut self, a: &App, tab: u32) {
+        self.tab = tab;
+        self.offset = 0;
+        self.rx = None;
+        self.refresh(a);
+    }
+    pub fn refresh(&mut self, a: &App) {
+        if self.tab == 1 {
+            self.offset = 0;
+            return;
+        }
+        if self.tab == 2 {
+            return self.request(a, |p| {
+                let list = git(p, &["worktree", "list"])?;
+                Ok(Answer::Worktrees(list.lines().map(str::to_owned).collect()))
+            });
+        }
         let filter = self.filter.clone();
         self.request(a, move |p| {
             let branches = git(p, &["branch", "--format=%(refname:short)"])?;
@@ -155,7 +185,7 @@ impl Panel for LogView {
     }
     fn action(&mut self, a: &mut App, id: u32) {
         use crate::win::dialogs::{ConfirmDialog, InputDialog};
-        let Some((hash, subject)) = self.menu_rev.clone().filter(|_| (COPY_HASH..=RESET_HARD).contains(&id)) else {
+        let Some((hash, subject)) = self.menu_rev.clone().filter(|_| (COPY_HASH..=REBASE_FROM).contains(&id)) else {
             return self.refresh(a);
         };
         let short: String = hash.chars().take(8).collect();
@@ -163,6 +193,14 @@ impl Panel for LogView {
             COPY_HASH => {
                 crate::win::sys::clipboard_set(a.hwnd, &hash);
                 a.flash(format!("Copied {short}"));
+            }
+            EDIT_MESSAGE | REBASE_FROM => {
+                let Some(root) = self.root.clone().or_else(|| a.vcs_root.clone()).or_else(|| a.project.clone()) else { return };
+                if id == EDIT_MESSAGE {
+                    super::irebase::edit_message(a, root, hash);
+                } else {
+                    super::irebase::open_from(a, root, hash);
+                }
             }
             NEW_BRANCH | NEW_TAG => {
                 let (title, label) = if id == NEW_BRANCH { ("Create New Branch", "New branch name:") } else { ("Create New Tag", "Tag name:") };
@@ -197,7 +235,11 @@ impl Panel for LogView {
         let hash = it.next().unwrap_or_default().to_owned();
         it.next();
         let subject = it.next().unwrap_or_default().to_owned();
-        let items = commit_menu(&hash);
+        let mut items = commit_menu(&hash);
+        // The terminal stream targets only the project's default repository.
+        if self.root.as_ref().is_some_and(|r| Some(r) != a.vcs_root.as_ref().or(a.project.as_ref())) {
+            items.truncate(3);
+        }
         self.menu_rev = Some((hash, subject));
         a.open_menu(items, x, y);
     }
@@ -205,7 +247,7 @@ impl Panel for LogView {
         self.refresh(a)
     }
     fn subtitle(&self, _: &App) -> String {
-        if self.rx.is_some() { "Loading…" } else { "Log" }.into()
+        if self.tab == 1 { "Console" } else if self.tab == 2 { "Worktrees" } else if self.rx.is_some() { "Loading…" } else { "Log" }.into()
     }
     fn poll(&mut self, a: &mut App) {
         let Some(rx) = &self.rx else { return };
@@ -217,6 +259,7 @@ impl Panel for LogView {
         self.rx = None;
         match ans {
             Err(e) => a.flash(e),
+            Ok(Answer::Worktrees(rows)) => self.worktrees = rows,
             Ok(Answer::Log(rows, branches)) => {
                 self.graph=lanes(&rows);
                 self.rows = rows;
@@ -238,6 +281,35 @@ impl Panel for LogView {
         let theme = a.theme;
         let focus = a.focus == Focus::Panel(t);
         a.gfx.clip(b);
+        for (i, label) in ["Log", "Console", "Worktrees"].iter().enumerate() {
+            let r = R::new(b.x + i as f32 * 88., b.y, 88., 24.);
+            a.ui_row_bg(r, self.tab == i as u32, focus, hit(20 + i as u32));
+            a.gfx.text(label, r, Font::Ui13, theme.fg_strong, Align::Center);
+        }
+        let b = R::new(b.x, b.y + 24., b.w, (b.h - 24.).max(0.));
+        if self.tab != 0 {
+            let visible = (b.h / 20.) as usize;
+            let line = |i: usize| R::new(b.x + 6., b.y + i as f32 * 20., b.w - 12., 20.);
+            if self.tab == 1 {
+                let last = super::ops::console_len().saturating_sub(visible);
+                self.offset = self.offset.min(last);
+                for (i, l) in super::ops::console_lines(last - self.offset, visible).iter().enumerate() {
+                    let color = match l.kind {
+                        super::ops::Kind::Command => theme.accent,
+                        super::ops::Kind::Error => super::pal(theme.dark).deleted,
+                        super::ops::Kind::Output => theme.fg_strong,
+                    };
+                    a.gfx.text(&format!("{}  {}", l.time, l.text), line(i), Font::Code12, color, Align::Left);
+                }
+            } else {
+                self.offset = self.offset.min(self.worktrees.len().saturating_sub(visible));
+                for (i, text) in self.worktrees.iter().skip(self.offset).take(visible).enumerate() {
+                    a.gfx.text(text, line(i), Font::Code12, theme.fg_strong, Align::Left);
+                }
+            }
+            a.gfx.unclip();
+            return;
+        }
         let w = (b.w * 0.19).min(212.);
         let end = b.x + b.w * 0.73;
         self.split = end;
@@ -295,6 +367,7 @@ impl Panel for LogView {
     }
     fn click(&mut self, a: &mut App, id: u32, _x: f32, _y: f32, _n: u32) {
         match id {
+            20..=22 => self.set_tab(a, id - 20),
             100..=999 => {
                 self.filter = if id == 100 { String::new() } else { self.branches[(id - 101) as usize].clone() };
                 self.refresh(a)
@@ -324,7 +397,9 @@ impl Panel for LogView {
         false
     }
     fn wheel(&mut self, _: &mut App, x: f32, _: f32, l: f32) {
-        if x < self.split {
+        if self.tab != 0 {
+            self.offset = (self.offset as f32 + if self.tab == 1 { -l } else { l }).max(0.) as usize;
+        } else if x < self.split {
             self.scroll = ((self.scroll as f32 + l).max(0.) as usize).min(self.rows.len().saturating_sub(1))
         } else {
             self.filescroll = (self.filescroll as f32 + l).max(0.) as usize

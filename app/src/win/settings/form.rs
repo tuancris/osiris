@@ -11,6 +11,7 @@ use ide_workspace::settings::{SettingsScope, SettingsStore};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_UP};
 
 /// Hit ids. Options: `OPT + index * 4 + part`; menu choices: `PICK + index * 100 + choice`.
 pub const MASTER: u32 = 4990;
@@ -497,7 +498,7 @@ impl Form {
                                     };
                                     let shown = options.iter().find(|(v, _)| *v == cur_s).map(|(_, l)| *l).unwrap_or(if cur_s.is_empty() { "" } else { cur_s.as_str() }).to_string();
                                     let widest = options.iter().map(|(_, l)| app.gfx.measure(l, Font::Ui13)).fold(0.0f32, f32::max);
-                                    let r = R::new(cx, y, (widest + 44.0).clamp(140.0, cw.min(512.0)), 28.0);
+                                    let r = R::new(cx, y, (widest + 44.0).clamp(140.0, 512.0).min(cw), 28.0);
                                     self.combo_r.insert(i, r);
                                     if visible {
                                         if enabled {
@@ -545,6 +546,8 @@ impl Form {
                                             }
                                             app.gfx.icon(crate::icons::FOLDER, t.dark, br.x + 4.0, br.y + 4.0, 16.0);
                                             if enabled {
+                                                app.dialog_control(bh, br, crate::win::dialog_focus::Kind::Button);
+                                                app.dialog_ring(bh, br, 4.0);
                                                 app.hit(br, bh);
                                             }
                                         }
@@ -606,6 +609,7 @@ impl Form {
     pub fn click(&mut self, app: &mut App, page: &'static Page, id: u32, x: f32, y: f32, clicks: u32) -> bool {
         let scope = self.scope(page);
         if id == MASTER {
+            self.focus = None;
             if let Some((key, ..)) = page.master {
                 let v = !self.get_bool(scope, key);
                 self.stage(scope, key, Value::Bool(v));
@@ -642,6 +646,7 @@ impl Form {
                 self.focus = None;
             }
             (Opt::Path { folder, .. }, 1) => {
+                self.focus = None;
                 if let Some(p) = crate::win::sys::pick(app.hwnd, *folder) {
                     let si = scope_ix(scope);
                     if let Some(f) = self.fields.get_mut(&(si, key)) {
@@ -688,8 +693,34 @@ impl Form {
         true
     }
 
+    /// Step from the last valid value, even while the field contains an invalid draft.
+    fn step_number(&mut self, page: &'static Page, key: &'static str, up: bool) -> bool {
+        let Some((min, max)) = rows(page).into_iter().find_map(|row| match row {
+            Row::Opt { opt: Opt::Number { key: k, min, max, .. }, .. } if *k == key => Some((*min, *max)),
+            _ => None,
+        }) else { return false };
+        let step = match key {
+            "terminal.lineHeight" | "terminal.columnWidth" => 0.1,
+            "debugger.valueTooltipDelay" => 100.0,
+            "run.terminationTimeoutMs" => 500.0,
+            "files.localHistoryMaxMb" => 64.0,
+            _ => 1.0,
+        };
+        let scope = self.scope(page);
+        let value = self.get(scope, key).as_f64().unwrap_or(min);
+        let next = value + if up { step } else { -step };
+        let next = ((next * 10000.0).round() / 10000.0).clamp(min, max);
+        let Some(field) = self.fields.get_mut(&(scope_ix(scope), key)) else { return false };
+        field.set(next.to_string());
+        self.commit_field(page, key);
+        true
+    }
+
     pub fn key(&mut self, app: &mut App, page: &'static Page, vk: u16, m: &crate::win::input::Mods) -> bool {
         let Some(key) = self.focus else { return false };
+        if (vk == VK_UP.0 || vk == VK_DOWN.0) && self.step_number(page, key, vk == VK_UP.0) {
+            return true;
+        }
         let si = scope_ix(self.scope(page));
         let Some(f) = self.fields.get_mut(&(si, key)) else { return false };
         let before = f.text.clone();
@@ -889,6 +920,27 @@ mod tests {
         // A refused value is reported, not written.
         f.stage(SettingsScope::Global, "editor.tabSize", Value::String("wide".into()));
         assert_eq!(f.apply().len(), 1);
+    }
+
+    #[test]
+    fn number_arrows_recover_invalid_drafts_and_respect_limits() {
+        let cfg = tempfile::tempdir().unwrap();
+        let mut f = Form::with_dir(cfg.path(), None);
+        let key = "terminal.columnWidth";
+        let page = super::super::spec::pages().find(|p| rows(p).iter().any(|r| {
+            matches!(r, Row::Opt { opt, .. } if opt.key() == Some(key))
+        })).unwrap();
+        f.stage(SettingsScope::Global, key, Value::from(1.1));
+        f.fields.insert((0, key), TextField::new("invalid"));
+        f.commit_field(page, key);
+        assert!(f.step_number(page, key, true));
+        assert!(f.invalid.is_empty());
+        assert_eq!(f.fields[&(0, key)].text, "1.2");
+        assert_eq!(f.get(SettingsScope::Global, key), Value::from(1.2));
+        for _ in 0..10 {
+            assert!(f.step_number(page, key, false));
+        }
+        assert_eq!(f.get(SettingsScope::Global, key), Value::from(0.5));
     }
 
     #[test]

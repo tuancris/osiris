@@ -313,7 +313,7 @@ pub static PAGES: &[Page] = &[
                         key: "general.openProjectIn",
                         label: "Open project in:",
                         hint: "",
-                        options: &[("new", "New window"), ("same", "Current window"), ("tab", "New tab in current window"), ("ask", "Ask")],
+                        options: &[("new", "New window"), ("same", "Current window"), ("ask", "Ask")],
                     },
                     Path {
                         key: "general.defaultProjectDirectory",

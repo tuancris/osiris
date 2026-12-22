@@ -307,30 +307,7 @@ pub(super) fn execute(c: &'static str) {
             }
         }
 
-        "toolwindow.maximize" => {
-            if let Some(([l, r, b], [x, y, z])) = a.menu_history.max.take() {
-                a.left_tool = l;
-                a.right_tool = r;
-                a.bottom_tool = b;
-                a.project_w = x;
-                a.right_w = y;
-                a.bottom_h = z
-            } else if let Some(t) = a.menu_history.last_tool.or(a.bottom_tool).or(a.left_tool) {
-                a.menu_history.max =
-                    Some(([a.left_tool, a.right_tool, a.bottom_tool], [a.project_w, a.right_w, a.bottom_h]));
-                a.left_tool = None;
-                a.right_tool = None;
-                a.bottom_tool = None;
-                a.show_tool(t);
-                if a.bottom_tool == Some(t) {
-                    a.bottom_h = (a.height - 140.).max(120.)
-                } else if a.left_tool == Some(t) {
-                    a.project_w = a.width - 150.
-                } else {
-                    a.right_w = a.width - 150.
-                }
-            }
-        }
+        "toolwindow.maximize" => toggle_maximize(a),
         "editor.maximizeInSplit" => {
             if a.menu_history.split.is_some() {
                 a.split = a.menu_history.split.take()
@@ -529,4 +506,30 @@ fn moves_elements() {
     let mut py = Document::from_text(Some("sample.py".into()), "if ok:\n    run()\ndone()");
     transform(&mut py, "code.moveStatementDown");
     assert_eq!(py.rope.to_string(), d.rope.to_string());
+}
+
+/// Maximize Tool Window (Ctrl+Shift+'): the last active one alone, and back.
+pub(crate) fn toggle_maximize(a: &mut App) {
+        if let Some(([l, r, b], [x, y, z])) = a.menu_history.max.take() {
+            a.left_tool = l;
+            a.right_tool = r;
+            a.bottom_tool = b;
+            a.project_w = x;
+            a.right_w = y;
+            a.bottom_h = z
+        } else if let Some(t) = a.menu_history.last_tool.or(a.bottom_tool).or(a.left_tool) {
+            a.menu_history.max =
+                Some(([a.left_tool, a.right_tool, a.bottom_tool], [a.project_w, a.right_w, a.bottom_h]));
+            a.left_tool = None;
+            a.right_tool = None;
+            a.bottom_tool = None;
+            a.show_tool(t);
+            if a.bottom_tool == Some(t) {
+                a.bottom_h = (a.height - 140.).max(120.)
+            } else if a.left_tool == Some(t) {
+                a.project_w = a.width - 150.
+            } else {
+                a.right_w = a.width - 150.
+            }
+        }
 }

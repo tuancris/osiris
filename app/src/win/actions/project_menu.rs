@@ -6,6 +6,15 @@ use super::super::{
 use super::*;
 use std::{collections::BTreeMap, fs, io, sync::mpsc::Receiver};
 
+macro_rules! own_icon {
+    ($p:literal) => { crate::icons::Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/", $p, ".svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/", $p, "_dark.svg"))) } };
+    ($p:literal, one) => { crate::icons::Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/", $p, ".svg")), dark: None } };
+}
+const CUT: crate::icons::Icon = own_icon!("expui/general/cut");
+const BOOKMARK: crate::icons::Icon = own_icon!("expui/bookmarks/bookmark");
+const AGENT: crate::icons::Icon = own_icon!("osiris/toolwindows/agents", one);
+const DIFF: crate::icons::Icon = own_icon!("expui/vcs/diff");
+
 type Marks = BTreeMap<PathBuf, (String, String)>;
 #[derive(Default)]
 pub struct ProjectMenuState {
@@ -44,7 +53,6 @@ fn mark_color(s: &str) -> Option<u32> {
         "Yellow" => 0xd5ad3248,
         "Sources Root" => 0x478ce52a,
         "Test Sources Root" => 0x51ae612a,
-        "Excluded" => 0xee655533,
         "Resource Root" => 0xaa66cc24,
         _ => return None,
     })
@@ -60,6 +68,10 @@ impl App {
     }
     pub fn excluded_dirs(&self) -> Vec<PathBuf> {
         self.project_menu_state.marks.iter().filter(|(_, (k, _))| k == "Excluded").map(|(p, _)| p.clone()).collect()
+    }
+    /// What a folder was marked as (Mark Directory as).
+    pub fn tree_mark(&self, p: &Path) -> Option<&str> {
+        self.project_menu_state.marks.get(p).map(|m| m.0.as_str())
     }
     pub fn tree_tint(&self, path: &Path) -> Option<u32> {
         let marks = &self.project_menu_state.marks;
@@ -107,7 +119,7 @@ impl App {
                 ],
             ),
             sep(),
-            item("Cut", "project.cut").key("Ctrl+X").enabled(!root),
+            item("Cut", "project.cut").icon(CUT).key("Ctrl+X").enabled(!root),
             item("Copy", "project.copy").icon(icons::COPY).key("Ctrl+C").enabled(!root),
             sub(
                 "Copy Path/Reference…",
@@ -118,7 +130,7 @@ impl App {
                     item("Path From Source Root", "project.source"),
                 ],
             ),
-            at("Paste", "project.paste").key("Ctrl+V").enabled(self.tree_clipboard.is_some()),
+            at("Paste", "project.paste").icon(icons::DB_PASTE).key("Ctrl+V").enabled(self.tree_clipboard.is_some()),
             sep(),
         ];
         if one && files {
@@ -189,9 +201,9 @@ impl App {
                 },
                 "project.bookmark",
             )
-            .icon(icons::TW_BOOKMARKS),
+            .icon(BOOKMARK),
             sep(),
-            item("Send to Agent", "project.agent"),
+            item("Send to Agent", "project.agent").icon(AGENT),
             sep(),
         ]);
         if files {
@@ -243,6 +255,7 @@ impl App {
                     },
                     "project.compare",
                 )
+                .icon(DIFF)
                 .key("Ctrl+D"),
             ]);
         }
@@ -272,9 +285,6 @@ impl App {
                     .collect(),
             ));
         }
-        v.push(
-            m("File Nesting", Action::Cmd("tree.nest")).checked(crate::state::get("tree.nest").as_deref() == Some("1")),
-        );
         v
     }
 
@@ -293,13 +303,13 @@ impl App {
         let paths = if single {vec![p.clone()]}else{self.targets(&p)};
         let selected = top(paths.clone());
         match c {
-            "project.find" => {
+            "project.find" | "project.replace" => {
                 self.find_scope = Some(if selected.len() == 1 && p.is_file() {
                     vec![p.parent().unwrap_or(&root).into()]
                 } else {
                     selected
                 });
-                self.show_tool(Tool::Find);
+                self.open_find_in_files(c == "project.replace");
             }
             "project.xml" | "project.js" | "project.json" | "project.html" | "project.css" => {
                 self.open_dialog(Box::new(InputDialog::new("New File", "Name:", "", move |a, s| {
@@ -621,19 +631,6 @@ impl App {
                 }
             }
             "project.format" => self.batch(selected, None),
-            "project.replace" => self.open_dialog(Box::new(InputDialog::new(
-                "Replace in Files",
-                "Find (literal, case sensitive):",
-                "",
-                move |a, from| {
-                    if from.is_empty() {
-                        return;
-                    }
-                    a.open_dialog(Box::new(InputDialog::new("Replace in Files", "Replace with:", "", move |a, to| {
-                        a.batch(selected, Some((from, to)))
-                    })));
-                },
-            ))),
             _ => {}
         }
     }

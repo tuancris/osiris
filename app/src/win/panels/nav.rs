@@ -47,6 +47,7 @@ struct Row {
     line: usize,
     col: usize,
     utf16: bool,
+    match_len: usize,
     label: String,
     suffix: String,
     depth: usize,
@@ -101,7 +102,8 @@ pub(crate) struct Nav {
     fields: [TextField; 2],
     field: usize,
     options: [bool; 3],
-    scope: Option<Vec<PathBuf>>,
+    scope: search::Query,
+    preset: Option<search::Query>,
     results: Option<search::Session>,
     todos: Option<todo::Scan>,
     analysis: Option<Analysis>,
@@ -123,6 +125,19 @@ fn rel(a: &App, p: &Path) -> String {
     search::rel_path(a.project.as_deref().unwrap_or(Path::new("")), p)
 }
 impl Nav {
+    /// Shows the results of a Find in Files query when the tool window opens.
+    pub(crate) fn preset(&mut self, q: search::Query) {
+        self.fields = [TextField::new(&q.pattern).placeholder("Find in Files"), TextField::new(&q.mask).placeholder("File mask")];
+        self.options = [q.case_sensitive, q.whole_word, q.regex];
+        self.preset = Some(q);
+    }
+    fn find_query(&self) -> search::Query {
+        let mut q = self.scope.clone();
+        q.pattern.clone_from(&self.fields[0].text);
+        q.mask.clone_from(&self.fields[1].text);
+        [q.case_sensitive, q.whole_word, q.regex] = self.options;
+        q
+    }
     fn marks(&mut self, a: &mut App) {
         let Some(root) = &a.project else { return };
         if !self.loaded {
@@ -156,10 +171,7 @@ impl Nav {
                     self.status = "No search results".into();
                     return;
                 }
-                let mut q = search::Query::literal(&self.fields[0].text);
-                [q.case_sensitive, q.whole_word, q.regex] = self.options;
-                q.mask = self.fields[1].text.clone();
-                q.files = self.scope.clone(); q.excluded=a.excluded_dirs();
+                let q = self.find_query();
                 match search::Session::start(&root, q, buffers(a), a.notify()) {
                     Ok(s) => self.results = Some(s),
                     Err(e) => self.status = e,
@@ -240,6 +252,9 @@ impl Nav {
             return;
         }
         a.goto(&r.path, r.line, if r.utf16 { 0 } else { r.col });
+        if r.match_len > 0 && let Some(d) = a.doc_mut().filter(|d| d.doc.path.as_ref() == Some(&r.path)) {
+            d.doc.caret = (d.doc.anchor + r.match_len).min(d.doc.rope.len_chars());
+        }
         if r.utf16 {
             if let Some(d) = a.doc_mut().filter(|d| d.doc.path.as_ref() == Some(&r.path)) {
                 let p = lsp::from_lsp(&d.doc.rope, r.line as u32, r.col as u32);
@@ -262,7 +277,11 @@ impl Panel for Nav {
     }
     fn opened(&mut self, a: &mut App) {
         if self.tool == Some(Tool::Find) {
-            self.scope = a.find_scope.take();
+            self.scope = self.preset.take().unwrap_or_else(|| search::Query {
+                files: a.find_scope.take(),
+                excluded: a.excluded_dirs(),
+                ..Default::default()
+            });
             self.field = 0;
             if self.fields[0].text.is_empty() {
                 self.fields[0] = TextField::new("").placeholder("Find in Files");
@@ -326,7 +345,13 @@ impl Panel for Nav {
             return format!(
                 "{}  {}",
                 s.summary(),
-                self.scope.as_deref().map(|ps| ps.iter().map(|p|p.display().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+                match (&self.scope.dir, &self.scope.files, self.scope.tests) {
+                    (Some(dir), _, _) => dir.display().to_string(),
+                    (_, Some(files), _) => format!("{} scoped files", files.len()),
+                    (_, _, 1) => "Production files".into(),
+                    (_, _, 2) => "Test files".into(),
+                    _ => String::new(),
+                }
             );
         }
         if self.rows.is_empty() { String::new() } else { self.rows.len().to_string() }
@@ -344,6 +369,7 @@ impl Panel for Nav {
                     for l in &f.lines {
                         self.rows.push(Row {
                             suffix: format!("{}:{}", f.rel, l.line + 1),
+                            match_len: l.match_len,
                             ..Row::at(&f.path, l.line, l.col, l.text.trim())
                         });
                     }
@@ -485,7 +511,7 @@ impl Panel for Nav {
             for (i, l) in ["Match case", "Words", "Regex"].iter().enumerate() {
                 x += a.ui_checkbox(x, b.y + 33., l, self.options[i], hit(i as u32 + 3)) + 10.;
             }
-            if self.scope.is_some() {
+            if self.scope.files.is_some() || self.scope.dir.is_some() || self.scope.tests != 0 {
                 a.ui_button(R::new(x, b.y + 33., 120., 24.), "Whole project", false, true, hit(6));
             }
             b.y += 60.;
@@ -538,10 +564,14 @@ impl Panel for Nav {
             2 => self.refresh(a),
             3..=5 => {
                 let i = id as usize - 3;
-                self.options[i] = !self.options[i]
+                self.options[i] = !self.options[i];
+                self.refresh(a)
             }
             6 => {
-                self.scope = None;
+                self.scope.files = None;
+                self.scope.dir = None;
+                self.scope.tests = 0;
+                self.scope.excluded = a.excluded_dirs();
                 self.refresh(a)
             }
             _ => {}
@@ -554,7 +584,9 @@ impl Panel for Nav {
         let find = self.tool == Some(Tool::Find);
         match VIRTUAL_KEY(vk) {
             VK_TAB if find => self.field = 1 - self.field,
-            VK_RETURN if find => self.refresh(a),
+            VK_RETURN if find && (self.rows.is_empty() || self.results.as_ref().is_none_or(|s| s.query != self.find_query())) => {
+                self.refresh(a)
+            }
             VK_RETURN => self.open(a, self.selected),
             VK_DOWN | VK_UP => {
                 self.selected = if VIRTUAL_KEY(vk) == VK_UP {
@@ -601,6 +633,24 @@ mod tests {
         assert!(r.groups.iter().any(|g| g.fragments.iter().any(|f| f.rel_path == "first.py")
             && g.fragments.iter().any(|f| f.rel_path == "second.py")));
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn pinned_query_keeps_directory_and_filters() {
+        let mut nav = Nav::default();
+        let q = search::Query {
+            pattern: "foo".into(),
+            mask: "*.rs".into(),
+            dir: Some("build/src".into()),
+            excluded: vec!["vendor".into()],
+            context: 1,
+            case_sensitive: true,
+            ..Default::default()
+        };
+        nav.preset(q.clone());
+        nav.scope = nav.preset.take().unwrap();
+        assert_eq!(nav.find_query(), q);
+        nav.fields[0].text = "bar".into();
+        assert_eq!(nav.find_query(), search::Query { pattern: "bar".into(), ..q });
     }
     #[test]
     fn character_offsets_and_outline() {

@@ -19,6 +19,7 @@ ide-language.workspace = true
 ide-run.workspace = true
 ide-workspace.workspace = true
 ide-remote.workspace = true
+ide-scaffold.workspace = true
 ide-tools.workspace = true
 sha2 = "0.10"
 ropey.workspace = true

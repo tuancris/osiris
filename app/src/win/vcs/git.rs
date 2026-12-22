@@ -15,8 +15,8 @@ fn exe() -> String {
     crate::state::get("git.path").filter(|s| !s.is_empty()).unwrap_or_else(|| "git".into())
 }
 
-/// Runs `git` in `dir` with extra environment and optional standard input.
-pub fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<&str>) -> Res<String> {
+/// A `git` process in `dir`, without prompts or a console window.
+pub fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(exe());
     cmd.current_dir(dir)
         .creation_flags(0x08000000)
@@ -27,24 +27,68 @@ pub fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<&
         .args((!args.starts_with(&["stash", "push"])).then_some("--literal-pathspecs"))
         .arg("-c")
         .arg("core.quotepath=false")
-        .args(args)
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .args(args);
+    cmd
+}
+
+/// Runs `git` and returns whether it succeeded with its raw standard output and error.
+pub fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res<(bool, Vec<u8>, String)> {
+    let mut cmd = command(dir, args);
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (k, v) in env {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().map_err(|e| format!("Cannot run git: {e}"))?;
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = stdin.write_all(text.as_bytes());
-    }
+    // Written on its own thread: git may answer before it has read everything.
+    let writer = child.stdin.take().zip(input.map(<[u8]>::to_vec)).map(|(mut stdin, text)| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&text);
+        })
+    });
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let msg = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { err };
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    Ok((out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).trim().to_string()))
+}
+
+/// Runs `git` in `dir` with extra environment and optional standard input.
+pub fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<&str>) -> Res<String> {
+    let (ok, out, err) = git_raw(dir, args, env, input.map(str::as_bytes))?;
+    if !ok {
+        let msg = if err.is_empty() { String::from_utf8_lossy(&out).trim().to_string() } else { err };
         return Err(if msg.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { msg });
     }
-    String::from_utf8(out.stdout).map_err(|_| "Git output is not UTF-8".into())
+    String::from_utf8(out).map_err(|_| "Git output is not UTF-8".into())
+}
+
+/// The contents of many objects (`rev:path`) from one process; None for a missing one.
+pub fn blobs(root: &Path, specs: &[String]) -> Res<Vec<Option<Vec<u8>>>> {
+    if specs.is_empty() {
+        return Ok(vec![]);
+    }
+    let input: String = specs.iter().map(|s| format!("{s}\n")).collect();
+    let (ok, out, err) = git_raw(root, &["cat-file", "--batch"], &[], Some(input.as_bytes()))?;
+    if !ok {
+        return Err(err);
+    }
+    let mut res = Vec::new();
+    let mut p = 0;
+    while res.len() < specs.len() && p < out.len() {
+        let end = out[p..].iter().position(|b| *b == b'\n').map_or(out.len(), |n| p + n);
+        let head = String::from_utf8_lossy(&out[p..end]).into_owned();
+        p = end + 1;
+        let mut f = head.rsplit(' ');
+        match (f.next().and_then(|n| n.parse::<usize>().ok()), f.next()) {
+            (Some(n), Some("blob" | "commit" | "tree" | "tag")) => {
+                res.push(Some(out[p.min(out.len())..(p + n).min(out.len())].to_vec()));
+                p += n + 1;
+            }
+            _ => res.push(None),
+        }
+    }
+    res.resize(specs.len(), None);
+    Ok(res)
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Res<String> {

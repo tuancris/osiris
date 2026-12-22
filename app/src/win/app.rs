@@ -82,17 +82,26 @@ pub enum Hit {
     ProjExpand,
     ProjCollapse,
     PanelHide(Tool),
+    /// The ⋮ button and the empty part of a tool window's header.
+    ToolOptions(Tool),
+    ToolHeader(Tool),
     TreeRow(usize),
     TreeArea,
+    /// The name field of a row being renamed.
+    TreeEdit,
     OtherPane(usize),
     SearchTab(usize),
     DebugButton(usize),
-    DebugSession(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunDebug,RunStep(bool),RunMore,RunWidgetMore,RunPage(usize),
+    DebugSession(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunDebug,RunStep(bool),RunMore,RunBar(u8),RunWidgetMore,RunPage(usize),
     Tab(usize),
     TabClose(usize),
     EditorText,
     EditorVScroll,
     ConsoleVScroll,
+    /// The console find bar: 0 field, 1-3 options, 4 previous, 5 next, 6 close.
+    ConsoleFind(u8),
+    /// Folds or unfolds a long command line.
+    ConsoleFold,
     /// The Project tree scrollbar track: dragging the thumb scrolls the tree.
     TreeVScroll,
     BottomRerun,
@@ -108,6 +117,9 @@ pub enum Hit {
     StatusSep,
     StatusEnc,
     StatusIndent,
+    /// Editor furniture (`chrome.rs`): tab-strip buttons, inspections, status items.
+    Chrome(u32),
+    Gutter,
     PopupRow(usize),
     DebugThread,DebugFrame(usize),
     DebugVar(usize),
@@ -169,6 +181,7 @@ pub enum Drag {
     DialogFrame { edges: u8, x0: f32, y0: f32, r0: R },
     ConsoleThumb { grab: f32 },
     TreeThumb { grab: f32 },
+    TreeMove { x0: f32, y0: f32 },
     ConsoleSelect,
     VThumb { y0: f32, s0: f32 },
 }
@@ -276,6 +289,11 @@ pub struct App {
     pub panels: HashMap<Tool, Box<dyn Panel>>,
     pub menu: Option<Menu>,
     pub dialog: Option<Box<dyn Dialog>>,
+    pub dlg: super::dialog_focus::State,
+    /// Dialogs under `dialog`, with their geometry; `dialog_child` is one being opened.
+    pub dialog_stack: Vec<(Box<dyn Dialog>, Option<R>)>,
+    pub dialog_child: Option<Box<dyn Dialog>>,
+    pub prelaunch: Option<super::beforelaunch::Pending>,
     pub focus_before_dialog: Option<Focus>,
     /// Where the user moved/resized the open dialog; `None` = centred at its preferred size.
     pub dialog_rect: Option<R>,
@@ -312,6 +330,8 @@ pub struct App {
     pub console_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub tree_thumb: (f32, f32, f32), // top, height, maximum scroll
     pub console_scroll: f32,
+    pub con: super::console_view::ConsoleUi,
+    pub proj: super::project_view::ProjectUi,
     pub console_follow: bool,
     pub console_view: Option<super::console_sel::ConsoleView>,
     pub console_sel: Option<super::console_sel::ConsoleSel>,
@@ -371,10 +391,14 @@ impl App {
             project_w: 240.0,
             right_w: crate::state::get("right_w").and_then(|v| v.parse().ok()).unwrap_or(360.0),
             bottom_h: 280.0,
-            stripe_extra: crate::state::get("stripe_extra").map(|v| v.split(',').filter_map(Tool::from_key).collect()).unwrap_or_default(),
+            stripe_extra: {super::tool_chrome::load_anchors();crate::state::get("stripe_extra").map(|v| v.split(',').filter_map(Tool::from_key).collect()).unwrap_or_default()},
             panels: HashMap::new(),
             menu: None,
             dialog: None,
+            dlg: Default::default(),
+            dialog_stack: vec![],
+            dialog_child: None,
+            prelaunch: None,
             focus_before_dialog: None,
             dialog_rect: None,
             pending_action: None,
@@ -397,6 +421,8 @@ impl App {
             console_thumb: (0., 0., 0.),
             tree_thumb: (0., 0., 0.),
             console_scroll: 0.0,
+            con: Default::default(),
+            proj: Default::default(),
             console_follow: true,
             console_view: None,
             console_sel: None,
@@ -493,7 +519,7 @@ impl App {
             super::agents::hub::shutdown();
         }
         self.project = Some(dir.clone());
-        self.tree_clipboard=None;
+        self.tree_clipboard=None;self.proj=Default::default();self.con=Default::default();
         self.load_tree_marks();
         crate::state::load_options(Some(&dir));
         self.apply_editor_font();
@@ -544,6 +570,7 @@ impl App {
     pub fn refresh_rows(&mut self) {
         self.tree_anchor = None;
         self.rows = self.tree.as_ref().map(|t| t.rows()).unwrap_or_default();
+        self.filter_tree_rows();
         if self.tree_sel >= self.rows.len() {
             self.tree_sel = self.rows.len().saturating_sub(1);
         }
@@ -988,8 +1015,15 @@ impl App {
         tail.reverse();
         if !tail.is_empty(){
             let title=if tail.len()<c.lines.len(){format!("{} (tail)",c.title)}else{c.title.clone()};
-            self.past_runs.insert(0,(title,Arc::new(tail)));
-            self.past_runs.truncate(3);
+            let old=Arc::as_ptr(&self.runner.console) as *const u8 as usize;
+            let tail=Arc::new(tail);let id=Arc::as_ptr(&tail) as *const u8 as usize;
+            // The saved log takes the tab's place and pin; pinned logs are never dropped.
+            for o in self.con.order.iter_mut().filter(|o|**o==old){*o=id;}
+            if self.con.pinned.remove(&old){self.con.pinned.insert(id);}
+            drop(c);
+            self.past_runs.insert(0,(title,tail));
+            let mut n=0;let pinned=&self.con.pinned;
+            self.past_runs.retain(|(_,l)|pinned.contains(&(Arc::as_ptr(l) as *const u8 as usize))||{n+=1;n<=3});
         }
     }
     pub fn show_history(&mut self){
@@ -1327,7 +1361,7 @@ fn persist_previous(d:&OpenDoc){
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     std::thread::spawn(move||write_revision(&dir,&rope,now));
 }
-fn write_revision(dir:&std::path::Path,rope:&ropey::Rope,now:std::time::Duration){
+pub(super) fn write_revision(dir:&std::path::Path,rope:&ropey::Rope,now:std::time::Duration){
     if std::fs::create_dir_all(dir).is_err(){return}
     let path=dir.join(format!("{}.rev",now.as_nanos()));
     let tmp=path.with_extension(format!("{}.tmp",std::process::id()));

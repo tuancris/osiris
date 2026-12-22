@@ -316,7 +316,7 @@ pub fn poll(a: &mut App) {
 
 // ------------------------------------------------------------------ settings helpers
 
-fn set_global(a: &mut App, key: &str, value: serde_json::Value, apply: impl FnOnce(&mut ide_core::settings::Settings)) {
+pub(crate) fn set_global(a: &mut App, key: &str, value: serde_json::Value, apply: impl FnOnce(&mut ide_core::settings::Settings)) {
     let store = SettingsStore::load(&settings::form::config_dir(), a.project.as_deref());
     match store.set(SettingsScope::Global, key, value) {
         Ok(s) => crate::state::install_options(s),

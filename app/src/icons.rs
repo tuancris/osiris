@@ -97,6 +97,29 @@ pub const ARROW_DOWN: Icon = icon!("expui/general/down");
 pub const SCROLL_TO_END: Icon = icon!("expui/general/scrollDown");
 pub const CHEVRON_UP: Icon = icon!("expui/general/chevronUp");
 pub const CHEVRON_LEFT: Icon = icon!("expui/general/chevronLeft");
+pub const SEARCH_HISTORY: Icon = icon!("expui/inline/searchHistory");
+pub const MATCH_CASE: Icon = icon!("expui/inline/matchCase");
+pub const EXACT_WORDS: Icon = icon!("expui/inline/exactWords");
+pub const REGEX: Icon = icon!("expui/inline/regex");
+pub const NEW_LINE: Icon = icon!("expui/inline/newLine");
+pub const PRESERVE_CASE: Icon = icon!("expui/inline/preserveCase");
+pub const PIN: Icon = icon!("expui/general/pin");
+pub const OPEN_IN_TOOL: Icon = icon!("expui/general/openInToolWindow");
+pub const PREVIEW_PANE: Icon = icon!("expui/general/previewHorizontally");
+pub const SPLIT_RIGHT: Icon = icon!("expui/general/splitVertically");
+pub const SPLIT_DOWN: Icon = icon!("expui/general/splitHorizontally");
+pub const INTENTION: Icon = icon!("expui/codeInsight/intentionBulb");
+pub const BOOKMARK: Icon = icon!("expui/bookmarks/bookmark");
+pub const N_CLASS: Icon = icon!("expui/nodes/class");
+pub const N_METHOD: Icon = icon!("expui/nodes/method");
+pub const N_FUNCTION: Icon = icon!("expui/nodes/function");
+pub const N_FIELD: Icon = icon!("expui/nodes/field");
+pub const N_PROPERTY: Icon = icon!("expui/nodes/property");
+pub const N_VARIABLE: Icon = icon!("expui/nodes/variable");
+pub const N_CONSTANT: Icon = icon!("expui/nodes/constant");
+pub const N_ENUM: Icon = icon!("expui/nodes/enum");
+pub const N_INTERFACE: Icon = icon!("expui/nodes/interface");
+pub const N_TYPE: Icon = icon!("expui/nodes/type");
 pub const UPDATE_AVAILABLE: Icon = icon!("osiris/general/updateAvailable", light_only);
 pub const DOWNLOAD: Icon = icon!("osiris/general/download", light_only);
 pub const RUN_ALL: Icon = icon!("expui/actions/runAll");
@@ -212,5 +235,53 @@ pub fn run_type(name: &str) -> Icon {
         "chrome" => icon!("osiris/browsers/chrome", light_only),
         "flutter" => icon!("osiris/brands/flutter", light_only),
         _ => RUN,
+    }
+}
+
+/// Icon of a New Project generator (`project-python`, `folder`), OpenIDEA's brand icons.
+pub fn generator(name: &str) -> Icon {
+    match name.trim_start_matches("project-") {
+        "angular" => icon!("osiris/brands/angular", light_only),
+        "astro" => icon!("osiris/brands/astro", light_only),
+        "cpp" => icon!("osiris/brands/cpp", light_only),
+        "dart" => icon!("osiris/brands/dart", light_only),
+        "django" => icon!("osiris/brands/django", light_only),
+        "dotnet" => icon!("osiris/brands/dotnet"),
+        "electron" => icon!("osiris/brands/electron", light_only),
+        "elixir" => icon!("osiris/brands/elixir", light_only),
+        "expo" => icon!("osiris/brands/expo", light_only),
+        "express" => icon!("osiris/brands/express", light_only),
+        "fastapi" => icon!("osiris/brands/fastapi", light_only),
+        "flask" => icon!("osiris/brands/flask", light_only),
+        "flutter" => icon!("osiris/brands/flutter", light_only),
+        "go" => icon!("osiris/brands/go", light_only),
+        "haskell" => icon!("osiris/brands/haskell", light_only),
+        "html" => icon!("osiris/brands/html", light_only),
+        "java" => icon!("osiris/brands/java", light_only),
+        "kotlin" => icon!("osiris/brands/kotlin", light_only),
+        "ktor" => icon!("osiris/brands/ktor", light_only),
+        "laravel" => icon!("osiris/brands/laravel", light_only),
+        "nestjs" => icon!("osiris/brands/nestjs", light_only),
+        "nextjs" => icon!("osiris/brands/nextjs", light_only),
+        "node" => icon!("osiris/brands/node", light_only),
+        "nuxt" => icon!("osiris/brands/nuxt", light_only),
+        "odin" => icon!("osiris/brands/odin", light_only),
+        "phoenix" => icon!("osiris/brands/phoenix", light_only),
+        "php" => icon!("osiris/brands/php", light_only),
+        "python" => icon!("osiris/brands/python", light_only),
+        "quarkus" => icon!("osiris/brands/quarkus", light_only),
+        "rails" => icon!("osiris/brands/rails", light_only),
+        "ruby" => icon!("osiris/brands/ruby", light_only),
+        "rust" => icon!("osiris/brands/rust", light_only),
+        "scala" => icon!("osiris/brands/scala", light_only),
+        "spring-boot" => icon!("osiris/brands/spring-boot", light_only),
+        "sveltekit" => icon!("osiris/brands/sveltekit", light_only),
+        "swift" => icon!("osiris/brands/swift", light_only),
+        "symfony" => icon!("osiris/brands/symfony", light_only),
+        "vite" => icon!("osiris/brands/vite", light_only),
+        "vue" => icon!("osiris/brands/vue", light_only),
+        "zig" => icon!("osiris/brands/zig", light_only),
+        "plugin" => icon!("expui/nodes/plugin"),
+        _ => FOLDER,
     }
 }

@@ -156,4 +156,22 @@ end"),
         assert_eq!(at(2, col("/>")), Some(K::Tag), "/>");
         assert_eq!(at(2, col("&amp;")), Some(K::String), "entity");
     }
+
+    /// Colours of every `OSIRIS_HL_DIR/sample.*` as `line, start, end, rrggbb` rows, for a diff
+    /// against OpenIDEA's rendered tokens (`app/tools/hl_diff.py`).
+    #[test]
+    #[ignore = "writes OSIRIS_HL_DIR/../osiris-hl.json"]
+    fn dump_colours() {
+        let dir = std::path::PathBuf::from(std::env::var_os("OSIRIS_HL_DIR").expect("OSIRIS_HL_DIR"));
+        let mut out = serde_json::Map::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let h = Highlights::compute(&languages().detect(&e.path(), text.lines().next()), &Rope::from_str(&text), 1);
+            let rows: Vec<_> = h.lines.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |s| {
+                serde_json::json!([l, s.start, s.end, format!("{:06x}", crate::theme::Theme::DARK.syntax(s.kind) >> 8), format!("{:?}", s.kind)])
+            })).collect();
+            out.insert(e.file_name().to_string_lossy().into_owned(), rows.into());
+        }
+        std::fs::write(dir.join("../osiris-hl.json"), serde_json::Value::Object(out).to_string()).unwrap();
+    }
 }

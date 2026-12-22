@@ -1,6 +1,7 @@
 //! Platform-independent workbench model shared by the Win32 and AppKit front ends.
 
 pub mod adapters;
+pub mod bp;
 pub mod dap;
 pub mod editor;
 pub mod lsp;

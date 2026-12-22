@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use super::app::{Anchor, App, Focus, Hit, Tool};
 use super::gfx::{Align, Font, R, wide};
 use crate::icons;
-use crate::model::run::Stream;
 
 /// Debug tool window toolbar: label and command, as in OpenIDEA's DebugToolWindow.
 pub const DEBUG_BUTTONS: [(&str, &str); 7] = [
@@ -23,6 +22,8 @@ pub const TITLE_H: f32 = 40.0;
 pub const STATUS_H: f32 = 32.0;
 pub const STRIPE_W: f32 = 40.0;
 pub const GAP: f32 = 6.0;
+/// Space between the title / status bar and the islands.
+pub const EDGE: f32 = 3.0;
 pub const RADIUS: f32 = 10.0;
 pub const HEADER_H: f32 = 41.0;
 pub const TABS_H: f32 = 40.0;
@@ -117,8 +118,8 @@ impl App {
         let sw = if self.stripes_visible() { STRIPE_W } else { GAP };
         let x0 = sw;
         let x1 = self.width - sw;
-        let y0 = TITLE_H + if self.top_navigation(){STATUS_H}else{0.};
-        let mut y1 = self.height - if self.status_visible() { STATUS_H } else { GAP };
+        let y0 = TITLE_H + EDGE + if self.top_navigation(){STATUS_H}else{0.};
+        let mut y1 = self.height - if self.status_visible() { STATUS_H + EDGE } else { GAP };
         let mut bottom = None;
         if self.bottom_tool.is_some() {
             let h = self.bottom_h.clamp(90.0, (y1 - y0 - 120.0).max(90.0));
@@ -265,7 +266,7 @@ impl App {
         // Project widget: badge, name, chevron.
         let name = self.project_label();
         let tw = self.gfx.measure(&name, Font::Ui13);
-        let pw = 10.0 + 20.0 + 6.0 + tw + 6.0 + 12.0 + 6.0;
+        let pw = 10.0 + 20.0 + 6.0 + tw + 2.0 + 16.0 + 6.0;
         let pr = R::new(x, by, pw, 30.0);
         self.button_bg(pr, Hit::ProjectWidget, 6.0);
         let (c1, _) = match &self.project { Some(root) => project_tint_color(root, &name), None => project_color(&name) };
@@ -280,12 +281,16 @@ impl App {
         let tb = |k: &str| toolbar && crate::state::get(&format!("toolbar.{k}")).as_deref() != Some("0");
         if let Some(branch) = self.branch.clone().filter(|_| tb("vcs")) {
             let tw = self.gfx.measure(&branch, Font::Ui13);
-            let bw = 10.0 + 16.0 + 6.0 + tw + 6.0 + 12.0 + 6.0;
+            let sync = self.sync_counts();
+            let sw = 14.0 * [sync.0, sync.1].iter().filter(|n| **n > 0).count() as f32;
+            let sw = if sw > 0.0 { sw + 4.0 } else { 0.0 };
+            let bw = 10.0 + 16.0 + 6.0 + tw + 2.0 + sw + 16.0 + 6.0;
             let br = R::new(x, by, bw, 30.0);
             self.button_bg(br, Hit::Branch, 6.0);
             self.gfx.icon(icons::BRANCH, dark, x + 10.0, by + 7.0, 16.0);
             self.gfx.text(&branch, R::new(x + 32.0, by, tw + 2.0, 30.0), Font::Ui13, t.fg_strong, Align::Left);
-            self.gfx.icon(icons::CHEVRON_DOWN, dark, x + 32.0 + tw + 2.0, by + 7.0, 16.0);
+            self.paint_sync(x + 32.0 + tw + 6.0, by + 9.0, sync);
+            self.gfx.icon(icons::CHEVRON_DOWN, dark, x + 32.0 + tw + 2.0 + sw, by + 7.0, 16.0);
             self.hit(br, Hit::Branch);
         }
 
@@ -328,17 +333,17 @@ impl App {
             // New Task with the selected agent, and ▾ to choose another.
             let label = "New Task";
             let lw = self.gfx.measure(label, Font::Ui13);
-            let cw = 22.0;
-            let mw = 8.0 + 16.0 + 6.0 + lw + 8.0;
-            rx -= 10.0 + mw + cw;
+            let cw = 24.0;
+            let mw = 10.0 + 20.0 + 6.0 + lw + 6.0;
+            rx -= 10.0 + mw + 5.0 + cw;
             let main = R::new(rx, by, mw, 30.0);
-            let chev = R::new(rx + mw, by, cw, 30.0);
+            let chev = R::new(rx + mw + 5.0, by, cw, 30.0);
             self.button_bg(main, Hit::NewTask, 6.0);
             self.button_bg(chev, Hit::NewTaskMenu, 6.0);
-            self.gfx.icon(super::agents::provider_icon(&super::agents::selected_provider()), dark, rx + 8.0, by + 7.0, 16.0);
-            self.gfx.text(label, R::new(rx + 30.0, by, lw + 2.0, 30.0), Font::Ui13, t.fg_strong, Align::Left);
-            self.gfx.fill(R::new(chev.x, by + 8.0, 1.0, 14.0), t.border_popup);
-            self.gfx.icon(icons::CHEVRON_DOWN, dark, chev.x + 3.0, by + 7.0, 16.0);
+            self.gfx.icon(super::agents::provider_icon(&super::agents::selected_provider()), dark, rx + 10.0, by + 5.0, 20.0);
+            self.gfx.text(label, R::new(rx + 36.0, by, lw + 2.0, 30.0), Font::Ui13, t.fg_strong, Align::Left);
+            self.gfx.fill(R::new(chev.x - 3.0, by + 7.0, 1.0, 16.0), t.border_popup);
+            self.gfx.icon(icons::CHEVRON_DOWN, dark, chev.x + 4.0, by + 7.0, 16.0);
             self.hit(main, Hit::NewTask);
             self.hit(chev, Hit::NewTaskMenu);
         }
@@ -349,46 +354,51 @@ impl App {
         let widget=self.run_widget();
         let title=widget.as_ref().map(|w|w.0.clone()).unwrap_or_else(||self.run_title());
         let running=self.run_live(&title);
+        // The running name decides Stop/Rerun; with nothing selected the widget says "Current File".
+        let title=if widget.is_some(){title}else{"Current File".into()};
         // RunWidget.tsx: Run + Debug (or Rerun while running), Stop while running, then More Actions.
-        rx -= 34.;
+        // Buttons keep the toolbar's 40px pitch (20px icons in 30px buttons).
+        rx -= 22. + 30.;
         let mr = R::new(rx, by, 30., 30.);
         self.button_bg(mr, Hit::RunWidgetMore, 6.);
-        self.gfx.icon(icons::MORE_V, dark, rx+7., by+7., 16.);
+        self.gfx.icon(icons::MORE_V, dark, rx + 5., by + 5., 20.);
         self.hit(mr, Hit::RunWidgetMore);
+        rx -= 40.;
+        let second = R::new(rx, by, 30., 30.);
         if running {
-            rx -= 36.;
-            let st=R::new(rx,by,30.,30.);
-            self.gfx.fill_round(st,6.,t.danger);
-            self.gfx.stroke_round(R::new(rx+8.5,by+8.5,13.,13.),2.,0xffffffff,1.4);
-            self.hit(st,Hit::Stop);
+            self.gfx.fill_round(second, 6., t.danger);
+            self.gfx.stroke_round(R::new(rx + 9.5, by + 9.5, 11., 11.), 2., 0xffffffff, 1.4);
+            self.hit(second, Hit::Stop);
         } else {
-            rx -= 36.;
-            let dr = R::new(rx, by, 30., 30.);
-            self.button_bg(dr, Hit::Debug, 6.);
-            self.gfx.icon(icons::DEBUG, dark, rx+7.,by+7.,16.);
-            self.hit(dr,Hit::Debug);
+            self.button_bg(second, Hit::Debug, 6.);
+            self.gfx.icon(icons::DEBUG, dark, rx + 5., by + 5., 20.);
+            self.hit(second, Hit::Debug);
         }
-        rx -= 36.;
-        let rr=R::new(rx,by,30.,30.);
+        rx -= 40.;
+        let rr = R::new(rx, by, 30., 30.);
         if running {
-            self.gfx.fill_round(rr,6.,t.success);
+            self.gfx.fill_round(rr, 6., t.success);
             let rerun=icons::Icon{light:br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"><path d="M13 1v4H9M13 5A5.6 5.6 0 1 0 7 13.5M9.5 8.5v7l6-3.5z"/></svg>"##,dark:None};
-            self.gfx.icon(rerun,dark,rx+7.,by+7.,16.);
+            self.gfx.icon(rerun, dark, rx + 7., by + 7., 16.);
         } else {
-            self.button_bg(rr,Hit::Run,6.);
-            self.gfx.icon(icons::RUN,dark,rx+7.,by+7.,16.);
+            self.button_bg(rr, Hit::Run, 6.);
+            self.gfx.icon(icons::RUN, dark, rx + 5., by + 5., 20.);
         }
-        self.hit(rr,Hit::Run);
+        self.hit(rr, Hit::Run);
+        // A configuration shows its type icon; "Current File" is text only, as in PyCharm.
+        let icon = widget.map(|w| w.1);
+        let lead = if icon.is_some() { 32.0 } else { 10.0 };
         let tw = self.gfx.measure(&title, Font::Ui13).min(220.0);
-        let cw = 10.0 + 16.0 + 6.0 + tw + 6.0 + 12.0 + 6.0;
-        rx -= 10.0 + cw;
+        let cw = lead + tw + 2.0 + 16.0 + 6.0;
+        rx -= 4.0 + cw;
         let cr = R::new(rx, by, cw, 30.0);
         self.button_bg(cr, Hit::RunConfig, 6.0);
-        let ic = self.doc().and_then(|d| d.doc.path.as_ref()).map(|p| icons::for_file(&p.file_name().unwrap_or_default().to_string_lossy())).unwrap_or(icons::FT_TEXT);
-        self.gfx.icon(widget.map(|w|w.1).unwrap_or(ic), dark, rx + 10.0, by + 7.0, 16.0);
-        self.gfx.text(&title, R::new(rx + 32.0, by, tw + 2.0, 30.0), Font::Ui13, t.fg_strong, Align::Left);
-        self.gfx.icon(icons::CHEVRON_DOWN, dark, rx + 32.0 + tw + 2.0, by + 7.0, 16.0);
-        if running { self.gfx.fill_round(R::new(rx+21.,by+5.,7.,7.),3.5,t.success); }
+        if let Some(ic) = icon {
+            self.gfx.icon(ic, dark, rx + 10.0, by + 7.0, 16.0);
+            if running { self.gfx.fill_round(R::new(rx + 21., by + 5., 7., 7.), 3.5, t.success); }
+        }
+        self.gfx.text(&title, R::new(rx + lead, by, tw + 2.0, 30.0), Font::Ui13, t.fg_strong, Align::Left);
+        self.gfx.icon(icons::CHEVRON_DOWN, dark, rx + lead + tw + 2.0, by + 7.0, 16.0);
         self.hit(cr, Hit::RunConfig);
     }
 
@@ -398,7 +408,13 @@ impl App {
         if matches!(t, Tool::Commit | Tool::Git) && self.branch.is_none() {
             return false;
         }
-        t.default_on_stripe() || self.stripe_extra.contains(&t) || self.left_tool == Some(t) || self.right_tool == Some(t) || self.bottom_tool == Some(t)
+        // Run and Debug join the stripe once something was started, as in IDEA.
+        let used = match t {
+            Tool::Run => !self.sessions.is_empty() || !self.runner.console.lock().title.is_empty(),
+            Tool::Debug => self.ide.dap.is_some(),
+            _ => false,
+        };
+        used || t.default_on_stripe() || self.stripe_extra.contains(&t) || self.left_tool == Some(t) || self.right_tool == Some(t) || self.bottom_tool == Some(t)
     }
 
     fn paint_stripes(&mut self) {
@@ -477,40 +493,6 @@ impl App {
 
     // ----------------------------------------------------------- left panel
 
-    pub fn panel_header(&mut self, r: R, tool: Tool, buttons: &[(Hit, icons::Icon)]) {
-        let t = self.theme;
-        let custom = App::has_panel(tool) && self.with_panel(tool, |p, app| p.header(app, tool, r)).unwrap_or(false);
-        if !custom {
-            let title = tool.title();
-            let tw = self.gfx.measure(title, Font::Ui13Bold);
-            // OpenIDEA shows the title chevron only for tool windows with a title menu; Run and Debug have none.
-            if matches!(tool, Tool::Run | Tool::Debug) {
-                self.gfx.text(title, R::new(r.x + 12.0, r.y + 8.5, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-                self.hit(R::new(r.x + 8.0, r.y + 8.5, tw + 8.0, 24.0), Hit::PanelHeader(tool));
-            } else {
-                let tr = R::new(r.x + 8.0, r.y + 8.5, tw + 8.0 + 16.0, 24.0);
-                self.button_bg(tr, Hit::PanelHeader(tool), 4.0);
-                self.gfx.text(title, R::new(tr.x + 4.0, tr.y, tw + 2.0, 24.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-                self.gfx.icon(icons::CHEVRON_DOWN, t.dark, tr.x + 4.0 + tw + 2.0, tr.y + 6.0, 12.0);
-                self.hit(tr, Hit::PanelHeader(tool));
-            }
-        }
-        // Header actions fade in on hover, like the original.
-        let inside = r.contains(self.mouse.0, self.mouse.1) && self.mouse.1 < r.y + HEADER_H;
-        let mut bx = r.r() - 8.0 - 24.0;
-        let mut all: Vec<(Hit, icons::Icon)> = buttons.to_vec();
-        all.push((Hit::PanelHide(tool), icons::HIDE));
-        for (h, ic) in all.into_iter().rev() {
-            let br = R::new(bx, r.y + 8.5, 24.0, 24.0);
-            if inside || self.is_hover(h) {
-                self.button_bg(br, h, 6.0);
-                self.gfx.icon(ic, t.dark, bx + 4.0, br.y + 4.0, 16.0);
-            }
-            self.hit(br, h);
-            bx -= 24.0 + 4.0;
-        }
-    }
-
     fn paint_left_panel(&mut self, r: R) {
         let t = self.theme;
         self.gfx.fill_round(r, RADIUS, t.island);
@@ -519,59 +501,14 @@ impl App {
             self.paint_tool(r, tool);
             return;
         }
-        self.panel_header(r, Tool::Project, &[(Hit::ProjLocate, icons::LOCATE), (Hit::ProjExpand, icons::EXPAND_ALL), (Hit::ProjCollapse, icons::COLLAPSE_ALL)]);
-        let body = R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H - 4.0);
-        self.hit(body, Hit::TreeArea);
-        if self.rows.is_empty() {
-            let br = R::new(body.x + 24.0, body.y + 24.0, body.w - 48.0, 28.0);
-            self.gfx.fill_round(br, 4.0, t.accent);
-            self.gfx.text("Open Project…", br, Font::Ui13, 0xffffffff, Align::Center);
-            self.hit(br, Hit::WelcomeOpen);
-            return;
-        }
-        let row_height=self.project_row_height();
-        let max_scroll = (self.rows.len() as f32 * row_height + 8.0 - body.h).max(0.0);
-        self.tree_scroll = self.tree_scroll.clamp(0.0, max_scroll);
-        self.gfx.clip(body);
-        let first = (self.tree_scroll / row_height) as usize;
-        let visible = (body.h / row_height) as usize + 2;
-        for i in first..(first + visible).min(self.rows.len()) {
-            let y = body.y + 4.0 + i as f32 * row_height - self.tree_scroll;
-            let row_r = R::new(r.x + 6.0, y, r.w - 12.0, row_height);
-            let row = &self.rows[i];
-            if let Some(color)=self.tree_tint(&row.path){self.gfx.fill_round(row_r,4.,color);}
-            if self.tree_range().contains(&i) {
-                let c = if self.focus == Focus::Tree && self.active_window { t.tree_selected } else { t.tree_selected_inactive };
-                self.gfx.fill_round(row_r, 4.0, c);
-            } else if self.is_hover(Hit::TreeRow(i)) {
-                self.gfx.fill_round(row_r, 4.0, t.tree_hover);
-            }
-            let x = r.x + 12.0 + row.depth as f32 * 18.0;
-            if row.is_dir || row.nested {
-                self.gfx.icon(if row.expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, y + (row_height-16.)/2., 16.0);
-            }
-            let ic = if row.depth == 0 { icons::MODULE } else if row.is_dir { icons::FOLDER } else { icons::for_file(&row.name) };
-            self.gfx.icon(ic, t.dark, x + 16.0 + 2.0, y + (row_height-16.)/2., 16.0);
-            let label_x = x + 16.0 + 2.0 + 16.0 + 4.0;
-            let name = row.name.clone();
-            let lw = self.gfx.measure(&name, if row.depth == 0 { Font::Ui13Bold } else { Font::Ui13 });
-            self.gfx.text(&name, R::new(label_x, y, (r.r() - 8.0 - label_x).max(0.0), row_height), if row.depth == 0 { Font::Ui13Bold } else { Font::Ui13 }, self.git_colors.get(&row.path).copied().unwrap_or(t.fg_strong), Align::Left);
-            if row.depth == 0 {
-                let path = row.path.to_string_lossy().into_owned();
-                let px = label_x + lw + 6.0;
-                self.gfx.text(&path, R::new(px, y, (r.r() - 8.0 - px).max(0.0), row_height), Font::Ui13, t.fg_muted, Align::Left);
-            }
-            self.hits.push((row_r, Hit::TreeRow(i)));
-        }
-        self.gfx.unclip();
-        self.vscroll(body, self.rows.len() as f32 * row_height + 8.0, self.tree_scroll, Some(Hit::TreeVScroll));
+        self.paint_project(r);
     }
 
     pub fn empty_state(&self, r: R, text: &str) {
         self.gfx.text(text, R::new(r.x + 12.0, r.y + r.h / 2.0 - 20.0, r.w - 24.0, 20.0), Font::Ui13, self.theme.fg_muted, Align::Center);
     }
 
-    fn vscroll(&mut self, r: R, content: f32, scroll: f32, hit: Option<Hit>) {
+    pub(super) fn vscroll(&mut self, r: R, content: f32, scroll: f32, hit: Option<Hit>) {
         if content <= r.h {
             return;
         }
@@ -729,6 +666,11 @@ impl App {
 
     fn paint_tabs(&mut self, strip: R,group:Option<u64>) {
         let t = self.theme;
+        let buttons = group.is_none_or(|g| self.doc().is_some_and(|d| d.secondary == g)) && strip.w > 200.0 && self.docs.get(self.active).is_some_and(|d| d.page.is_none());
+        let full = strip;
+        let strip = R::new(strip.x, strip.y, strip.w - if buttons { super::chrome::TAB_BUTTONS } else { 0.0 }, strip.h);
+        let hits = self.hits.len();
+        let mut shown = None;
         let mut x = strip.x + 4.0 - self.tab_scroll;
         self.gfx.clip(R::new(strip.x + 1.0, strip.y, strip.w - 2.0, strip.h));
         for i in 0..self.docs.len() {
@@ -749,8 +691,9 @@ impl App {
             let inset = if left_close {18.} else {0.};
             let icon_w = if tabs.show_file_icon {20.} else {0.};
             let tw = self.gfx.measure(&title, Font::Ui13);
-            let w = 8.0 + icon_w + tw + 18.0 + 2.0;
+            let w = 8.0 + icon_w + tw + 18.0;
             let tr = R::new(x, strip.y + 6.0, w, 28.0);
+            if i == self.active { shown = Some((tr.x, tr.r())); }
             let selected = i == self.active || group.is_some_and(|g|self.selected_tabs.get(&g)==self.docs[i].doc.path.as_ref());
             if selected {
                 let focused = (self.focus == Focus::Editor || self.docs[i].page.is_some() && self.focus == Focus::Panel(Tool::Agents)) && self.active_window;
@@ -792,13 +735,19 @@ impl App {
             x += w + 4.0;
         }
         self.gfx.unclip();
+        if buttons && self.reveal_tab(strip, shown, x) {
+            self.hits.truncate(hits);
+            self.gfx.fill(R::new(full.x + RADIUS, full.y + 2.0, full.w - 2.0 * RADIUS, full.h - 2.0), t.island);
+            return self.paint_tabs(full, group);
+        }
+        if buttons { self.paint_tab_buttons(full); }
     }
 
     pub fn gutter_width(&self) -> f32 {
         let lines = self.doc().map(|d| d.doc.line_count()).unwrap_or(1);
         let digits = lines.to_string().len().max(2) as f32;
         let extra=if self.doc().is_some_and(|d|d.blame.as_ref().is_some_and(|(v,_)|*v==d.doc.version)){146.}else{0.};
-        extra+(digits * self.gfx.char_w * 12.0 / 13.0 + 8.0).max(24.0) + 4.0 + 16.0
+        extra+(digits * self.gfx.char_w * 12.0 / 13.0 + 8.0).max(24.0) + super::chrome::ICONS + super::chrome::BAR + super::chrome::FOLD
     }
 
     fn paint_text(&mut self, body: R, secondary:bool) {
@@ -841,6 +790,8 @@ impl App {
         };
         self.gfx.clip(body);
         let mut caret_xy = None;
+        if !d_path_wrap(d.path.as_deref()) { self.paint_margin(body, text_x, d.scroll_x); }
+        let gutter_hover = !secondary && self.is_hover(Hit::Gutter);
         let bracket = if e.code_editing.highlight_braces { matching_bracket(d) } else { [None,None] };
         let diags = d.path.as_ref().and_then(|p| self.ide.diags.get(p));
         let bps = d.path.as_ref().and_then(|p| self.ide.breakpoints.get(p));
@@ -878,27 +829,28 @@ impl App {
             if exec == Some(line) {
                 self.gfx.fill(R::new(body.x, y, body.w, line_h), (t.accent & 0xffff_ff00) | 0x48);
             }
+            let num_w = gutter - super::chrome::ICONS - super::chrome::BAR - super::chrome::FOLD;
             if bps.is_some_and(|s| s.contains(&line)) {
                 self.gfx.fill(R::new(body.x + gutter * 0.0 + 1.0, y, body.w - 1.0, line_h), (t.danger & 0xffff_ff00) | 0x30);
                 let d = (line_h * 0.55).round();
-                let dot = R::new(body.x + gutter - 4.0 - 16.0 + (16.0 - d) / 2.0, y + (line_h - d) / 2.0, d, d);
+                let dot = R::new(body.x + num_w + (super::chrome::ICONS - d) / 2.0, y + (line_h - d) / 2.0, d, d);
                 self.gfx.fill_round(dot, d / 2.0, t.danger);
                 if d_path.is_some_and(|p| crate::model::dap::condition(p, line).is_some()) {
                     self.gfx.text("?", dot, Font::Ui12, 0xffffffff, Align::Center);
                 }
             }
             if marks.is_some_and(|s| s.contains(&line)) && !bps.is_some_and(|s| s.contains(&line)) {
-                self.gfx.icon(BOOKMARK, t.dark, body.x + gutter - 4.0 - 16.0 + 1.0, y + (line_h - 14.0) / 2.0, 14.0);
+                self.gfx.icon(BOOKMARK, t.dark, body.x + num_w + 3.0, y + (line_h - 14.0) / 2.0, 14.0);
             }
             // Line number, right-aligned in the number column.
-            let num_w = gutter - 4.0 - 16.0;
-            if e.folding.show_outline && d.fold_at(line).is_some(){self.gfx.text("…",R::new(body.x+num_w,y,16.,line_h),Font::Ui13,t.accent,Align::Left);}
+            let bp = bps.is_some_and(|s| s.contains(&line)) || marks.is_some_and(|s| s.contains(&line));
+            if offset == 0 { self.paint_gutter_marks(d, line, body.x + gutter, y, bp, gutter_hover); }
             if let Some((v,rows))=&od.blame && *v==d.version && let Some(label)=rows.get(line){
                 self.gfx.text(label,R::new(body.x+4.,y,138.,line_h),Font::Ui12,t.fg_muted,Align::Left);
             }
             if let Some(kind) = vcs.as_ref().and_then(|m| m.get(line)).copied().filter(|k| *k != 0) {
                 use super::refactor::{ADDED, DELETED};
-                let x = body.x + gutter - 4.0;
+                let x = body.x + gutter - super::chrome::FOLD - super::chrome::BAR;
                 match kind {
                     DELETED => self.gfx.fill(R::new(x - 2.0, y - 1.0, 7.0, 2.0), if t.dark { 0x868a91ff } else { 0x9fa2a8ff }),
                     ADDED => self.gfx.fill(R::new(x, y, 3.0, line_h), if t.dark { 0x549159ff } else { 0x5fb865ff }),
@@ -1045,8 +997,17 @@ impl App {
         self.gfx.unclip();
         if !secondary {self.refactor.caret_xy = caret_xy; self.paint_code_popups(body, caret_xy);}
         let content = (lines as f32 + view_lines - 1.0) * line_h;
+        let marks = vcs.clone();
         self.hit(body, Hit::EditorText);
-        self.vscroll(body, content, scroll * line_h, Some(Hit::EditorVScroll));
+        self.hit(R::new(body.x, body.y, gutter, body.h), Hit::Gutter);
+        // A file that fits has no scrollbar.
+        if lines as f32 > view_lines || scroll > 0.0 {
+            self.vscroll(body, content, scroll * line_h, Some(Hit::EditorVScroll));
+        }
+        if !secondary {
+            self.paint_stripe_marks(body, marks.as_ref().map(|m| m.as_slice()));
+            self.paint_inspections(body);
+        }
     }
 
     // --------------------------------------------------------------- bottom
@@ -1056,92 +1017,7 @@ impl App {
         self.gfx.fill_round(r, RADIUS, t.island);
         let tool = self.bottom_tool.unwrap_or(Tool::Run);
         match tool {
-            Tool::Run => {
-                let running = self.runner.is_running();
-                let title = self.runner.console.lock().title.clone();
-                self.panel_header(r,Tool::Run,&[]);
-                let live=self.sessions.len();
-                let count=1+live+self.past_runs.len();
-                let mut x=r.x+8.+self.gfx.measure("Run",Font::Ui13Bold)+30.;
-                let mut space=(r.r()-x-40.).max(0.);
-                let overflow=space < count as f32*92. && count>1;
-                if overflow { space=(space-48.).max(0.); }
-                let visible=((space/92.) as usize).max(usize::from(space>=50.)).min(count);
-                let start=self.run_page.min(count-visible);
-                if overflow && visible>0 {
-                    for (offset,pos,ic) in [(0.,start.saturating_sub(visible),icons::CHEVRON_LEFT),
-                                            (24.,(start+visible).min(count-visible),icons::CHEVRON_RIGHT)] {
-                        let b=R::new(x+space+offset,r.y+8.5,24.,24.);
-                        if pos!=start {
-                            self.button_bg(b,Hit::RunPage(pos),4.);
-                            self.hit(b,Hit::RunPage(pos));
-                        }
-                        self.gfx.icon(ic,t.dark,b.x+4.,b.y+4.,16.);
-                    }
-                }
-                if !title.is_empty() || count>1 {
-                    for i in start..start+visible {
-                        let (label,active)=if i==0 {(title.clone(),running)}
-                            else if i<=live {
-                                let c=self.sessions[i-1].console.lock();
-                                (c.title.clone(),c.running)
-                            } else {(self.past_runs[i-live-1].0.clone(),false)};
-                        let w=(self.gfx.measure(&label,Font::Ui13)+55.).min(space/visible as f32).min(240.)-4.;
-                        // Islands tab pill (Tabs.module.css): the selected one is filled and outlined.
-                        let _ = active;
-                        let tab=R::new(x,r.y+(HEADER_H-28.)/2.,w,28.);
-                        let h=Hit::RunTab(i);
-                        if self.run_tab==i {
-                            self.gfx.fill_round(tab,6.,t.tab_selected_inactive);
-                            self.gfx.stroke_round(tab,6.,t.tab_border_inactive,1.);
-                        } else { self.button_bg(tab,h,6.); }
-                        self.gfx.icon(icons::RUN,t.dark,x+8.,tab.y+6.,16.);
-                        self.gfx.text(&label,R::new(x+28.,tab.y,w-50.,28.),Font::Ui13,t.fg,Align::Left);
-                        self.hit(tab,h);
-                        let close=R::new(tab.r()-22.,tab.y+5.,18.,18.);
-                        self.button_bg(close,Hit::CloseRun(i),4.);
-                        self.gfx.icon(icons::CLOSE,t.dark,close.x+3.,close.y+3.,12.);
-                        self.hit(close,Hit::CloseRun(i));
-                        x+=w+4.;
-                    }
-                }
-                self.gfx.fill(R::new(r.x,r.y+HEADER_H-1.,r.w,1.),t.border);
-                let bar=if r.h>HEADER_H+48. && !title.is_empty(){32.}else{0.};
-                if bar>0. {
-                    // RunView.tsx toolbar: lifecycle | find, stack trace, scroll to end, clear | more.
-                    let mut x=r.x+8.;
-                    let live_tab=self.run_tab==0 || self.run_tab<=self.sessions.len();
-                    let stoppable=running && self.run_tab==0;
-                    let groups:[&[(Hit,crate::icons::Icon,bool,bool)];3]=[
-                        &[(Hit::BottomRerun,icons::RERUN,true,false),(Hit::BottomStop,icons::STOP,stoppable,false),(Hit::RunDebug,icons::DEBUG,live_tab,false)],
-                        &[(Hit::RunStep(false),icons::ARROW_UP,true,false),(Hit::RunStep(true),icons::ARROW_DOWN,true,false),
-                          (Hit::RunFollow,icons::SCROLL_TO_END,true,self.console_follow),(Hit::ClearRun,icons::DELETE,true,false)],
-                        &[(Hit::RunMore,icons::MORE_H,true,false)],
-                    ];
-                    let y=r.y+HEADER_H+4.;
-                    'groups: for (gi,group) in groups.iter().enumerate() {
-                        if gi>0 { x+=10.; }
-                        for &(h,ic,enabled,pressed) in group.iter() {
-                            if x+26.>r.r(){break 'groups}
-                            let b=R::new(x,y,26.,26.);
-                            if pressed {self.gfx.fill_round(b,6.,t.toolbar_pressed);}
-                            if enabled { self.button_bg(b,h,6.); self.hit(b,h); }
-                            self.gfx.icon(ic,t.dark,x+5.,y+5.,16.);
-                            if !enabled { self.gfx.fill(R::new(x+4.,y+4.,18.,18.),(t.island&0xffffff00)|0x99); }
-                            x+=30.;
-                        }
-                    }
-                }
-                let body=R::new(r.x,r.y+HEADER_H+bar,r.w,(r.h-HEADER_H-bar-4.).max(0.));
-                if let Some((_,lines))=self.past_runs.get(self.run_tab.wrapping_sub(1+self.sessions.len())){
-                    let lines=lines.clone();self.paint_console(body,&lines,None,None);
-                }else{
-                    let console = self.runner.console.clone();
-                    let input = self.typing_into_run().then(|| self.run_input.clone());
-                    let c=console.lock();
-                    self.paint_console(body, &c.lines, input.as_deref(), Some((&c.colors, c.line_id(0))));
-                }
-            }
+            Tool::Run => self.paint_run(r),
             Tool::Debug => {
                 self.panel_header(r, Tool::Debug, &[(Hit::BottomStop, icons::STOP)]);
                 self.gfx.fill(R::new(r.x, r.y + HEADER_H - 1.0, r.w, 1.0), t.border);
@@ -1175,109 +1051,11 @@ impl App {
         }
     }
 
-    pub fn paint_console(&mut self, body: R, lines: &[(Stream, String)], input: Option<&str>, colors: Option<(&std::collections::HashMap<usize, Vec<crate::model::run::Span>>, usize)>) {
-        let t = self.theme;
-        let lh = 20.0;
-        let pending_input = input.filter(|text| !text.is_empty());
-        let total = lines.len() + pending_input.is_some() as usize;
-        let content = total as f32 * lh + 8.0;
-        let max_scroll = (content - body.h).max(0.0);
-        if self.console_follow {
-            self.console_scroll = max_scroll;
-        }
-        self.console_scroll = self.console_scroll.clamp(0.0, max_scroll);
-        self.gfx.clip(body);
-        let mut web = Vec::new();
-        let mut links = Vec::new();
-        let first = (self.console_scroll / lh) as usize;
-        let n = (body.h / lh) as usize + 2;
-        let mut dx=0.;
-        if self.bottom_tool==Some(Tool::Run) && self.run_horizontal>0. {
-            let longest=lines.iter().skip(first).take(n).map(|(_,line)|self.gfx.measure(line,Font::Code)).fold(0.,f32::max);
-            self.run_horizontal=self.run_horizontal.min((longest-body.w+32.).max(0.));
-            dx=self.run_horizontal;
-        }
-        self.console_view = Some(super::console_sel::ConsoleView { body, scroll: self.console_scroll, dx, lh });
-        let sel_id = self.console_sel.and_then(|_| self.console_id());
-        for i in first..(first + n).min(total) {
-            let y = body.y + 4.0 + i as f32 * lh - self.console_scroll;
-            let r = R::new(body.x + 12.0-dx, y, body.w - 24.0+dx, lh);
-            if i < lines.len() {
-                let (s, text) = &lines[i];
-                for (at,url) in super::web_links::urls(text) {
-                    let x=r.x+self.gfx.measure(&text[..at],Font::Code);
-                    web.push((R::new(x,y,self.gfx.measure(url,Font::Code),lh),url));
-                }
-                if let Some(id) = sel_id
-                    && let Some((xa, xb)) = self.console_sel_span(id, i, text)
-                {
-                    self.gfx.fill(R::new(r.x + xa, y + 1.0, xb - xa, lh - 2.0), if self.focus == Focus::Console { t.selection } else { t.selection_inactive });
-                }
-                let c = match s {
-                    Stream::Out => t.fg_editor,
-                    Stream::Err => t.danger,
-                    Stream::System => t.fg_muted,
-                };
-                match colors.and_then(|(m, first)| m.get(&(first + i))) {
-                    Some(spans) => {
-                        // Uncoloured gaps in the stream colour, each run in its ANSI colour.
-                        let mut at = 0;
-                        let draw = |gfx: &super::gfx::Gfx, a: usize, b: usize, col: u32| {
-                            if b > a && text.is_char_boundary(a) && text.is_char_boundary(b) && b <= text.len() {
-                                let x = gfx.measure(&text[..a], Font::Code);
-                                gfx.text(&text[a..b], R::new(r.x + x, y, (r.w - x).max(0.0), lh), Font::Code, col, Align::Left);
-                            }
-                        };
-                        for &(a, b, ac) in spans {
-                            draw(&self.gfx, at, a, c);
-                            draw(&self.gfx, a, b, super::terminal::ansi_color(ac, t.dark));
-                            at = b;
-                        }
-                        draw(&self.gfx, at, text.len(), c);
-                    }
-                    None => self.gfx.text(text, r, Font::Code, c, Align::Left),
-                }
-                if let Some(l) = crate::model::nav::links::find(text, self.project.as_deref())
-                    && self.console_links.len() < u16::MAX as usize
-                {
-                    let xa = self.gfx.measure(&text[..l.start], Font::Code);
-                    let xb = self.gfx.measure(&text[..l.end], Font::Code);
-                    let lr = R::new(r.x + xa, y, xb - xa, lh);
-                    self.gfx.text(&text[l.start..l.end], R::new(lr.x, y, lr.w + 40.0, lh), Font::Code, t.link, Align::Left);
-                    self.gfx.fill(R::new(lr.x, y + lh - 3.0, lr.w, 1.0), t.link);
-                    links.push((lr, (l.path, l.line)));
-                }
-            } else if let Some(text) = pending_input {
-                let input_rect = R::new(body.x + 12.0, y, body.w - 24.0, lh);
-                self.gfx.text(text, input_rect, Font::Code, t.fg_strong, Align::Left);
-                if self.focus == Focus::Console && self.caret_on {
-                    let w = self.gfx.measure(text, Font::Code);
-                    self.gfx.fill(R::new(input_rect.x + w, y + 2.0, 2.0, lh - 4.0), t.caret);
-                }
-            }
-        }
-        self.hit(body, if input.is_some() { Hit::ConsoleInput } else { Hit::Console });
-        // Links register after the body so they win the hit test; indices stay valid until the next paint.
-        for (rect,url) in web { self.web_link(body,rect,url,url); }
-        self.gfx.unclip();
-        for (lr, target) in links {
-            let i = self.console_links.len() as u16;
-            self.console_links.push(target);
-            let (top, bot) = (lr.y.max(body.y), lr.b().min(body.b()));
-            if bot > top {
-                let left=lr.x.max(body.x);
-                self.hit(R::new(left, top, (lr.r().min(body.r())-left).max(0.), bot - top), Hit::ConsoleLink(i));
-            }
-        }
-        self.vscroll(body, content, self.console_scroll, Some(Hit::ConsoleVScroll));
-    }
-
-    // ---------------------------------------------------------------- status
-
     fn paint_navigation(&mut self,y:f32,right:f32){
         let t=self.theme;
         let h=STATUS_H-3.;
-        let mut x = 10.0;
+        let mut x = 14.0;
+        let mut target_dir = false;
         // Breadcrumbs: project › folders › file.
         let mut crumbs: Vec<String> = Vec::new();
         if let Some(p) = &self.project {
@@ -1286,6 +1064,7 @@ impl App {
             if let Some(f) = target
                 && let Ok(rel) = f.strip_prefix(p)
             {
+                target_dir = f.is_dir();
                 crumbs.extend(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
             }
         }
@@ -1296,13 +1075,22 @@ impl App {
                 x += 16.0;
             }
             let w = self.gfx.measure(c, Font::Ui13);
-            let r = R::new(x, y + 4.0, w + 8.0, h - 8.0);
+            // The project and the file carry their icon; folders between them are text only.
+            let last = i > 0 && i + 1 == crumbs.len();
+            let ic = match (i, last) {
+                (0, _) => Some((icons::MODULE, 12.0)),
+                (_, true) if !target_dir => Some((icons::for_file(c), 16.0)),
+                _ => None,
+            };
+            let iw = ic.map_or(0.0, |(_, s)| s + 4.0);
+            let r = R::new(x, y + 4.0, w + iw + 8.0, h - 8.0);
             if self.is_hover(Hit::StatusCrumb(i)) {
                 self.gfx.fill_round(r, 4.0, t.toolbar_hover);
             }
-            self.gfx.text(c, R::new(x + 4.0, y, w + 2.0, h), Font::Ui13, t.fg_secondary, Align::Left);
+            if let Some((ic, s)) = ic { self.gfx.icon(ic, t.dark, x + 4.0, y + (h - s) / 2.0, s); }
+            self.gfx.text(c, R::new(x + 4.0 + iw, y, w + 2.0, h), Font::Ui13, if last { t.fg_strong } else { t.fg_secondary }, Align::Left);
             self.hit(r, Hit::StatusCrumb(i));
-            x += w + 8.0;
+            x += w + iw + 8.0;
         }
     }
 
@@ -1310,46 +1098,11 @@ impl App {
         let t = self.theme;
         let y = self.height - STATUS_H;
         let h = STATUS_H - 3.0;
-        let right=if self.doc().is_some(){self.width-360.}else{self.width-12.};
+        let right=self.paint_status_items(y,h);
         if let Some((msg,at))=&self.status && at.elapsed().as_secs()<4 {
-            self.gfx.text(msg,R::new(12.,y,(right-12.).max(0.),h),Font::Ui13,t.fg_secondary,Align::Left);
+            self.gfx.text(msg,R::new(18.,y,(right-26.).max(0.),h),Font::Ui13,t.fg_secondary,Align::Left);
         }else if crate::state::options().appearance.navigation_bar==ide_core::settings::NavigationBarPosition::StatusBar {
             self.paint_navigation(y,right);
-        }
-        // Right side.
-        let Some(d) = self.doc() else { return };
-        let (line, col) = d.doc.line_col(d.doc.caret);
-        let sel = d.doc.has_selection().then(|| {
-            let (a, b) = d.doc.selection();
-            let lines = d.doc.rope.char_to_line(b) - d.doc.rope.char_to_line(a);
-            if lines > 0 { format!(" ({} chars, {} line breaks)", b - a, lines) } else { format!(" ({} chars)", b - a) }
-        });
-        let indent = if d.doc.indent.starts_with('\t') { "Tab".to_string() } else { format!("{} spaces", d.doc.indent.len()) };
-        let items = [
-            (Hit::StatusPos, format!("{}:{}{}", line + 1, col + 1, sel.unwrap_or_default())),
-            (Hit::StatusSep, if d.doc.crlf { "CRLF".into() } else if d.doc.cr { "CR".into() } else { "LF".into() }),
-            (Hit::StatusEnc, "UTF-8".into()),
-            (Hit::StatusIndent, indent),
-        ];
-        let lang = d.lang_name.clone();
-        let mut rx = self.width - 10.0;
-        let lw = self.gfx.measure(&lang, Font::Ui13);
-        rx -= lw + 8.0;
-        self.gfx.text(&lang, R::new(rx + 4.0, y, lw + 2.0, h), Font::Ui13, t.fg_muted, Align::Left);
-        for (hit, s) in items.into_iter().rev() {
-            let w = self.gfx.measure(&s, Font::Ui13);
-            rx -= w + 8.0 + 4.0;
-            let r = R::new(rx, y + 4.0, w + 8.0, h - 8.0);
-            if self.is_hover(hit) {
-                self.gfx.fill_round(r, 4.0, t.toolbar_hover);
-            }
-            self.gfx.text(&s, R::new(rx + 4.0, y, w + 2.0, h), Font::Ui13, t.fg_muted, Align::Left);
-            self.hit(r, hit);
-        }
-        if let Some(v) = super::vim::status() {
-            let w = self.gfx.measure(&v, Font::Ui13);
-            rx -= w + 12.0;
-            self.gfx.text(&v, R::new(rx + 4.0, y, w + 2.0, h), Font::Ui13, t.fg_secondary, Align::Left);
         }
     }
 
@@ -1715,9 +1468,32 @@ impl App {
     }
 
     fn paint_dialog(&mut self) {
+        // The dialogs below the current one stay visible but take no input.
+        if !self.dialog_stack.is_empty() {
+            let (top, rect, hits) = (self.dialog.take(), self.dialog_rect.take(), self.hits.len());
+            let focus = std::mem::take(&mut self.dlg);
+            let mut stack = std::mem::take(&mut self.dialog_stack);
+            for (d, r) in stack.drain(..).collect::<Vec<_>>() {
+                self.dialog = Some(d);
+                self.dialog_rect = r;
+                self.dlg.opened = true;
+                self.paint_one_dialog();
+                if let Some(d) = self.dialog.take() { stack.push((d, r)); }
+            }
+            self.dialog_stack = stack;
+            self.dlg = focus;
+            self.hits.truncate(hits);
+            self.dialog = top;
+            self.dialog_rect = rect;
+        }
+        self.paint_one_dialog();
+    }
+
+    fn paint_one_dialog(&mut self) {
         let t = self.theme;
+        self.with_dialog(|d, app| d.prepare(app));
         let settings=self.dialog.as_ref().is_some_and(|d|d.settings_frame());
-        if !settings && !self.dialog.as_ref().is_some_and(|d|d.chromeless()){ self.gfx.fill(R::new(0.0, 0.0, self.width, self.height), if t.dark { 0x00000070 } else { 0x00000040 }); }
+        // Dialogs never dim the workbench: they are separate windows in spirit.
         let Some(d) = self.dialog.as_ref() else { return };
         let (w, h) = d.size();
         let title = d.title();
@@ -1737,28 +1513,65 @@ impl App {
         let r = floating.map_or(r, |p| R::new(
             if p.w == 0. { r.x } else { p.x.clamp(0., (self.width-w).max(0.)) },
             if p.h == 0. { r.y } else { p.y.clamp(0., (self.height-h).max(0.)) }, w,h));
-        let bare=d.chromeless(); let source_form = d.source_form();
-        let header = if source_form || floating.is_some() { 34. } else { 44. };
-        for i in 1..=6 {
-            let s = i as f32 * 2.0;
-            self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 3.0, r.w + s, r.h + s), RADIUS + s / 2.0, 0x00000012);
+        let bare=d.chromeless(); let source_form = d.source_form(); let message = d.message();
+        // Title bar 32px; the content of a plain dialog starts 12px below it.
+        let bar = 32.;
+        let header = if source_form || floating.is_some() || settings { bar } else { bar + 12. };
+        // --shadow-dialog: a close soft drop and a wide one.
+        for (n, step, dy, c) in [(6, 2.0f32, 6.0f32, 0x00000010u32), (9, 6.0, 16.0, if t.dark { 0x00000008 } else { 0x00000004 })] {
+            for i in 1..=n {
+                let s = i as f32 * step;
+                self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 2.0 + dy, r.w + s, r.h + s), RADIUS + s / 2.0, c);
+            }
         }
-        self.gfx.fill_round(r, RADIUS, if settings || source_form || floating.is_some(){t.island}else{t.popup});
+        let surface = if t.dark && !(bare || message) { t.island } else if t.dark { t.popup } else if bare { t.popup } else { t.elev };
+        self.gfx.fill_round(r, RADIUS, surface);
+        // Fields and buttons of a dialog sit on its surface (`--bg-button: transparent` when dark).
+        let old = self.theme;
+        if t.dark { self.theme.button_bg = surface; }
+        self.dlg.controls.clear();
+        self.dlg.field = None;
+        self.dlg.painting = true;
         self.gfx.stroke_round(r, RADIUS, t.border_popup, 1.0);
-        self.hit(r, Hit::DialogArea); if bare {self.with_dialog(|d,app|d.paint(app,r));return;}
+        self.hit(r, Hit::DialogArea);
+        if bare || message {
+            if message { self.hit(r, Hit::DialogFrame(FRAME_MOVE)); }
+            self.with_dialog(|d,app|d.paint(app,r));
+            // A message box opens with its default button focused.
+            if message && !self.dlg.opened {
+                self.dlg.opened = true;
+                if let Some(c) = self.dlg.controls.iter().copied().find(|c| c.kind == super::dialog_focus::Kind::Default) {
+                    self.dlg.focus = Some(c.id);
+                    self.dlg.ring = true;
+                    self.dialog_ring(Hit::Dialog(c.id), c.r, 4.);
+                }
+            }
+            self.dlg.painting = false;
+            self.theme = old;
+            return;
+        }
         if floating.is_some() {
             self.hit(R::new(r.x,r.y,r.w,header),Hit::Dialog(super::runconfigs::MOVE));
         }
-        self.gfx.text(&title, R::new(r.x + 16.0, r.y, r.w - 60.0, header), Font::Ui13Bold, t.fg_strong, Align::Left);
+        self.gfx.text(&title, R::new(r.x + 14.0, r.y, r.w - 54.0, bar), Font::Ui13Bold, t.fg_strong, Align::Left);
         if framed {
-            self.hit(R::new(r.x, r.y, r.w, header), Hit::DialogFrame(FRAME_MOVE));
+            self.hit(R::new(r.x, r.y, r.w, bar), Hit::DialogFrame(FRAME_MOVE));
         }
-        let close = R::new(r.r() - 38.0, r.y + (header-24.)/2., 24.0, 24.0);
+        let close = R::new(r.r() - 30.0, r.y + (bar-24.)/2., 24.0, 24.0);
         self.button_bg(close, Hit::DialogClose, 6.0);
-        self.gfx.icon(icons::CLOSE, t.dark, close.x + 4.0, close.y + 4.0, 16.0);
+        self.gfx.icon(icons::CLOSE, t.dark, close.x + 5.0, close.y + 5.0, 14.0);
         self.hit(close, Hit::DialogClose);
         let body = R::new(r.x, r.y + header, r.w, r.h - header);
         self.with_dialog(|d, app| d.paint(app, body));
+        self.dlg.painting = false;
+        self.theme = old;
+        if framed || floating.is_some() {
+            if !settings {
+                for k in [4.0f32, 8.0, 12.0] {
+                    self.gfx.segment(r.r() - 3.0 - k, r.b() - 3.0, r.r() - 3.0, r.b() - 3.0 - k, t.fg_faint);
+                }
+            }
+        }
         if framed {
             // Resize grips on all four edges and corners, on top of the content.
             const G: f32 = 5.0;
@@ -1831,6 +1644,10 @@ impl App {
 }
 
 /// Python/JS keywords are not highlighted as usages.
+fn d_path_wrap(p: Option<&std::path::Path>) -> bool {
+    p.is_some_and(super::actions::gaps::soft_wrap)
+}
+
 fn is_keyword(w: &str) -> bool {
     matches!(w, "self" | "def" | "class" | "return" | "if" | "else" | "elif" | "for" | "in" | "import" | "from" | "and" | "or" | "not" | "is" | "None" | "True" | "False" | "pass" | "with" | "as" | "try" | "except" | "finally" | "while" | "fn" | "let" | "pub" | "const" | "var" | "function" | "this" | "new" | "use" | "mut")
 }

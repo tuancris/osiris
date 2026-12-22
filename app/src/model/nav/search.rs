@@ -33,6 +33,9 @@ pub struct Query {
     pub files: Option<Vec<PathBuf>>,
     /// 0 all, 1 production only, 2 tests only.
     pub tests: u8,
+    /// 0 anywhere, 1 in comments, 2 in string literals, 3 except comments, 4 except string
+    /// literals, 5 except comments and string literals.
+    pub context: u8,
 }
 
 impl Query {
@@ -42,7 +45,7 @@ impl Query {
 
     /// The compiled matcher, or the regex error to show under the field.
     pub fn compile(&self) -> Result<Regex, String> {
-        let body = if self.regex { self.pattern.clone() } else { regex::escape(&self.pattern) };
+        let body = if self.regex { self.pattern.clone() } else { regex::escape(&self.pattern).replace('\n', "\\r?\\n") };
         let body = if self.whole_word { format!(r"\b(?:{body})\b") } else { body };
         RegexBuilder::new(&body).case_insensitive(!self.case_sensitive).multi_line(true).build().map_err(|e| match e {
             regex::Error::Syntax(s) => {
@@ -60,6 +63,8 @@ pub struct LineHit {
     pub line: usize,
     /// Char column of the first match in the real line (for navigation).
     pub col: usize,
+    /// Character length of the first match before preview clipping.
+    pub match_len: usize,
     pub text: String,
     pub ranges: Vec<(usize, usize)>,
 }
@@ -152,6 +157,38 @@ pub fn is_test_path(rel: &str) -> bool {
 
 /// Matches of `re` in `text`, grouped by line (at most `budget` matches).
 pub fn search_text(text: &str, re: &Regex, budget: usize) -> Vec<LineHit> {
+    search_filtered(text, re, budget, &|_, _| true)
+}
+
+/// Whether the token at (line, char column) of a file belongs to a search context.
+pub struct Context {
+    lines: Vec<Vec<crate::model::highlight::Span>>,
+    kind: u8,
+}
+
+impl Context {
+    pub fn new(path: &Path, text: &str, kind: u8) -> Self {
+        let langs = crate::model::highlight::languages();
+        let lang = langs.detect(path, text.lines().next());
+        Self { lines: crate::model::highlight::Highlights::compute(&lang, &ropey::Rope::from_str(text), 0).lines, kind }
+    }
+    pub fn covers(&self, line: usize, col: usize) -> bool {
+        use ide_language::SyntaxHighlightKind as K;
+        let at = self.lines.get(line).and_then(|l| l.iter().rev().find(|s| s.start as usize <= col && col < s.end as usize)).map(|s| s.kind);
+        let comment = matches!(at, Some(K::Comment | K::DocComment));
+        let string = matches!(at, Some(K::String | K::StringSpecial | K::Escape | K::Regexp));
+        match self.kind {
+            1 => comment,
+            2 => string,
+            3 => !comment,
+            4 => !string,
+            5 => !comment && !string,
+            _ => true,
+        }
+    }
+}
+
+fn search_filtered(text: &str, re: &Regex, budget: usize, keep: &dyn Fn(usize, usize) -> bool) -> Vec<LineHit> {
     let mut out: Vec<LineHit> = Vec::new();
     let mut line = 0usize;
     let mut line_start = 0usize;
@@ -174,6 +211,9 @@ pub fn search_text(text: &str, re: &Regex, budget: usize) -> Vec<LineHit> {
                 memchr::memchr(b'\n', &text.as_bytes()[line_start..]).map(|i| line_start + i).unwrap_or(text.len());
         }
         let a = m.start() - line_start;
+        if !keep(line, text[line_start..m.start()].chars().count()) {
+            continue;
+        }
         let b = m.end().min(line_end) - line_start;
         match out.last_mut() {
             Some(l) if l.line == line => l.ranges.push((a, b.max(a))),
@@ -182,6 +222,7 @@ pub fn search_text(text: &str, re: &Regex, budget: usize) -> Vec<LineHit> {
                 out.push(LineHit {
                     line,
                     col: raw[..a.min(raw.len())].chars().count(),
+                    match_len: m.as_str().chars().count(),
                     text: raw.to_owned(),
                     ranges: vec![(a, b.max(a))],
                 });
@@ -227,6 +268,15 @@ fn clip_line(l: &mut LineHit) {
     }
 }
 
+/// Formats that never hold searchable text; skipping them saves reading them whole.
+fn is_binary_name(rel: &str) -> bool {
+    const EXT: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "tiff", "pdf", "zip", "gz", "7z", "tar", "rar", "whl", "jar", "class", "pyc", "pyd", "so", "dll", "exe", "lib", "obj", "o", "a", "pdb",
+        "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "wav", "ogg", "avi", "mov", "xls", "xlsx", "docx", "pptx", "odt", "ods", "db", "sqlite", "rlib", "rmeta", "wasm",
+    ];
+    rel.rsplit_once('.').is_some_and(|(_, e)| EXT.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 /// Text of a file as the search sees it: `None` for binary or unreadable files.
 pub fn read_text(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
@@ -241,6 +291,83 @@ pub fn read_text(path: &Path) -> Option<String> {
         Ok(s) => s,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     })
+}
+
+/// How "Preserve case" adapts a replacement to the text it replaces (IDEA's rule).
+pub fn like_case(found: &str, with: &str) -> String {
+    let letters: Vec<char> = found.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() || with.is_empty() {
+        return with.to_owned();
+    }
+    if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+        return with.to_uppercase();
+    }
+    if letters.iter().all(|c| c.is_lowercase()) {
+        return with.to_lowercase();
+    }
+    let mut rest = with.chars();
+    let first = rest.next().unwrap();
+    let head: String = if letters[0].is_uppercase() { first.to_uppercase().collect() } else { first.to_lowercase().collect() };
+    head + rest.as_str()
+}
+
+/// Everything a replacement needs besides the matcher.
+#[derive(Clone, Debug, Default)]
+pub struct Replacement {
+    pub with: String,
+    pub regex: bool,
+    pub preserve_case: bool,
+    pub context: u8,
+}
+
+/// The edits (byte ranges of `text`) replacing the matches of `re`, or only those on `line`.
+pub fn replace_edits(path: &Path, text: &str, re: &Regex, r: &Replacement, line: Option<usize>) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    if !re.is_match(text) {
+        return out;
+    }
+    let context = (r.context != 0).then(|| Context::new(path, text, r.context));
+    let crlf = text.contains("\r\n");
+    let (mut at, mut scanned, mut start) = (0usize, 0usize, 0usize);
+    for c in re.captures_iter(text) {
+        let m = c.get(0).unwrap();
+        if m.start() == m.end() {
+            continue;
+        }
+        for i in memchr::memchr_iter(b'\n', &text.as_bytes()[scanned..m.start()]) {
+            at += 1;
+            start = scanned + i + 1;
+        }
+        scanned = m.start();
+        if line.is_some_and(|l| l != at) || context.as_ref().is_some_and(|x| !x.covers(at, text[start..m.start()].chars().count())) {
+            continue;
+        }
+        let mut with = String::new();
+        if r.regex {
+            c.expand(&r.with, &mut with);
+        } else {
+            with.push_str(&r.with);
+        }
+        if r.preserve_case {
+            with = like_case(m.as_str(), &with);
+        }
+        if crlf && with.contains('\n') {
+            with = with.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        out.push((m.start(), m.end(), with));
+    }
+    out
+}
+
+pub fn apply_edits(text: &str, edits: &[(usize, usize, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (a, b, with) in edits {
+        out.push_str(&text[at..*a]);
+        out.push_str(with);
+        at = *b;
+    }
+    out + &text[at..]
 }
 
 /// Replaces every match of `re` in `text`; `$1`/`${name}` expand for regex queries.
@@ -398,6 +525,31 @@ pub fn summary(matches: usize, files: usize, limit: bool) -> String {
     )
 }
 
+/// Whether the mask, test scope and exclusions let `path` through.
+fn wanted(q: &Query, path: &Path, rel: &str) -> bool {
+    !(q.excluded.iter().any(|d| path.starts_with(d))
+        || !q.mask.trim().is_empty() && !mask_matches(&q.mask, rel)
+        || q.tests == 1 && is_test_path(rel)
+        || q.tests == 2 && !is_test_path(rel))
+}
+
+/// Calls `f(path, rel)` for every file `q` searches.
+pub fn each_file(root: &Path, q: &Query, cancel: &AtomicBool, f: &(dyn Fn(&Path, &str) + Sync)) {
+    let one = |path: &Path, rel: &str| {
+        if !cancel.load(Ordering::Relaxed) && wanted(q, path, rel) {
+            f(path, rel)
+        }
+    };
+    match &q.files {
+        Some(files) => {
+            for p in files {
+                if p.is_dir() { walk(root, p, cancel, &one) } else { one(p, &rel_path(root, p)) }
+            }
+        }
+        None => walk(root, q.dir.as_deref().unwrap_or(root), cancel, &one),
+    }
+}
+
 fn run(
     root: &Path,
     q: &Query,
@@ -410,19 +562,12 @@ fn run(
     let total = AtomicUsize::new(0);
     let last_notify = parking_lot::Mutex::new(std::time::Instant::now());
     let one = |path: &Path, rel: &str| {
-        if q.excluded.iter().any(|d|path.starts_with(d)){return}
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        if !q.mask.trim().is_empty() && !mask_matches(&q.mask, rel) {
-            return;
-        }
-        if q.tests == 1 && is_test_path(rel) || q.tests == 2 && !is_test_path(rel) {
-            return;
-        }
         let used = total.load(Ordering::Relaxed);
         if used >= MAX_MATCHES {
             cancel.store(true, Ordering::Relaxed);
+            return;
+        }
+        if is_binary_name(rel) {
             return;
         }
         let text = match overlay.get(path) {
@@ -432,7 +577,11 @@ fn run(
                 None => return,
             },
         };
-        let mut lines = search_text(&text, re, MAX_MATCHES - used);
+        if !re.is_match(&text) {
+            return;
+        }
+        let context = (q.context != 0).then(|| Context::new(path, &text, q.context));
+        let mut lines = search_filtered(&text, re, MAX_MATCHES - used, &|l, c| context.as_ref().is_none_or(|x| x.covers(l, c)));
         if lines.is_empty() {
             return;
         }
@@ -455,17 +604,7 @@ fn run(
             notify();
         }
     };
-    match &q.files {
-        Some(files) => {
-            for p in files {
-                if p.is_dir(){walk(root,p,cancel,&one);}else{one(p,&rel_path(root,p));}
-            }
-        }
-        None => {
-            let under = q.dir.clone().unwrap_or_else(|| root.to_path_buf());
-            walk(root, &under, cancel, &one);
-        }
-    }
+    each_file(root, q, cancel, &one);
     let limit = total.load(Ordering::Relaxed) >= MAX_MATCHES;
     let _ = tx.send(Msg::Done { limit });
     notify();
@@ -516,6 +655,13 @@ mod tests {
     }
 
     #[test]
+    fn navigation_uses_character_lengths_across_lines() {
+        let re = Query::literal("\u{1f980}\nabc").compile().unwrap();
+        let hits = search_text("x\u{1f980}\nabc", &re, 1);
+        assert_eq!((hits[0].col, hits[0].match_len), (1, 5));
+    }
+
+    #[test]
     fn long_lines_are_clipped() {
         let text = format!("{}needle{}", "x".repeat(1000), "y".repeat(1000));
         let re = Query::literal("needle").compile().unwrap();
@@ -533,6 +679,24 @@ mod tests {
         q.regex = true;
         q.pattern = "(a)(b)".into();
         assert_eq!(replace_text("abab", &q.compile().unwrap(), "$2$1", true).0, "baba");
+    }
+
+    #[test]
+    fn edits_keep_case_context_and_line_ends() {
+        let mut q = Query::literal("name");
+        let re = q.compile().unwrap();
+        let p = Path::new("a.py");
+        let text = "name = 1  # name\r\nNAME = 'Name'\r\n";
+        let mut r = Replacement { with: "title".into(), preserve_case: true, ..Default::default() };
+        let all = replace_edits(p, text, &re, &r, None);
+        assert_eq!(apply_edits(text, &all), "title = 1  # title\r\nTITLE = 'Title'\r\n");
+        assert_eq!(apply_edits(text, &replace_edits(p, text, &re, &r, Some(1))), "name = 1  # name\r\nTITLE = 'Title'\r\n");
+        r.context = 1;
+        assert_eq!(apply_edits(text, &replace_edits(p, text, &re, &r, None)), "name = 1  # title\r\nNAME = 'Name'\r\n");
+        r = Replacement { with: "a\nb".into(), ..Default::default() };
+        q.pattern = "name\nNAME".into();
+        let hit = Query::literal("# name\nNAME").compile().unwrap();
+        assert_eq!(apply_edits(text, &replace_edits(p, text, &hit, &r, None)), "name = 1  a\r\nb = 'Name'\r\n");
     }
 
     #[test]

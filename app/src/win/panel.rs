@@ -93,6 +93,14 @@ pub trait Dialog: Any {
         false
     }
     fn wheel(&mut self, _app: &mut App, _x: f32, _y: f32, _lines: f32) {}
+    /// Before `size` on every paint: measure text that decides the size.
+    fn prepare(&mut self, _app: &mut App) {}
+    /// Tab moved the focus to the control painted at `r`: scroll it into view.
+    fn reveal(&mut self, _app: &mut App, _r: R) {}
+    /// A message box: no title bar, the dialog paints its own bold title.
+    fn message(&self) -> bool { false }
+    /// A click outside closes it (popups; modal dialogs stay, as in OpenIDEA).
+    fn dismiss_outside(&self) -> bool { self.chromeless() }
     fn poll(&mut self, _app: &mut App) {}
     fn text_cursor(&self, _id: u32) -> bool {
         false
@@ -127,7 +135,9 @@ impl App {
         self.menu = None;
         self.popup = None;
         self.ide.comp = None;
+        self.dialog_stack.clear();
         self.dialog = Some(d);
+        self.dlg.reset();
         self.dialog_rect = None;
         if self.focus != Focus::Dialog { self.focus_before_dialog = Some(self.focus); }
         self.focus = Focus::Dialog;
@@ -136,7 +146,15 @@ impl App {
     pub fn with_dialog<T>(&mut self, f: impl FnOnce(&mut dyn Dialog, &mut App) -> T) -> Option<T> {
         let mut d = self.dialog.take()?;
         let r = f(d.as_mut(), self);
+        if let Some(child) = self.dialog_child.take() {
+            let rect = self.dialog_rect.take();
+            self.dialog_stack.push((d, rect));
+            self.dialog = Some(child);
+            self.dlg.reset();
+            return Some(r);
+        }
         if d.done() {
+            if self.pop_dialog() { return Some(r); }
             self.close_dialog_focus();
         } else if self.dialog.is_none() {
             self.dialog = Some(d);
@@ -144,13 +162,32 @@ impl App {
         Some(r)
     }
 
+    /// Opens `d` on top of the current dialog, which comes back when `d` closes.
+    /// Only from within a dialog's own methods.
+    pub fn open_child_dialog(&mut self, d: Box<dyn Dialog>) {
+        self.menu = None;
+        self.dialog_child = Some(d);
+    }
+
+    fn pop_dialog(&mut self) -> bool {
+        if self.dialog.is_some() { return false; }
+        let Some((parent, rect)) = self.dialog_stack.pop() else { return false };
+        self.dialog = Some(parent);
+        self.dialog_rect = rect;
+        self.dlg.reset();
+        true
+    }
+
     pub fn close_dialog(&mut self) {
         self.dialog = None;
+        if self.pop_dialog() { return; }
         self.close_dialog_focus();
     }
 
     fn close_dialog_focus(&mut self) {
         if self.dialog.is_none() {
+            super::vcs::ops::dialog_closed(self);
+            if self.dialog.is_some() { return; }
             self.poll_project_job();
             if self.dialog.is_some(){return}
             // A dialog can open a new document. Keep the focus selected by its action.
@@ -163,7 +200,9 @@ impl App {
 
     /// Wakes panels and the dialog after background work.
     pub fn poll_panels(&mut self) {
+        super::vcs::ops::poll(self);
         super::actions::gaps::poll(self);
+        super::beforelaunch::poll(self);
         self.poll_deploy();
         if let Some(rx)=self.menu_history.patch.as_ref()&&let Ok(result)=rx.try_recv(){
             self.menu_history.patch=None;

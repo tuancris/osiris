@@ -24,6 +24,33 @@ pub struct Row {
     pub expanded: bool,
 }
 
+/// Options of the Project view, kept in the state file (bits, with the sort key above them).
+pub const SHOW_HIDDEN: u32 = 1;
+pub const SHOW_EXCLUDED: u32 = 2;
+pub const DIRS_FIRST: u32 = 4;
+pub const ROOT_PATH: u32 = 8;
+pub const CLICK_OPEN: u32 = 16;
+pub const CLICK_EXPAND: u32 = 32;
+pub const FOLLOW: u32 = 64;
+const DEFAULTS: u32 = SHOW_HIDDEN | SHOW_EXCLUDED | DIRS_FIRST | ROOT_PATH;
+static OPTIONS: std::sync::LazyLock<std::sync::atomic::AtomicU32> =
+    std::sync::LazyLock::new(|| crate::state::get("tree.options").and_then(|v| v.parse().ok()).unwrap_or(DEFAULTS).into());
+
+pub fn options() -> u32 {
+    OPTIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn set_options(v: u32) {
+    OPTIONS.store(v, std::sync::atomic::Ordering::Relaxed);
+    crate::state::set("tree.options", &v.to_string());
+}
+/// 0 name, 1 type, 2 modification time.
+pub fn sort_of(options: u32) -> u32 {
+    options >> 8
+}
+pub fn set_sort(k: u32) {
+    set_options((options() & 0xff) | (k << 8));
+}
+
 const HIDDEN: &[&str] = &[".git", ".hg", ".svn", ".idea", ".osiris", "__pycache__", ".DS_Store"];
 
 fn nest_parent(name:&str)->Option<String>{
@@ -46,22 +73,31 @@ impl Node {
         if self.children.is_some() || !self.is_dir {
             return;
         }
+        let opts = options();
         let mut kids = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.path) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if HIDDEN.contains(&name.as_str()) {
+                if HIDDEN.contains(&name.as_str()) || (opts & SHOW_HIDDEN == 0 && name.starts_with('.')) {
                     continue;
                 }
                 let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
                 kids.push(Node::new(e.path(), is_dir));
             }
         }
-        kids.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            _ => natural_cmp(&a.name, &b.name),
-        });
+        let dirs = |a: &Node, b: &Node| if opts & DIRS_FIRST != 0 { b.is_dir.cmp(&a.is_dir) } else { Ordering::Equal };
+        match sort_of(opts) {
+            1 => {
+                let ext = |n: &Node| if n.is_dir { String::new() } else { n.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() };
+                kids.sort_by(|a, b| dirs(a, b).then_with(|| ext(a).cmp(&ext(b))).then_with(|| natural_cmp(&a.name, &b.name)));
+            }
+            2 => {
+                let mut timed: Vec<_> = kids.into_iter().map(|n| (std::fs::metadata(&n.path).and_then(|m| m.modified()).ok(), n)).collect();
+                timed.sort_by(|(ta, a), (tb, b)| dirs(a, b).then_with(|| tb.cmp(ta)).then_with(|| natural_cmp(&a.name, &b.name)));
+                kids = timed.into_iter().map(|(_, n)| n).collect();
+            }
+            _ => kids.sort_by(|a, b| dirs(a, b).then_with(|| natural_cmp(&a.name, &b.name))),
+        }
         self.children = Some(kids);
     }
 

@@ -67,7 +67,7 @@ pub struct Theme {
     pub vcs_modified: u32,
     pub tooltip: u32,
     pub close_hover: u32,
-    pub syn: [u32; 26],
+    pub syn: [u32; K::ALL.len()],
 }
 
 impl Theme {
@@ -147,6 +147,17 @@ impl Theme {
             0xbcbec4ff, // Punctuation
             0xbcbec4ff, // Parameter
             0xc57633ff, // Command
+            0x67a37cff, // DocTag
+            0xabadb3ff, // DocTagValue
+            0x68a67eff, // DocMarkup
+            0x5f826bff, // Docstring
+            0xaa4926ff, // KeywordArgument
+            0xb200b2ff, // Predefined
+            0xa5c261ff, // PrefixedString
+            0x548af7ff, // Link
+            0xcf8e6dff, // Heading
+            0xf75464ff, // Invalid
+            0x6f737aff, // Unused
         ],
     };
 
@@ -222,6 +233,17 @@ impl Theme {
             0x080808ff, // Punctuation
             0x080808ff, // Parameter
             0x0073bfff, // Command
+            0x8c8c8cff, // DocTag
+            0x3d3d3dff, // DocTagValue
+            0x8c8c8cff, // DocMarkup
+            0x067d17ff, // Docstring
+            0x660099ff, // KeywordArgument
+            0xb200b2ff, // Predefined
+            0x067d17ff, // PrefixedString
+            0x006dccff, // Link
+            0x871094ff, // Heading
+            0xf50000ff, // Invalid
+            0x8c8c8cff, // Unused
         ],
     };
 
@@ -297,6 +319,17 @@ impl Theme {
             0xe3e4e8ff, // Punctuation
             0xe3e4e8ff, // Parameter
             0xc57633ff, // Command
+            0x8fcca3ff, // DocTag
+            0xd2d4d9ff, // DocTagValue
+            0x90c9a3ff, // DocMarkup
+            0x8fb89cff, // Docstring
+            0xe0805cff, // KeywordArgument
+            0xf080f0ff, // Predefined
+            0x8ccc94ff, // PrefixedString
+            0x8fb3ffff, // Link
+            0xe8a885ff, // Heading
+            0xff8a95ff, // Invalid
+            0x8b8e95ff, // Unused
         ],
     };
 
@@ -372,6 +405,17 @@ impl Theme {
             0x657b83ff, // Punctuation
             0x657b83ff, // Parameter
             0x268bd2ff, // Command
+            0x859900ff, // DocTag
+            0x268bd2ff, // DocTagValue
+            0x93a1a1ff, // DocMarkup
+            0x2aa198ff, // Docstring
+            0xdc322fff, // KeywordArgument
+            0x2aa198ff, // Predefined
+            0x2aa198ff, // PrefixedString
+            0x268bd2ff, // Link
+            0x268bd2ff, // Heading
+            0xdc322fff, // Invalid
+            0x657b83ff, // Unused
         ],
     };
 
@@ -447,6 +491,17 @@ impl Theme {
             0x839496ff, // Punctuation
             0x839496ff, // Parameter
             0x268bd2ff, // Command
+            0x859900ff, // DocTag
+            0x268bd2ff, // DocTagValue
+            0x586e75ff, // DocMarkup
+            0x2aa198ff, // Docstring
+            0xdc322fff, // KeywordArgument
+            0x2aa198ff, // Predefined
+            0x2aa198ff, // PrefixedString
+            0x268bd2ff, // Link
+            0x268bd2ff, // Heading
+            0xdc322fff, // Invalid
+            0x839496ff, // Unused
         ],
     };
 

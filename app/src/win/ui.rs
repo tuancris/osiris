@@ -3,6 +3,7 @@
 //! the Islands style and register a `Hit` the caller chooses.
 
 use super::app::{App, Hit};
+use super::dialog_focus::Kind;
 use super::gfx::{Align, Font, R};
 use super::input::Mods;
 use super::sys;
@@ -25,6 +26,8 @@ pub struct TextField {
     pub multiline: bool,
     pub placeholder: String,
     pub search_icon:bool,
+    /// Painted without its own box (the caller drew one).
+    pub bare: bool,
     pub scroll_x: f32,
     pub scroll_y: f32,
 }
@@ -251,7 +254,7 @@ impl TextField {
         } else {
             (0, self.text.len())
         };
-        let p = self.offset_in(app, ls, le, x - r.x - if self.search_icon{29.}else{8.} + self.scroll_x, font);
+        let p = self.offset_in(app, ls, le, x - r.x - if self.search_icon{29.}else if self.bare{2.}else{8.} + self.scroll_x, font);
         if clicks >= 3 {
             self.anchor = ls;
             self.caret = le;
@@ -278,14 +281,22 @@ impl App {
     /// A bordered text field. `focused` draws the accent border and the caret.
     pub fn ui_field(&mut self, f: &mut TextField, r: R, focused: bool, hit: Hit) {
         let t = self.theme;
-        self.gfx.fill_round(r, 4.0, t.input_bg);
-        self.gfx.stroke_round(r, 4.0, if focused { t.accent } else { t.border_popup }, if focused { 2.0 } else { 1.0 });
+        self.dialog_control(hit, r, if f.multiline { Kind::Multiline } else { Kind::Field });
+        // While a button or check box of the dialog has the keyboard, no field shows a caret.
+        let focused = focused && !(self.dlg.painting && self.dlg.focus.is_some());
+        if focused && self.dlg.painting && let Hit::Dialog(id) = hit {
+            self.dlg.field = Some(id);
+        }
+        if !f.bare {
+            self.gfx.fill_round(r, 4.0, t.input_bg);
+            self.gfx.stroke_round(r, 4.0, if focused { t.accent } else { t.tab_border_inactive }, if focused { 2.0 } else { 1.0 });
+        }
         let font = if f.large { Font::Ui14 } else { Font::Ui13 };
         let pad=if f.search_icon{
             self.gfx.icon(icons::SEARCH,t.dark,r.x+7.,r.y+(r.h-14.)/2.,14.);
             29.
-        }else{8.};
-        let inner = R::new(r.x + pad, r.y, r.w - pad-8., r.h);
+        }else if f.bare{2.}else{8.};
+        let inner = R::new(r.x + pad, r.y, r.w - pad-if f.bare{2.}else{8.}, r.h);
         self.gfx.clip(R::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0));
         if f.text.is_empty() && !f.placeholder.is_empty() {
             self.gfx.text(&f.placeholder, if f.multiline { R::new(inner.x, r.y + 4.0, inner.w, 20.0) } else { inner }, font, t.fg_faint, Align::Left);
@@ -352,12 +363,18 @@ impl App {
     pub fn ui_button(&mut self, r: R, label: &str, primary: bool, enabled: bool, hit: Hit) {
         let t = self.theme;
         let hot = enabled && self.hover_is(hit);
+        if enabled {
+            self.dialog_control(hit, r, if primary { Kind::Default } else { Kind::Button });
+            self.dialog_ring(hit, r, 4.0);
+        }
         if primary && enabled {
             self.gfx.fill_round(r, 4.0, if hot { (t.accent & 0xffffff00) | 0xe0 } else { t.accent });
             self.gfx.text(label, r, Font::Ui13, 0xffffffff, Align::Center);
         } else {
-            self.gfx.fill_round(r, 4.0, if hot { t.toolbar_hover } else { t.button_bg });
-            self.gfx.stroke_round(r, 4.0, t.border_popup, 1.0);
+            if enabled {
+                self.gfx.fill_round(r, 4.0, if hot { t.toolbar_hover } else { t.button_bg });
+            }
+            self.gfx.stroke_round(r, 4.0, if enabled { t.tab_border_inactive } else { t.border }, 1.0);
             self.gfx.text(label, r, Font::Ui13, if enabled { t.fg_strong } else { t.fg_faint }, Align::Center);
         }
         if enabled {
@@ -367,13 +384,15 @@ impl App {
 
     /// Width a button needs for `label`.
     pub fn button_w(&self, label: &str) -> f32 {
-        (self.gfx.measure(label, Font::Ui13) + 28.0).max(72.0)
+        (self.gfx.measure(label, Font::Ui13) + 32.0).max(72.0)
     }
 
     /// A check box with its label; returns the total width.
     pub fn ui_checkbox(&mut self, x: f32, y: f32, label: &str, checked: bool, hit: Hit) -> f32 {
         let t = self.theme;
         let b = R::new(x, y + 4.0, 16.0, 16.0);
+        self.dialog_control(hit, b, Kind::Check);
+        self.dialog_ring(hit, b, 3.0);
         if checked {
             self.gfx.fill_round(b, 3.0, t.accent);
             // A tick drawn with two strokes of small squares.
@@ -385,7 +404,7 @@ impl App {
             }
         } else {
             self.gfx.fill_round(b, 3.0, t.input_bg);
-            self.gfx.stroke_round(b, 3.0, if self.hover_is(hit) { t.accent } else { t.border_popup }, 1.0);
+            self.gfx.stroke_round(b, 3.0, if self.hover_is(hit) { t.accent } else { t.fg_faint }, 1.0);
         }
         let lw = self.gfx.measure(label, Font::Ui13);
         self.gfx.text(label, R::new(x + 22.0, y, lw + 2.0, 24.0), Font::Ui13, t.fg_strong, Align::Left);
@@ -397,8 +416,10 @@ impl App {
     /// A combo box face (open a menu on click with `open_menu_below`).
     pub fn ui_combo(&mut self, r: R, text: &str, hit: Hit) {
         let t = self.theme;
+        self.dialog_control(hit, r, Kind::Combo);
         self.gfx.fill_round(r, 4.0, if self.hover_is(hit) { t.toolbar_hover } else { t.button_bg });
-        self.gfx.stroke_round(r, 4.0, t.border_popup, 1.0);
+        let ring = self.dlg.ringed(hit);
+        self.gfx.stroke_round(r, 4.0, if ring { t.accent } else { t.tab_border_inactive }, if ring { 2.0 } else { 1.0 });
         self.gfx.text(text, R::new(r.x + 8.0, r.y, r.w - 30.0, r.h), Font::Ui13, t.fg_strong, Align::Left);
         self.gfx.icon(icons::CHEVRON_DOWN, t.dark, r.r() - 22.0, r.y + (r.h - 16.0) / 2.0, 16.0);
         self.push_hit(r, hit);

@@ -23,16 +23,40 @@ pub struct RunConfig {
     pub env: String,
     /// Run `script` as a module (`python -m`).
     pub module: bool,
+    /// Kept in the workspace only (`runConfigurations.local.json`), not in the project file.
+    pub local: bool,
+    /// Before launch tasks, in order.
+    pub before: Vec<BeforeTask>,
+}
+
+/// One step of a configuration's "Before launch" list.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BeforeTask {
+    /// `run` (another configuration's id), `command` (a shell line), `build` or `toolWindow`.
+    pub kind: String,
+    #[serde(default)]
+    pub target: String,
 }
 
 fn file(project: &Path) -> PathBuf {
     project.join(".osiris").join("runConfigurations.json")
 }
 
+const LOCAL: &str = "runConfigurations.local.json";
+
 pub fn load(project: Option<&Path>) -> Vec<RunConfig> {
-    read(project, "runConfigurations.json")
+    let mut all = read(project, "runConfigurations.json");
+    // Local ones go back to their place in the list.
+    for (at, mut c) in read_at(project, LOCAL) {
+        c.local = true;
+        all.insert(at.min(all.len()), c);
+    }
+    all
 }
 pub fn read(project: Option<&Path>, name: &str) -> Vec<RunConfig> {
+    read_at(project, name).into_iter().map(|(_, c)| c).collect()
+}
+fn read_at(project: Option<&Path>, name: &str) -> Vec<(usize, RunConfig)> {
     let Some(project) = project else { return Vec::new() };
     let Ok(text) = std::fs::read_to_string(file(project).with_file_name(name)) else { return Vec::new() };
     let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -41,7 +65,7 @@ pub fn read(project: Option<&Path>, name: &str) -> Vec<RunConfig> {
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
     items
         .iter()
-        .map(|v| RunConfig {
+        .map(|v| (v.get("at").and_then(|x| x.as_u64()).unwrap_or(0) as usize, RunConfig {
             name: s(v, "name"),
             folder: s(v, "folder"),
             id: s(v, "id"),
@@ -54,22 +78,44 @@ pub fn read(project: Option<&Path>, name: &str) -> Vec<RunConfig> {
             interpreter: s(v, "interpreter"),
             env: s(v, "env"),
             module: v.get("module").and_then(|x| x.as_bool()).unwrap_or(false),
-        })
-        .filter(|c| !c.name.is_empty())
+            local: false,
+            before: serde_json::from_value(v["before"].clone()).unwrap_or_default(),
+        }))
+        .filter(|(_, c)| !c.name.is_empty())
         .collect()
 }
 
 pub fn save(project: &Path, configs: &[RunConfig]) -> std::io::Result<()> {
-    write(project, configs, "runConfigurations.json")
+    let (local, shared): (Vec<_>, Vec<_>) = configs.iter().enumerate().partition(|(_, c)| c.local);
+    let path = file(project).with_file_name(LOCAL);
+    if !local.is_empty() || path.is_file() {
+        write_at(project, &local, LOCAL)?;
+        // Like `.idea/.gitignore`: what stays on this machine is not offered to Git.
+        let ignore = path.with_file_name(".gitignore");
+        if !local.is_empty() && !ignore.exists() {
+            std::fs::write(ignore, "*.local.json\n")?;
+        }
+    }
+    write_at(project, &shared, "runConfigurations.json")
 }
 pub fn write(project: &Path, configs: &[RunConfig], name: &str) -> std::io::Result<()> {
+    write_at(project, &configs.iter().enumerate().collect::<Vec<_>>(), name)
+}
+fn write_at(project: &Path, configs: &[(usize, &RunConfig)], name: &str) -> std::io::Result<()> {
     let arr: Vec<serde_json::Value> = configs
         .iter()
-        .map(|c| {
-            serde_json::json!({
+        .map(|(at, c)| {
+            let mut v = serde_json::json!({
                 "name": c.name,"folder":c.folder,"id":c.id,"compound":c.compound, "kind":c.kind,"values":c.values, "script": c.script, "params": c.params, "cwd": c.cwd,
                 "interpreter": c.interpreter, "env": c.env, "module": c.module,
-            })
+            });
+            if c.local {
+                v["at"] = (*at).into();
+            }
+            if !c.before.is_empty() {
+                v["before"] = serde_json::to_value(&c.before).unwrap_or_default();
+            }
+            v
         })
         .collect();
     let p = file(project).with_file_name(name);
@@ -114,6 +160,27 @@ pub fn parse_env(s: &str) -> Vec<(String, String)> {
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .filter(|(k, _)| !k.is_empty())
         .collect()
+}
+
+/// The path macros offered for a working directory, as in OpenIDEA.
+pub const MACROS: [(&str, &str); 3] =
+    [("$PROJECT_DIR$", "Project root"), ("$ContentRoot$", "Content root"), ("$USER_HOME$", "User home directory")];
+
+fn expand_macros(s: &str, project: &Path) -> String {
+    if !s.contains('$') {
+        return s.into();
+    }
+    let root = project.to_string_lossy();
+    let mut out = s.to_string();
+    for m in ["$PROJECT_DIR$", "$ProjectFileDir$", "$ContentRoot$"] {
+        out = out.replace(m, &root);
+    }
+    if out.contains("$USER_HOME$")
+        && let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+    {
+        out = out.replace("$USER_HOME$", &home.to_string_lossy());
+    }
+    out
 }
 
 impl RunConfig {
@@ -283,6 +350,12 @@ impl RunConfig {
     }
     fn local(&self, project: &Path) -> Result<super::run::Launch, String> {
         use super::runtypes::*;
+        if self.cwd.contains('$') || self.env.contains('$') {
+            let (cwd, env) = (expand_macros(&self.cwd, project), expand_macros(&self.env, project));
+            if cwd != self.cwd || env != self.env {
+                return RunConfig { cwd, env, ..self.clone() }.local(project);
+            }
+        }
         if self.kind.is_empty() {
             return Ok(self.command(project));
         }

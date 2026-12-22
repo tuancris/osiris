@@ -195,7 +195,13 @@ impl App {
         match c{
             "output.top"=>{self.console_scroll=0.;self.console_follow=false;}
             "output.end"=>self.console_follow=true,
+            "output.wrap"=>self.console_soft_wrap(),
+            "output.find"=>self.console_find_open(),
+            c if c.starts_with("output.level")=>if let Ok(i)=c[12..].parse::<u8>(){self.con.levels^=1<<i;},
             "output.selectall"=>{self.focus=super::app::Focus::Console;self.console_select_all();}
+            "output.closeAll"=>self.close_run_tabs(false,false),
+            "output.closeOthers"=>self.close_run_tabs(true,false),
+            "output.pin"=>self.run_tab_pin(),
             "output.close"=>self.close_run(self.run_tab,false),
             "output.past"=>{self.past_runs.clear();self.select_run_tab(0);}
             "output.copy"|"output.clear"=>{
@@ -313,7 +319,7 @@ impl App {
     }
 
     /// Right click on a Project view row.
-    fn selected_paths(&self) -> Vec<std::path::PathBuf> {
+    pub(super) fn selected_paths(&self) -> Vec<std::path::PathBuf> {
         self.rows.get(self.tree_range()).unwrap_or_default().iter().map(|r|r.path.clone()).collect()
     }
 
@@ -389,10 +395,10 @@ impl App {
                 self.focus = Focus::Panel(t);
                 self.with_panel(t, |p, app| p.context(app, id, x, y));
             }
-            Some(Hit::EditorText) => {
+            Some(Hit::EditorText | Hit::Gutter) => {
                 self.focus = Focus::Editor;
                 // Right click on a breakpoint: edit its condition, as IDEA's breakpoint balloon does.
-                if x < self.text_x - 4.0 && x > self.text_x - 26.0
+                if x < self.text_x - 5.0 - super::chrome::FOLD - super::chrome::BAR
                     && let Some(p) = self.pos_at(self.text_x, y)
                     && let Some(od) = self.doc()
                     && let Some(path) = od.doc.path.clone()
@@ -454,9 +460,12 @@ impl App {
                     self.open_menu(items,x,y);
                 }
             }
+            Some(Hit::ToolHeader(t)|Hit::PanelHeader(t)|Hit::ToolOptions(t)|Hit::PanelHide(t))=>{
+                let v=self.tool_options_menu(t);self.open_menu(v,x,y);
+            }
             Some(Hit::RunTab(i)|Hit::CloseRun(i))=>{
                 self.select_run_tab(i);
-                self.open_menu(self.output_menu(true),x,y);
+                let v=self.run_tab_menu();self.open_menu(v,x,y);
             }
             Some(Hit::Console|Hit::ConsoleLink(_)) if matches!(self.bottom_tool,Some(Tool::Run|Tool::Debug))=>{
                 self.open_menu(self.output_menu(false),x,y);
@@ -481,6 +490,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::None => {}
         Action::Menu(i) => super::on_menu(hwnd, i),
         Action::RemoveStripe(t) => { super::with_app(|app| app.remove_from_stripe(t)); }
+        Action::ToolView(t, v) => { super::with_app(|app| app.tool_view(t, v)); }
         Action::Tool(t) => {
             super::with_app(|app| app.show_tool(t));
         }
@@ -513,7 +523,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
         }
         Action::OpenRecent(p) => {
             if p.is_dir() {
-                super::with_app(|app| app.open_project(&p));
+                super::with_app(|app| app.open_project_with_policy(&p));
             } else {
                 super::with_app(|app| app.flash(format!("{} no longer exists", p.display())));
             }
@@ -530,6 +540,9 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 app.git_stream(&refs);
             });
         }
+        Action::RunTest(line) => {super::with_app(|a| a.run_test_at(line));}
+        Action::SetIndent(n) => {super::with_app(|a| a.set_indent(n));}
+        Action::RestartLsp(lang) => {super::with_app(|a| a.restart_lsp(lang));}
         Action::AddWatch(e) => {
             super::with_app(|app| app.debug_cmd(|d| d.add_watch(e)));
         }
@@ -554,6 +567,13 @@ pub fn run_action(hwnd: HWND, a: Action) {
 }
 
 fn run_cmd(hwnd: HWND, c: &'static str) {
+    if c == "vcs.browseFolder" {
+        if let Some(path) = super::sys::pick(hwnd, true) {
+            super::with_app(|a| super::vcs::form::browsed(a, path));
+        }
+        return;
+    }
+    if (c.starts_with("vcs.") || c.starts_with("git.")) && super::with_app(|a| super::vcs::forms::command(a,c)) == Some(true) { return; }
     if let Some(tool) = c.strip_prefix("debugger.install:") {
         super::with_app(|app| app.install_debugger(tool));
         return;
@@ -707,6 +727,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         "edit.blame"=>{super::with_app(|a|a.annotate());}
         "edit.resolve"=>{super::with_app(super::diff::merge::open);}
         "edit.history"=>{super::with_app(|a|a.show_history());}
+        c if c.starts_with("tree.") && super::with_app(|a|a.project_view_command(c))==Some(true)=>{}
         "tree.nest"=>{super::with_app(|app|{
             let old=app.rows.get(app.tree_sel).map(|r|r.path.clone());
             let on=crate::state::get("tree.nest").as_deref()==Some("1");
@@ -818,29 +839,10 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
         "tree.rename" => {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             super::with_app(|app| {
-                let initial = name.clone();
-                app.open_dialog(Box::new(InputDialog::new("Rename", "New name:", &initial, move |app, new| {
+                if app.tree_rename_inline(&p) { return; }
+                app.open_dialog(Box::new(InputDialog::new("Rename", "New name:", &name.clone(), move |app, new| {
                     let new = new.trim();
-                    if new.is_empty() || new == name {
-                        return;
-                    }
-                    if !project_menu::valid_name(new) { app.flash("Invalid name"); return; }
-                    let target = p.with_file_name(new);
-                    if target.exists() { app.flash("Name already exists"); return; }
-                    app.save_all();
-                    match std::fs::rename(&p, &target) {
-                        Ok(()) => {
-                            for d in &mut app.docs {
-                                if let Some(dp) = d.doc.path.clone()
-                                    && let Ok(rest) = dp.strip_prefix(&p)
-                                {
-                                    d.doc.path = Some(if rest.as_os_str().is_empty() { target.clone() } else { target.join(rest) });
-                                }
-                            }
-                            app.refresh_tree_keep();
-                        }
-                        Err(e) => app.notice("Cannot rename", format!("{}: {e}", p.display()), 2, vec![]),
-                    }
+                    if !new.is_empty() && new != name { rename_path(app, &p, new); }
                 })))
             });
         }
@@ -961,5 +963,24 @@ impl App {
         }
         self.refresh_tree_keep();
         self.flash("Reloaded from disk");
+    }
+}
+
+pub(super) fn rename_path(app: &mut App, p: &Path, new: &str) {
+    if !project_menu::valid_name(new) { app.flash("Invalid name"); return; }
+    let target = p.with_file_name(new);
+    if target.exists() { app.flash("Name already exists"); return; }
+    match std::fs::rename(&p, &target) {
+        Ok(()) => {
+            for d in &mut app.docs {
+                if let Some(dp) = d.doc.path.clone()
+                    && let Ok(rest) = dp.strip_prefix(&p)
+                {
+                    d.doc.path = Some(if rest.as_os_str().is_empty() { target.clone() } else { target.join(rest) });
+                }
+            }
+            app.refresh_tree_keep();
+        }
+        Err(e) => app.notice("Cannot rename", format!("{}: {e}", p.display()), 2, vec![]),
     }
 }

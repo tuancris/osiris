@@ -89,6 +89,13 @@ impl App {
         (item.enabled && !matches!(item.action, Action::None | Action::ChooseSource(_))).then_some(item.action)
     }
 
+    /// What an OpenIDEA action id runs here (`Action::None`: unavailable).
+    #[cfg(test)]
+    pub fn resolve(&self, c: &'static str) -> Action {
+        let item = self.binding(c, "", "");
+        if item.enabled { item.action } else { Action::None }
+    }
+
     fn binding(&self, c: &'static str, label: &str, hint: &str) -> MenuItem {
         use Action::{Cmd as C, Menu as A, Tool as T};
         use id::*;
@@ -97,6 +104,7 @@ impl App {
         let project = self.project.is_some();
         let single = |s| path.map(|p| Action::SinglePath(s, p.clone())).unwrap_or(Action::None);
         let (action, key) = match c {
+            _ if let Some((on, key)) = crate::win::search::commands::supports(self, c) => (if on { C(c) } else { Action::None }, if key.is_empty() { hint } else { key }),
             "file.importSettings"
             | "workspace.create"
             | "workspace.open"
@@ -203,10 +211,11 @@ impl App {
             "debug.evaluate" => (C(c), "Alt+F8"),
             "debug.toggleBreakpoint" => (C("debug.breakpoint"), "Ctrl+F8"),
             "vcs.commit" => (T(Tool::Commit), "Ctrl+K"),
-            "vcs.push" => (Action::Git(vec!["push".into()]), "Ctrl+Shift+K"),
-            "vcs.update" => (Action::Git(vec!["pull".into(), "--rebase".into()]), "Ctrl+T"),
-            "vcs.pull" => (Action::Git(vec!["pull".into()]), ""),
-            "vcs.fetch" => (Action::Git(vec!["fetch".into(), "--all".into(), "--prune".into()]), ""),
+            "vcs.merge" | "vcs.rebase" | "vcs.newTag" | "vcs.resetHead" | "vcs.compareWithBranch" | "vcs.newWorktree" | "vcs.unstash" | "vcs.clone" | "vcs.cloneProject" | "vcs.manageRemotes" | "vcs.checkoutRevision" => (C(c), hint),
+            "vcs.push" => (C(c), "Ctrl+Shift+K"),
+            "vcs.update" => (C(c), "Ctrl+T"),
+            "vcs.pull" => (C(c), ""),
+            "vcs.fetch" => (C(c), ""),
             "vcs.branches" => (C("git.branches"), ""),
             "vcs.newBranch" => (C("git.newbranch"), ""),
             "vcs.showLog" => (T(Tool::Git), "Alt+9"),
@@ -349,6 +358,7 @@ impl App {
 }
 pub(super) fn execute(hwnd: HWND, c: &'static str) {
     use crate::win::runchooser::Mode;
+    if crate::win::search::commands::execute(hwnd, c) { return }
     if c.starts_with("macro."){with_app(|a|crate::win::macros::run(a,c,None));return}
     if c.starts_with("deployment."){with_app(|a|crate::win::deploy::menu(a,c,None));return}
     if gaps_run::supports(c){return gaps_run::execute(hwnd,c)}
@@ -411,21 +421,10 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
             });
         }
         "file.newProject" => {
-            if let Some(parent) = sys::pick(hwnd, true) {
-                with_app(|a| {
-                    a.open_dialog(Box::new(InputDialog::new("New Project", "New folder name:", "", move |a, name| {
-                        if !simple_name(&name) {
-                            a.flash("Invalid folder name");
-                            return;
-                        }
-                        let dir = parent.join(name);
-                        match std::fs::create_dir(&dir) {
-                            Ok(()) => a.open_project(&dir),
-                            Err(e) => a.flash(e.to_string()),
-                        }
-                    })))
-                });
-            }
+            with_app(|a| {
+                let d = crate::win::newproject::NewProjectDialog::new(a);
+                a.open_dialog(Box::new(d));
+            });
         }
         "file.newUntitled" => {
             with_app(|a| {
