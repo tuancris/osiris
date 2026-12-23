@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/osiris.png" alt="" width="96"></p>
 <h1 align="center">Osiris</h1>
-<p align="center"><strong>A native Rust IDE built to leave more RAM for the code you run.</strong></p>
+<p align="center"><strong>One native Rust IDE for your entire stack. Fast startup, tiny memory footprint.</strong></p>
 
 <p align="center">
   <a href="https://github.com/tuancris/osiris/releases/download/v0.2.13/Osiris-0.2.13-macos-universal.dmg"><img alt="Download macOS Universal 0.2.13" src="https://img.shields.io/badge/macOS_Universal-0.2.13-7956E8?style=for-the-badge&amp;logo=apple"></a>
@@ -12,11 +12,11 @@
   <a href="#architecture">Architecture</a> · <a href="#quick-start">Install</a> · <a href="#inside-the-ide">Features</a> · <a href="#coding-agents">Agents</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#build-from-source">Build</a>
 </p>
 
-**Windows uses Rust, Win32, Direct2D and DirectWrite. macOS uses Rust, AppKit, Core Graphics and Core Text.** Both versions open your project without starting a WebView, Electron or a JVM for the IDE.
+Many developers love JetBrains IDEs for the way they navigate code, debug applications and explore databases. I do too. But open a few large projects across PyCharm, IntelliJ IDEA and WebStorm, and the IDEs alone can take up gigabytes of RAM.
 
-I built Osiris for the moment an Odoo request stops at a breakpoint. Python is running, PostgreSQL is serving queries, and the browser is waiting for a response. I want the debugger, terminal and database tools within reach, and I want most of my laptop’s memory available to the application I’m investigating.
+**I built Osiris to bring the tools I love across JetBrains IDEs into one IDE that opens as quickly as a text editor and uses very little memory.** I want to jump from a TypeScript component to a Python breakpoint to a SQL query without switching apps or relearning shortcuts.
 
-That led to a question I could measure. **How much memory does the IDE itself need to show my code?**
+Osiris runs natively on Windows and macOS. In early tests, the first window appeared in **under a third of a second** on both machines, and the IDE used **under 50 MiB of RAM** three seconds later.
 
 | Machine and workload | Time to visible window | IDE memory 3 seconds later |
 |---|---:|---:|
@@ -29,7 +29,9 @@ These early benchmarks measure the IDE process alone, with system caches left in
 
 ## Architecture
 
-When I tried [OpenIDEA](https://github.com/l0ng-ai/openidea), I liked how familiar its project tree, tabs and run controls felt. In Task Manager, the main process looked small. Counting the WebView processes changed the picture. I kept OpenIDEA’s Rust backend as the starting point and built a native interface for each platform.
+When I tried [OpenIDEA](https://github.com/l0ng-ai/openidea), its project navigation, editor tabs and run controls felt remarkably close to JetBrains. I saw room to cut memory use in the way it draws the interface. Its WebView processes accounted for a large share of the RAM I saw in Task Manager.
+
+**My target for Osiris is to use one-tenth of the RAM I saw OpenIDEA use, including its WebView processes.** To get there, I chose **Rust + Win32 + Direct2D** on Windows and **Rust + AppKit** on macOS. Neither version needs a WebView, Electron or a JVM to display the IDE.
 
 ### Why build two renderers?
 
@@ -39,7 +41,7 @@ When I tried [OpenIDEA](https://github.com/l0ng-ai/openidea), I liked how famili
 | Rust + [GPUI](https://gpui.rs/) | A shared Rust framework handles layout and GPU rendering without a WebView. |
 | Osiris | Rust workbench code calculates where to draw. Each platform calls its own graphics and text APIs directly. |
 
-The reason to go this far is control. I can decide which text layouts to reuse, when to repaint a panel and how to handle fractional display scaling. The benchmarks below measure Osiris alone. A fair speed comparison would require running the same workload on each implementation.
+The reason to go this far is control. I can decide which text layouts to reuse, when to repaint a panel and how to handle fractional display scaling. The published benchmarks measure Osiris alone.
 
 Take the breakpoint in the screenshot. The red dot has to stay aligned with the line number and the source text as you scroll, resize the window or change display scaling. The workbench decides where the line belongs. Each platform has its own way of getting it onto the screen.
 
@@ -48,7 +50,7 @@ Take the breakpoint in the screenshot. The red dot has to stay aligned with the 
 | [Windows renderer](app/src/win/gfx.rs) | Win32 | Direct2D draws the gutter, selection and panels. DirectWrite lays out the text. |
 | [macOS renderer](app/src/mac/gfx.rs) | AppKit | Core Graphics draws the same elements. Core Text lays out the text. |
 
-Maintaining two renderers means chasing down the same one-pixel misalignment on two operating systems. I chose that work because I want opening a single Python file to feel as quick as opening a text editor, even in the IDE I use to debug an entire Odoo request.
+Maintaining two renderers means chasing down the same one-pixel misalignment on two operating systems. I chose that work because I want opening a single Python file to feel as quick as opening a text editor, even with a full debugger built in.
 
 ## Quick start
 
@@ -68,8 +70,6 @@ The macOS app has an ad-hoc signature and has not been notarized by Apple. Gatek
 ## Inside the IDE
 
 ### Follow a Python request from breakpoint to fix
-
-For an Odoo project on Windows, start with the Python environment you already use. Set the script to `odoo-bin`, supply your usual arguments and working directory, then place a breakpoint in the method you want to inspect.
 
 1. Press **Shift+F9** and reproduce the request in your browser.
 2. Pick a stack frame and inspect the local variables. Add a watch for a value you want to follow, then press **F8** to step over a call.
@@ -294,9 +294,7 @@ The [packaging script](packaging/macos/build-dmg.sh) writes the Universal disk i
 
 [Open an issue](https://github.com/tuancris/osiris/issues/new) with your OS, Osiris version, project type and the smallest example that reproduces the problem. For rendering issues, include display scaling and a screenshot with private information removed. For performance reports, include the workload, sampling time, memory metric and which processes you counted.
 
-## Credits and license
-
-Osiris builds on [OpenIDEA](https://github.com/l0ng-ai/openidea). Its Rust backend crates, language definitions, Java helpers and plugin interfaces gave this project a foundation for building the native Windows and macOS interfaces.
+## License and notices
 
 Apache License 2.0 — see [`LICENSE`](LICENSE). Third-party notices are in [`NOTICE`](NOTICE) and
 [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
