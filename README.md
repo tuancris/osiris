@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/osiris.png" alt="" width="96"></p>
 <h1 align="center">Osiris</h1>
-<p align="center"><strong>One native Rust IDE for your entire stack. Fast startup, tiny memory footprint.</strong></p>
+<p align="center"><strong>One native Rust IDE for your entire stack. Fast startup, low memory use, and parallel AI agents.</strong></p>
 
 <p align="center">
   <a href="https://github.com/tuancris/osiris/releases/download/v0.2.13/Osiris-0.2.13-macos-universal.dmg"><img alt="Download macOS Universal 0.2.13" src="https://img.shields.io/badge/macOS_Universal-0.2.13-7956E8?style=for-the-badge&amp;logo=apple"></a>
@@ -15,6 +15,8 @@
 Many developers love JetBrains IDEs for the way they navigate code, debug applications and explore databases. I do too. But open a few large projects across PyCharm, IntelliJ IDEA and WebStorm, and the IDEs alone can take up gigabytes of RAM.
 
 **I built Osiris to bring the tools I love across JetBrains IDEs into one IDE that opens as quickly as a text editor and uses very little memory.** I want to jump from a TypeScript component to a Python breakpoint to a SQL query without switching apps or relearning shortcuts.
+
+**I also wanted to coordinate a team of AI coding agents from the same editor.** Give one agent the Python API, another the TypeScript UI, and a third the regression tests. Let them work in parallel while you keep coding. The [Agent Tasks board](#coding-agents) shows who needs your input, and separate Git worktrees let you review each diff before deciding what to merge.
 
 Osiris runs natively on Windows and macOS. In early tests, the first window appeared in **under a third of a second** on both machines, and the IDE used **under 50 MiB of RAM** three seconds later.
 
@@ -117,15 +119,27 @@ Language support depends on your platform, toolchain and debug adapter. A langua
 
 ## Coding agents
 
-On Windows, open **New Agent Task**, choose an installed provider and select a model. If your provider has added models, open the model menu and choose **Refresh models** to query the CLI again. The macOS agent panel has a different set of controls.
+### One feature, three agents working in parallel
 
-For a first task, paste a screenshot of a UI bug, describe the expected behavior and ask the agent for a regression test. Review the resulting diff and run the test locally before merging.
+Imagine adding CSV export to a reporting dashboard. Start by agreeing on the endpoint, column order, and a sample CSV. Give each agent that same small spec and its own Git worktree.
+
+| Agent | Assignment | What to check in review |
+| --- | --- | --- |
+| Backend | Stream filtered rows from the Python API. | Does the export respect the user's permissions? |
+| Frontend | Add an Export button to the TypeScript dashboard. | Does it send the filters currently on screen? |
+| Tests | Write regression tests against the sample CSV. | Do commas, quotes, and non-English names survive a round trip? |
+
+While the agents work, you can keep your own checkout open in the debugger. If the frontend agent asks what to do with an empty report, answer from the board while the other two keep working. Review each diff separately, then run the tests against the combined changes.
 
 ![Agent Tasks board in Osiris](docs/screenshots/agent-tasks.png)
 
-- **Task board** tracks sessions and highlights tasks waiting for input.
+- **Task board** highlights sessions waiting for input. Set a parallel task limit per machine to leave room for your own builds.
 - **Git worktrees** give independent tasks separate working directories so you can review changes in isolation.
 - **Experimental workflows** include handoff between providers, Swarm Board and scheduled tasks. Support varies by CLI and model.
+
+### Start your first task
+
+On Windows, open **New Agent Task**, choose an installed provider and select a model. Use **Refresh models** to query the CLI again. Try pasting a screenshot of a UI bug, describing the expected behavior and asking for a regression test. The macOS agent panel has a different set of controls.
 
 Sign in through your provider’s CLI, such as Claude Code or Codex. Image input requires a compatible provider. Agent processes use additional memory and your provider may charge for usage.
 
