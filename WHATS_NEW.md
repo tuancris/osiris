@@ -10,6 +10,7 @@ of that version and is used as the body of its GitHub release.
 - View as Table for pandas DataFrames and Series and for numpy arrays, from the link next to the value or its menu. It reads one page of rows and columns at a time and follows you while stepping with F8.
 - Variables and watches refresh after an evaluated expression changes them.
 - Data grids no longer draw scrolled cells over the row numbers and the header.
+- Values beside the code stay on one line. Arrays and data frames used to spill over the lines below.
 
 ## 0.2.15
 

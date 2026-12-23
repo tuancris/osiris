@@ -104,7 +104,7 @@ fn debug_expressions_flow() {
         let dkey = |a: &mut App, k: VIRTUAL_KEY| a.with_dialog(|d, a| d.key(a, k.0, &none)).unwrap();
         let field = |a: &mut App| a.with_dialog(|d, _| d.as_any().downcast_mut::<Evaluate>().unwrap().field.text.clone()).unwrap();
         a.with_dialog(|d, _| d.as_any().downcast_mut::<Evaluate>().unwrap().field.set(""));
-        dtyped(&mut a, "ord");
+        dtyped(&mut a, "orde"); // `ord` is a builtin
         until(&mut a, "dialog list", |a| a.dbg.expr.open());
         shot(&mut a, "evaluate-completion.png");
         a.on_key(VK_TAB.0);

@@ -71,6 +71,18 @@ pub fn name_at(line: &[char], pos: usize) -> Option<((usize, usize), String)> {
     Some(((a, b), line[s..b].iter().collect()))
 }
 
+/// A value for the end of a source line: arrays and data frames print several lines, which
+/// would run over the code below.
+fn short_value(v: &str) -> String {
+    let head: String = v.chars().take(600).collect();
+    let one = if head.contains(['\n', '\r']) { head.split_whitespace().collect::<Vec<_>>().join(" ") } else { head };
+    let mut s: String = one.chars().take(60).collect();
+    if s.len() < one.len() {
+        s.push('…');
+    }
+    s
+}
+
 /// Inline debug values for one source line, as IDEA paints after the code: `name: value` for each
 /// local the line mentions (not after a `.`, not in a `#` comment), first five, in order.
 pub fn inline_values(text: &str, vals: &std::collections::HashMap<String, String>) -> String {
@@ -112,13 +124,7 @@ impl App {
             .locals()
             .iter()
             .filter(|v| !v.name.starts_with("__") && !v.name.contains(' '))
-            .map(|v| {
-                let mut s: String = v.value.chars().take(60).collect();
-                if v.value.chars().count() > 60 {
-                    s.push('…');
-                }
-                (v.name.clone(), s)
-            })
+            .map(|v| (v.name.clone(), short_value(&v.value)))
             .collect();
         Some((path, line, vals))
     }
@@ -281,6 +287,13 @@ mod tests {
         // `off` counts characters: the needle may start with a multi-byte letter (đ).
         let pos = s[..s.find(needle).unwrap()].chars().count() + off;
         name_at(&chars, pos).map(|(_, e)| e)
+    }
+
+    #[test]
+    fn inline_values_stay_on_one_line() {
+        assert_eq!(super::short_value("array([[0, 1],\n       [2, 3]])"), "array([[0, 1], [2, 3]])");
+        assert_eq!(super::short_value("'a  b'"), "'a  b'");
+        assert_eq!(super::short_value(&"đ".repeat(61)), "đ".repeat(60) + "…");
     }
 
     #[test]

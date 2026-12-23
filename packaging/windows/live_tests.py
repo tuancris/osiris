@@ -11,11 +11,10 @@ exe, py, ty, shots = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:5])
 hide = 0x08000000
 listed = subprocess.run([exe, "--list", "--format=terse", "--ignored"], capture_output=True, text=True, encoding="utf8", creationflags=hide, cwd=ROOT / "app").stdout
 ignored = [l[:-6] for l in listed.splitlines() if l.endswith(": test")]
-live = [t for t in ignored if t.rsplit("::", 1)[-1] in ("debug_expressions_flow", "assist_flow", "breakpoints_flow", "debug_flow")
-        or "OSIRIS_TEST_PYTHON" in t]
-extra = [t for t in ignored if ("debug_view" in t or "breakpoints" in t) and t not in live]
+FLOWS = ("debug_expressions_flow", "assist_flow", "debug_window_flow")
+live = [t for t in ignored if t.rsplit("::", 1)[-1] in FLOWS]
 t0, procs = time.time(), {}
-for t in live + extra:
+for t in live:
     name = t.replace("::", "-")
     env = dict(os.environ, OSIRIS_TEST_PYTHON=py, OSIRIS_TEST_TY=ty, OSIRIS_SNAPSHOT_DIR=str(pathlib.Path(shots) / name),
                OSIRIS_QA_HOME=str(ROOT / "target" / f"hidden-live-{name[-24:]}"), RUST_MIN_STACK=str(64 << 20))
