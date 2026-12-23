@@ -1,6 +1,6 @@
 # Reproduce the Windows project benchmarks
 
-The [README](../../README.md#-the-numbers) reports Osiris v0.2.1 on Windows 11 Pro build 26300, AMD Ryzen 5 5500U, 23.4 GiB usable RAM. Python 3.10.11 and psutil 7.2.2 ran the measurements. The release executable matched the installed copy byte for byte (SHA-256 `ffef18f11c2b364c590e99ea6622525d6d12c1aaa36700ff39275c037dd8abbc`). An existing Osiris session stayed open during the test. Its memory is excluded.
+The [README](../../README.md#benchmarks) reports Osiris v0.2.1 on Windows 11 Pro build 26300, AMD Ryzen 5 5500U, 23.4 GiB usable RAM. Python 3.10.11 and psutil 7.2.2 ran the measurements. The release executable matched the installed copy byte for byte (SHA-256 `ffef18f11c2b364c590e99ea6622525d6d12c1aaa36700ff39275c037dd8abbc`). An existing Osiris session stayed open during the test. Its memory is excluded.
 
 ## Workloads
 

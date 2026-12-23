@@ -1,44 +1,84 @@
 <p align="center"><img src="assets/osiris.png" alt="" width="96"></p>
 <h1 align="center">Osiris</h1>
-<p align="center"><strong>A native Rust IDE for the whole trip from HTTP request to SQL query.</strong></p>
+<p align="center"><strong>A native Rust IDE built to leave more RAM for the code you run.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.2/Osiris-0.2.2-macos-universal.dmg"><img alt="Download macOS Universal 0.2.2" src="https://img.shields.io/badge/macOS_Universal-0.2.2-7956E8?style=for-the-badge&amp;logo=apple"></a>
-  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.1/Osiris-0.2.1-windows-x64-setup.exe"><img alt="Download Windows x64 0.2.1" src="https://img.shields.io/badge/Windows_x64-0.2.1-087AC1?style=for-the-badge"></a>
+  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.13/Osiris-0.2.13-macos-universal.dmg"><img alt="Download macOS Universal 0.2.13" src="https://img.shields.io/badge/macOS_Universal-0.2.13-7956E8?style=for-the-badge&amp;logo=apple"></a>
+  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.13/Osiris-0.2.13-windows-x64-setup.exe"><img alt="Download Windows x64 0.2.13" src="https://img.shields.io/badge/Windows_x64-0.2.13-087AC1?style=for-the-badge"></a>
   <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/Apache-2.0-25845E?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Install</a> · <a href="#inside-the-ide">Features</a> · <a href="#coding-agents">Agents</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#build-from-source">Build</a>
+  <a href="#architecture">Architecture</a> · <a href="#quick-start">Install</a> · <a href="#inside-the-ide">Features</a> · <a href="#coding-agents">Agents</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#build-from-source">Build</a>
 </p>
+
+**Windows uses Rust, Win32, Direct2D and DirectWrite. macOS uses Rust, AppKit, Core Graphics and Core Text.** Both versions open your project without starting a WebView, Electron or a JVM for the IDE.
+
+I built Osiris for the moment an Odoo request stops at a breakpoint. Python is running, PostgreSQL is serving queries, and the browser is waiting for a response. I want the debugger, terminal and database tools within reach, and I want most of my laptop’s memory available to the application I’m investigating.
+
+That led to a question I could measure. **How much memory does the IDE itself need to show my code?**
+
+| Machine and workload | Time to visible window | IDE memory 3 seconds later |
+|---|---:|---:|
+| Mac mini M4 · Spring Petclinic · v0.2.2 | **132.2 ms** | **37.4 MiB** physical footprint |
+| Windows 11 · Ryzen 5 5500U · six projects opened at a source file · v0.2.1 | **255–304 ms** | **43.5–45.0 MiB** working set |
+
+These early benchmarks measure the IDE process alone, with system caches left intact. They stop the clock when the window appears. Indexing, language servers and the application you run have their own costs. [Inspect the raw data and reproduce the tests](#benchmarks).
 
 ![Spring controller in the Osiris macOS editor with project navigation and a breakpoint](docs/screenshots/mac-editor.png)
 
-Run a Spring Boot service, pause a request inside a controller and check the matching rows in PostgreSQL. Keep the frontend open in another tab and review the full change in Git before shipping it.
+## Architecture
 
-Osiris renders the workbench with **AppKit and Core Graphics on macOS** and **Win32 and Direct2D on Windows**. The editor runs without Electron or a WebView. You choose which language servers, containers and coding agents to start.
+When I tried [OpenIDEA](https://github.com/l0ng-ai/openidea), I liked how familiar its project tree, tabs and run controls felt. In Task Manager, the main process looked small. Counting the WebView processes changed the picture. I kept OpenIDEA’s Rust backend as the starting point and built a native interface for each platform.
+
+### Why build two renderers?
+
+| Approach | What happens between a keystroke and the next frame |
+|---|---|
+| Rust + [Tauri](https://v2.tauri.app/concept/architecture/) | The system WebView lays out and paints a web interface. OpenIDEA uses this approach. |
+| Rust + [GPUI](https://gpui.rs/) | A shared Rust framework handles layout and GPU rendering without a WebView. |
+| Osiris | Rust workbench code calculates where to draw. Each platform calls its own graphics and text APIs directly. |
+
+The reason to go this far is control. I can decide which text layouts to reuse, when to repaint a panel and how to handle fractional display scaling. The benchmarks below measure Osiris alone. A fair speed comparison would require running the same workload on each implementation.
+
+Take the breakpoint in the screenshot. The red dot has to stay aligned with the line number and the source text as you scroll, resize the window or change display scaling. The workbench decides where the line belongs. Each platform has its own way of getting it onto the screen.
+
+| Platform | Window and input | Drawing and text |
+|---|---|---|
+| [Windows renderer](app/src/win/gfx.rs) | Win32 | Direct2D draws the gutter, selection and panels. DirectWrite lays out the text. |
+| [macOS renderer](app/src/mac/gfx.rs) | AppKit | Core Graphics draws the same elements. Core Text lays out the text. |
+
+Maintaining two renderers means chasing down the same one-pixel misalignment on two operating systems. I chose that work because I want opening a single Python file to feel as quick as opening a text editor, even in the IDE I use to debug an entire Odoo request.
 
 ## Quick start
 
-| Platform | Download | Install |
+Download the [latest release](https://github.com/tuancris/osiris/releases/latest). Each installer has a matching `.sha256` file.
+
+| Platform | Choose | Install |
 |---|---|---|
-| macOS 11+ · Apple Silicon & Intel | [Universal DMG 0.2.2](https://github.com/tuancris/osiris/releases/tag/v0.2.2) | Open the disk image and drag Osiris into Applications. |
-| Windows x64 | [Setup 0.2.1](https://github.com/tuancris/osiris/releases/tag/v0.2.1) | Run the per-user installer. No administrator rights required. |
+| Windows x64 | `windows-x64-setup.exe` | Run setup for your user account. The installer needs no administrator rights. |
+| macOS 11 or later, Apple Silicon or Intel | `macos-universal.dmg` | Open the disk image and drag Osiris into Applications. |
 
-**macOS release note** — The first Universal build is ad-hoc signed and lacks Apple notarization. Gatekeeper may block launch. Check the SHA-256 against the release page before opening the download.
+The macOS app has an ad-hoc signature and has not been notarized by Apple. Gatekeeper may block it. A matching checksum confirms the download matches the published file.
 
-Open a repository, select a run configuration and press **⌃R** on Mac or **Shift+F10** on Windows. Install the runtime, compiler and debug adapter your project needs. Use **Help → Check for Updates** and **Help → What's New** to see available releases and changes. The platforms ship independently.
+1. Open a local repository. Press **Shift twice** and search for a file by name.
+2. Choose a run configuration and point it at your project’s interpreter or SDK. Install the runtime and debug adapter your project requires.
+3. Run with **Shift+F10** on Windows or **⌃R** on macOS. Use **Help → Check for Updates** to check for newer releases.
 
 ## Inside the IDE
 
-### Follow a request through Spring Boot
+### Follow a Python request from breakpoint to fix
 
-1. Open a Maven project and select the application entry point. Set the JDK, working directory and environment variables in **Run Configurations**.
-2. Click the gutter beside a controller method and start **Debug**. Send a request to the local server.
-3. Use **F8** to step over a call. Inspect the request parameters, stack frames, local variables and watches.
-4. Open **Database** to check the result in SQL. Inspect the Git diff and commit the fix.
+For an Odoo project on Windows, start with the Python environment you already use. Set the script to `odoo-bin`, supply your usual arguments and working directory, then place a breakpoint in the method you want to inspect.
 
-In a macOS integration test, both **Spring Boot** and **Laravel** paused on a real HTTP request, stepped through the handler and returned HTTP 200 after resuming.
+1. Press **Shift+F9** and reproduce the request in your browser.
+2. Pick a stack frame and inspect the local variables. Add a watch for a value you want to follow, then press **F8** to step over a call.
+3. Use **Evaluate expression** to investigate a value. The debugger highlights variables that changed since the previous step.
+4. Check the resulting records in **Database**, then review the diff before pushing.
+
+### Configure a second project
+
+A Spring Boot project uses a JDK and a different run configuration. Keep its working directory and environment variables with the configuration so you can switch projects without rewriting your shell commands.
 
 ![Osiris run and debug configuration editor on macOS](docs/screenshots/mac-run.png)
 
@@ -51,13 +91,17 @@ In a macOS integration test, both **Spring Boot** and **Laravel** paused on a re
 | Swift & C# | Select a Swift Package executable on Mac or run an ASP.NET service with the .NET SDK. |
 | SQL & Docker | Browse schemas, execute queries and inspect container logs, processes, CPU and memory. |
 
-### Keep the tools close to the code
+### Everyday tools
 
-- **Editor** — Syntax highlighting, multiple carets, folding, structural search and replace, and project-wide replacement previews. Double-tap Shift to search across the workspace.
-- **Git** — Review individual changes, browse history and work with nested repositories.
-- **Database** — Connect to PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, SQLite, DuckDB and H2. Drivers and available operations vary by engine.
-- **Services** — Run a Dockerfile, image or Compose project against a running Docker engine. Check logs and resource use beside your source.
-- **Terminal and SSH** — Keep a shell open alongside the editor and manage remote connections.
+| Task | Where to start |
+|---|---|
+| Explore unfamiliar code | Search Everywhere, Recent Files and File Structure help you move from a project to a file to a symbol. |
+| Edit long lines | Drag the horizontal scrollbar without losing your selection. On Windows, hold Shift and scroll the mouse wheel. |
+| Review a change | Open Git Log, inspect a diff and preview the outgoing commits before pushing. |
+| Check data | Browse schemas and run SQL against PostgreSQL, MySQL, SQLite and other supported databases. Available operations vary by driver. |
+| Investigate a service | Inspect Docker logs and resource use, open a terminal or configure SSH. |
+
+Language support depends on your platform, toolchain and debug adapter. A language that runs in Osiris may have more limited debugging or refactoring support.
 
 <details>
 <summary>Explore the keymap and SSH settings</summary>
@@ -69,14 +113,17 @@ In a macOS integration test, both **Spring Boot** and **Laravel** paused on a re
 
 ## Coding agents
 
-Give **Codex** a failing test and ask **Claude Code** to review the same change in a separate Git worktree. Compare their diffs, keep the best changes and open a pull request. The task board shows which jobs are running and which need your input.
+On Windows, open **New Agent Task**, choose an installed provider and select a model. If your provider has added models, open the model menu and choose **Refresh models** to query the CLI again. The macOS agent panel has a different set of controls.
+
+For a first task, paste a screenshot of a UI bug, describe the expected behavior and ask the agent for a regression test. Review the resulting diff and run the test locally before merging.
 
 ![Agent Tasks board in Osiris](docs/screenshots/agent-tasks.png)
 
-- **Handoff** keeps the conversation and working directory together when you switch providers.
-- **Swarm Board** lets a coordinator divide work among agents and share progress with the team.
-- **Automations** schedule repeatable jobs such as a weekday review of open pull requests.
-- **Provider choice** includes Gemini CLI, GitHub Copilot, OpenCode and ACP-compatible agents. Bring your own CLI sign-ins. Agent processes consume additional memory and provider usage may incur charges.
+- **Task board** tracks sessions and highlights tasks waiting for input.
+- **Git worktrees** give independent tasks separate working directories so you can review changes in isolation.
+- **Experimental workflows** include handoff between providers, Swarm Board and scheduled tasks. Support varies by CLI and model.
+
+Sign in through your provider’s CLI, such as Claude Code or Codex. Image input requires a compatible provider. Agent processes use additional memory and your provider may charge for usage.
 
 <details>
 <summary>See the Swarm Board</summary>
@@ -97,6 +144,9 @@ Give **Codex** a failing test and ask **Claude Code** to review the same change 
 | IDE physical footprint 3 seconds after the window appeared | 37.4 MiB | 25.3–38.5 MiB |
 
 Each launch used a fresh settings directory. The system file cache was left intact. The [measurement script](docs/benchmarks/mac_launch.swift) polls for a visible window every 15 ms. This measures opening the project, excluding any Spring Boot build or server startup. [See all five runs](docs/benchmarks/mac-launch.csv).
+
+<details>
+<summary>Memory samples for 13 languages</summary>
 
 ### macOS · 13 languages, 39 samples
 
@@ -120,11 +170,16 @@ Each launch used a fresh settings directory. The system file cache was left inta
 
 [All 39 macOS measurements](docs/benchmarks/mac-run.csv) · Python's last sample was at 30 seconds, the others at 40. These are individual observations. During the run, the IDE reached 114.2 MiB in one sample. Large builds, active debugging and application servers can use substantially more memory.
 
+</details>
+
 ### Windows · 72 launches across six projects
 
-Windows working set and macOS physical footprint use different accounting. The Windows test opens source trees while the Mac test runs small programs. Compare rows within each test.
+Windows working set and macOS physical footprint use different accounting. Use the figures to compare workloads within each test.
 
 **Six languages, 72 launches, one Windows 11 laptop.** With a source file open, Osiris v0.2.1 used **43.5–45.0 MiB** of working memory across the six project medians. The median time to a visible project window with the requested file in its title ranged from **255 to 304 ms**.
+
+<details>
+<summary>Project revisions, first launch and per-project memory measurements</summary>
 
 #### How quickly does the project open?
 
@@ -158,8 +213,11 @@ We sampled `osiris.exe` three seconds after the window appeared. Working set mea
 
 [Reproduce the benchmark](docs/benchmarks/README.md) · [Folder measurements](docs/benchmarks/folder.csv) · [Editor measurements](docs/benchmarks/editor.csv) · [Python harness](packaging/windows/project_bench.py)
 
+</details>
 
 ## Shortcuts
+
+These shortcuts use the default platform keymaps. See **Settings → Keymap** for your active bindings.
 
 ### macOS
 
@@ -200,32 +258,45 @@ When Terminal has focus, ⌃R and ⌃D go to the shell. Use the Run menu to star
 | Ctrl+W / Ctrl+Shift+W | Extend / Shrink Selection |
 | Ctrl+Alt+S | Settings |
 
-
 ## Build from source
 
-Use stable Rust. For Windows, check out `v0.2.1` and install the Windows SDK. NSIS is required for the installer.
+Install stable Rust with Cargo and clone the repository. To build a published version, check out its release tag before running Cargo.
 
 ```sh
-git checkout v0.2.1
+git clone https://github.com/tuancris/osiris.git
+cd osiris
+```
+
+### Windows x64
+
+Install the MSVC C++ build tools and Windows SDK. Run the following from the repository root in a developer shell.
+
+```powershell
 cargo build --locked --release -p osiris -p osiris-grammars --features osiris/split-grammars
 ```
 
-For macOS, use the [0.2.2 source tree](https://github.com/tuancris/osiris/tree/v0.2.2). Install Xcode Command Line Tools, Python 3 and dmgbuild.
+Keep `target/release/osiris.exe` and the grammar DLL together. The [Windows installer](packaging/windows/osiris.nsi) uses NSIS.
+
+### macOS
+
+Install Xcode Command Line Tools. For a local build on the current architecture, run `cargo build --locked --release -p osiris`. To package both architectures, install Python 3 and run the following from the repository root.
 
 ```sh
-git checkout v0.2.2
-cargo build --locked --release -p osiris
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-packaging/macos/build-dmg.sh universal
+python3 -m venv .venv
+.venv/bin/python -m pip install dmgbuild
+DMGBUILD_BIN="$PWD/.venv/bin/dmgbuild" bash packaging/macos/build-dmg.sh universal
 ```
 
-The Universal image lands in `dist/`. Set `DMGBUILD_BIN` to use dmgbuild from a virtual environment.
+The [packaging script](packaging/macos/build-dmg.sh) writes the Universal disk image to `dist/`.
 
 ## Contributing
 
-[Report a bug](https://github.com/tuancris/osiris/issues) with your OS, Osiris version, project type and steps to reproduce it. For performance reports, include the workload, sampling time and memory metric.
+[Open an issue](https://github.com/tuancris/osiris/issues/new) with your OS, Osiris version, project type and the smallest example that reproduces the problem. For rendering issues, include display scaling and a screenshot with private information removed. For performance reports, include the workload, sampling time, memory metric and which processes you counted.
 
-## 📄 License
+## Credits and license
+
+Osiris builds on [OpenIDEA](https://github.com/l0ng-ai/openidea). Its Rust backend crates, language definitions, Java helpers and plugin interfaces gave this project a foundation for building the native Windows and macOS interfaces.
 
 Apache License 2.0 — see [`LICENSE`](LICENSE). Third-party notices are in [`NOTICE`](NOTICE) and
 [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
