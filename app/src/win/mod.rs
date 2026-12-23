@@ -5,6 +5,8 @@ mod actions;
 pub(crate) mod agents;
 mod app;
 mod assist;
+mod breakpoints;
+mod usages;
 mod chrome;
 mod console_sel;
 mod console_view;
@@ -690,6 +692,14 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
                 LRESULT(0)
             }
+            WM_MBUTTONDOWN => {
+                let (px, py) = lparam_xy(lp);
+                let (x, y) = dips(hwnd, px, py);
+                if with_app(|a| a.on_middle_down(x, y)).unwrap_or(false) {
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
             WM_LBUTTONDOWN => {
                 let (px, py) = lparam_xy(lp);
                 let (x, y) = dips(hwnd, px, py);
@@ -889,6 +899,11 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     hover::TIMER_HOVER => {
                         let _ = KillTimer(Some(hwnd), hover::TIMER_HOVER);
                         with_app(|a| a.hover_fire());
+                    }
+                    usages::TIMER_USAGES => {
+                        let _ = KillTimer(Some(hwnd), usages::TIMER_USAGES);
+                        with_app(|a| a.usages_fire());
+                        return LRESULT(0);
                     }
                     debug_view::TIMER_TIP => {
                         let _ = KillTimer(Some(hwnd), debug_view::TIMER_TIP);

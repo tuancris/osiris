@@ -248,7 +248,29 @@ impl App {
             let items = self.target_menu(&t, line);
             self.open_menu(items, x, y);
         } else if x < gx - FOLD - BAR {
-            self.toggle_breakpoint_at(line);
+            self.breakpoint_click(line, &super::input::mods(), x, y);
+        }
+    }
+
+    /// The middle button enables or disables a breakpoint and closes a tab.
+    pub(super) fn on_middle_down(&mut self, x: f32, y: f32) -> bool {
+        if self.dialog.is_some() || self.menu.is_some() || self.popup.is_some() {
+            return false;
+        }
+        match self.hit_at(x, y) {
+            Some(Hit::Tab(i) | Hit::TabClose(i)) => {
+                self.close_tab(i);
+                true
+            }
+            Some(Hit::Gutter) if x < self.text_x - 5.0 - FOLD - BAR => {
+                let at = self.pos_at(self.text_x, y).and_then(|p| self.doc().and_then(|d| Some((d.doc.path.clone()?, d.doc.rope.char_to_line(p)))));
+                if let Some((p, l)) = at {
+                    self.track_lines();
+                    self.toggle_breakpoint_enabled(&p, l);
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -387,6 +409,12 @@ impl App {
                     _ => if t.dark { 0x375fadff } else { 0x6c9bffff },
                 };
                 self.gfx.fill(R::new(body.r() - 4.0, at(a), 3.0, ((i - a) as f32 * unit).max(2.0)), c);
+            }
+        }
+        for &(a, _, write) in self.usages_of(d).into_iter().flatten() {
+            let line = d.rope.char_to_line(a);
+            if !d.hidden(line) {
+                self.gfx.fill(R::new(body.r() - 9.0, at(line) + (unit / 2.0 - 1.0).max(0.0), 8.0, 2.0), super::usages::colors(t.dark, write).1);
             }
         }
         let Some(diags) = d.path.as_ref().and_then(|p| self.ide.diags.get(p)) else { return };

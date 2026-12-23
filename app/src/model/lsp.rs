@@ -391,6 +391,8 @@ pub struct CallItem {
 
 #[derive(Debug)]
 pub enum Event {
+    /// `textDocument/documentHighlight`: ranges as (line, UTF-16 column) and whether each is a write.
+    Highlights { path: PathBuf, version: u64, items: Vec<([(u32, u32); 2], bool)> },
     Workspace(String,Vec<(String,PathBuf,usize,bool)>),
     Diagnostics { path: PathBuf, items: Vec<Diag> },
     Completion { path: PathBuf, items: Vec<Completion>, incomplete: bool },
@@ -435,6 +437,7 @@ enum Req {
     Edits { label: String, path: Option<PathBuf> },
     CodeActions(&'static str),
     Signature { path: PathBuf },
+    Highlights { path: PathBuf, version: u64 },
     Ignore,
 }
 
@@ -633,6 +636,7 @@ impl Lsp {
                         "contextSupport": true
                     },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "documentHighlight": {},
                     "signatureHelp": { "signatureInformation": { "documentationFormat": ["plaintext", "markdown"], "parameterInformation": { "labelOffsetSupport": true }, "activeParameterSupport": true }, "contextSupport": true },
                     "definition": { "linkSupport": true },
                     "references": {},
@@ -815,6 +819,13 @@ impl Lsp {
     pub fn hover_doc(&mut self, path: &Path, rope: &Rope, pos: usize) {
         let p = Self::pos_params(path, rope, pos);
         self.request_raw("textDocument/hover", p, Req::HoverDoc { path: path.to_path_buf(), pos }, false);
+    }
+
+    /// Usages of the symbol at `pos` in the same file.
+    pub fn document_highlights(&mut self, path: &Path, rope: &Rope, pos: usize, version: u64) {
+        self.cancel(|r| matches!(r, Req::Highlights { .. }));
+        let p = Self::pos_params(path, rope, pos);
+        self.request_raw("textDocument/documentHighlight", p, Req::Highlights { path: path.to_path_buf(), version }, false);
     }
 
     /// Whether the server advertised a capability (e.g. "callHierarchyProvider"); `None` before `initialize` answered.
@@ -1078,6 +1089,10 @@ impl Lsp {
             }
             Req::Symbols { path } => out.push(Event::Symbols { path, items: parse_symbols(&r) }),
             Req::Signature { path } => out.push(Event::Signature { path, sig: parse_signature(&r) }),
+            Req::Highlights { path, version } => {
+                let items = r.as_array().into_iter().flatten().map(|h| ([pos_of(&h["range"]["start"]), pos_of(&h["range"]["end"])], h["kind"] == 3)).collect();
+                out.push(Event::Highlights { path, version, items });
+            }
             Req::HoverDoc { path, pos } => {
                 let lines = hover_lines(r.get("contents").unwrap_or(&Value::Null));
                 out.push(Event::HoverDoc { path, pos, lines });
@@ -1212,6 +1227,32 @@ fn import_source(edits: &[TextEdit]) -> Option<String> {
     edits.iter().find_map(|e| res.iter().find_map(|r| Some(r.captures(&e.text)?[1].to_owned())))
 }
 
+/// `bound method Order.confirm(date: str) -> bool` → `(date: str)` and `bool`.
+fn split_signature(detail: &str, name: &str) -> Option<(String, String)> {
+    let open = detail.match_indices(&format!("{name}(")).find(|(i, _)| !detail[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))?.0 + name.len();
+    let mut depth = 0;
+    let end = detail[open..].char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(open + i + 1)
+    })?;
+    let rest = detail[end..].trim();
+    let ret = rest.strip_prefix("->").or_else(|| rest.strip_prefix(':')).unwrap_or(rest).trim();
+    Some((detail[open..end].to_owned(), ret.to_owned()))
+}
+
+#[test]
+fn whole_signatures_are_split() {
+    let c = parse_completion(&json!({"label":"confirm","kind":2,"detail":"bound method Order.confirm(date: str, f: tuple[int, ...] = ()) -> bool"}));
+    assert_eq!((c.params.as_str(), c.detail.as_str()), ("(date: str, f: tuple[int, ...] = ())", "bool"));
+    assert!(c.doc.contains("bound method Order.confirm"));
+    let c = parse_completion(&json!({"label":"confirm","kind":2,"detail":"Overload[(a: int) -> int]"}));
+    assert_eq!((c.params.as_str(), c.detail.as_str()), ("", "Overload[(a: int) -> int]"));
+}
+
 pub fn parse_completion(v: &Value) -> Completion {
     let str = |k: &str| v.get(k).and_then(Value::as_str);
     let label = str("label").unwrap_or_default().trim().to_owned();
@@ -1234,6 +1275,12 @@ pub fn parse_completion(v: &Value) -> Completion {
         .or_else(|| str("detail"))
         .map(one_line)
         .unwrap_or_default();
+    let mut params = if is_params { one_line(extra) } else { String::new() };
+    // Some servers (ty) give the whole signature as the detail: only the result belongs at the right.
+    if params.is_empty() && matches!(kind, 1..=4) && let Some((p, ret)) = split_signature(&detail, &label) {
+        params = p;
+        detail = ret;
+    }
     if let Some(m) = import_source(&additional).filter(|m| !detail.contains(m.as_str())) {
         detail = if detail.is_empty() || detail.to_lowercase().replace('-', " ").starts_with("auto import") { m } else { format!("{detail} ({m})") };
     }
@@ -1245,7 +1292,7 @@ pub fn parse_completion(v: &Value) -> Completion {
         filter: str("filterText").unwrap_or(&label).to_owned(),
         sort: str("sortText").unwrap_or(&label).to_owned(),
         kind,
-        params: if is_params { one_line(extra) } else { String::new() },
+        params,
         detail,
         label,
         insert,

@@ -1,19 +1,13 @@
 use super::*;
 use crate::model::dap::{self, Dap};
 use crate::win::{sys, with_app};
-use std::{cell::RefCell, collections::HashSet, process::Command};
-thread_local! {static TEMP:RefCell<HashSet<(PathBuf,usize)>>=RefCell::new(HashSet::new());}
+use std::process::Command;
 pub fn on_stopped(a: &mut App, p: Option<&Path>, line: usize) {
-    let Some(p) = p else { return };
-    if TEMP.with(|s| s.borrow_mut().remove(&(p.into(), line))) {
-        let set = a.ide.breakpoints.entry(p.into()).or_default();
-        set.remove(&line);
-        if let Some(d) = &mut a.ide.dap {
-            d.set_breakpoints(p, set)
-        }
-        for (d, _) in &mut a.ide.background {
-            d.set_breakpoints(p, set)
-        }
+    if let Some(p) = p
+        && a.ide.breakpoints.get(p).is_some_and(|s| s.contains(&line))
+        && crate::model::bp::props(p, line).temporary
+    {
+        a.remove_breakpoint(p, line);
     }
 }
 pub fn step_targets(a: &mut App, t: Vec<(i64, String)>) {
@@ -109,14 +103,7 @@ pub fn execute(h: HWND, c: &'static str) {
             ))),
             "debug.toggleTemporaryBreakpoint" => {
                 if let Some((p, l)) = loc {
-                    if TEMP.with(|s| s.borrow_mut().remove(&(p.clone(), l))) {
-                        a.toggle_breakpoint_at(l)
-                    } else if a.ide.breakpoints.get(&p).is_some_and(|s| s.contains(&l)) {
-                        a.flash("A permanent breakpoint already exists here")
-                    } else {
-                        a.toggle_breakpoint_at(l);
-                        TEMP.with(|s| s.borrow_mut().insert((p, l)));
-                    }
+                    a.toggle_temporary_breakpoint(&p, l)
                 }
             }
             "debug.toggleMethodBreakpoint" | "debug.toggleFieldWatchpoint" => {

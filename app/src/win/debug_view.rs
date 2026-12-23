@@ -970,10 +970,7 @@ impl App {
         match c {
             "debug.rerun" => self.debug_rerun(),
             "debugview.mute" => {
-                crate::model::bp::set_muted(!crate::model::bp::muted());
-                let all = self.ide.breakpoints.clone();
-                self.debug_cmd(|d| d.resend_breakpoints(&all));
-                for (d, _) in &mut self.ide.background { d.resend_breakpoints(&all) }
+                self.mute_breakpoints(!crate::model::bp::muted());
             }
             "debugview.more" => {
                 let paused = self.ide.dap.as_ref().is_some_and(|d| d.state == State::Stopped);

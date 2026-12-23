@@ -247,7 +247,7 @@ impl App {
             "code.collapseBlock" => (C("fold.collapse"), ""),
             _ if c.starts_with("macro.") => (C(c),""),
             "run.runContext"|"run.debugContext" if path.is_some() => (C(c),""),
-            "debug.showExecutionPoint"|"debug.viewBreakpoints"|"code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap" => (C(c),""),
+            "debug.showExecutionPoint"|"debug.viewBreakpoints"|"debug.toggleBreakpointEnabled"|"find.highlightUsages"|"code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap" => (C(c),""),
             "github.actions.show"=>(T(Tool::GitHubActions),""),
             "run.coverage"|"run.profile" if project => (C(c),""),
             "coverage.hide"|"view.zoomIn"|"view.zoomOut"|"view.resetZoom"|"layout.save"|"layout.saveCurrent"|"layout.restoreCurrent"|"code.showErrorDescription"|"debug.quickEvaluate"|"code.expressionTypeInfo"|"navigate.previousMethod"|"navigate.nextMethod"|"navigate.customRegion"|"code.collapseDocComments"|"code.expandDocComments"|"code.surroundWith"|"code.insertLiveTemplate"|"code.surroundWithLiveTemplate"|"code.saveAsLiveTemplate"|"code.pasteFromHistory" => (C(c),""),
@@ -588,9 +588,10 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                 "debug.showExecutionPoint"=>{
                     if let Some(f)=a.ide.dap.as_ref().and_then(|d|d.frames.get(d.frame)).cloned()&&let Some(p)=f.path{a.goto(&p,f.line.saturating_sub(1)as usize,0)}else{a.flash("Pause the debugger first")}
                 }
-                "debug.viewBreakpoints"=>{
-                    let items=a.ide.breakpoints.iter().flat_map(|(p,set)|set.iter().map(move |&l|m(&format!("{}:{}",p.display(),l+1),Action::Location(p.clone(),l)))).collect::<Vec<_>>();
-                    if items.is_empty(){a.flash("No breakpoints")}else{a.open_menu(items,a.mouse.0,a.mouse.1)}
+                "debug.viewBreakpoints"=>a.view_breakpoints(),
+                "find.highlightUsages"=>a.highlight_usages(),
+                "debug.toggleBreakpointEnabled"=>{
+                    if let Some((p,l))=a.doc().and_then(|d|Some((d.doc.path.clone()?,d.doc.line_col(d.doc.caret).0))){a.toggle_breakpoint_enabled(&p,l)}
                 }
                 "code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap"=>{if let Some(d)=a.doc_mut(){extended::selection(&mut d.doc,c);a.rehighlight();a.ensure_caret_visible()}}
                 "code.parameterInfo" => a.parameter_info(None),

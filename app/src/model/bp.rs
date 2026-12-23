@@ -54,6 +54,17 @@ pub fn forget(path: &Path, line: usize) {
     PROPS.lock().remove(&(path.to_path_buf(), line));
 }
 
+/// Moves properties with their lines; `None` = the line was deleted.
+pub fn remap(path: &Path, lines: &[(usize, Option<usize>)]) {
+    let mut all = PROPS.lock();
+    let taken: Vec<_> = lines.iter().map(|&(from, to)| (to, all.remove(&(path.to_path_buf(), from)))).collect();
+    for (to, p) in taken {
+        if let (Some(to), Some(p)) = (to, p) {
+            all.insert((path.to_path_buf(), to), p);
+        }
+    }
+}
+
 pub fn muted() -> bool {
     MUTED.load(Ordering::Relaxed)
 }

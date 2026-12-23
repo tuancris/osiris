@@ -629,7 +629,7 @@ fn mnemonic_dialog(a: &mut App) {
         },
     )));
 }
-fn persist_bookmarks(a: &mut App) {
+pub(crate) fn persist_bookmarks(a: &mut App) {
     // The Bookmarks tool window owns the list; its toggle twice saves the current state.
     if let Some(root) = &a.project
         && let Ok(s) = serde_json::to_string(&a.ide.bookmarks)

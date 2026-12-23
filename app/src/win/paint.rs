@@ -150,6 +150,9 @@ impl App {
     }
 
     pub fn paint(&mut self) {
+        self.track_lines();
+        self.flush_breakpoints();
+        self.usages_track();
         self.track_recent();
         if !self.gfx.begin() {
             return;
@@ -791,16 +794,7 @@ impl App {
         let last_line = d.row_to_line((first + view_lines.ceil() as usize + 1).min(lines.saturating_sub(1)));
         let vis_b = if last_line + 1 < d.rope.len_lines() { d.rope.line_to_char(last_line + 1) } else { d.rope.len_chars() };
         let find_marks = if secondary { Vec::new() } else { self.find_marks(vis_a, vis_b) };
-        let usages = if !e.code_editing.highlight_usages || d.has_selection() || d.rope.len_bytes() > 4 * 1024 * 1024 {
-            Vec::new()
-        } else {
-            crate::model::editor::search::word_at(&d.rope, d.caret)
-                .map(|(a, b)| d.rope.slice(a..b).to_string())
-                .filter(|w| !is_keyword(w))
-                .map(|w| crate::model::editor::search::occurrences(&d.rope, &w, vis_a, vis_b))
-                .filter(|v| v.len() > 1)
-                .unwrap_or_default()
-        };
+        let usages = self.visible_usages(d, vis_a, vis_b);
         self.gfx.clip(body);
         let mut caret_xy = None;
         if !d_path_wrap(d.path.as_deref()) { self.paint_margin(body, text_x, d.scroll_x); }
@@ -843,20 +837,21 @@ impl App {
                 self.gfx.fill(R::new(body.x, y, body.w, line_h), (t.accent & 0xffff_ff00) | 0x48);
             }
             let num_w = gutter - super::chrome::ICONS - super::chrome::BAR - super::chrome::FOLD;
-            if bps.is_some_and(|s| s.contains(&line)) {
-                self.gfx.fill(R::new(body.x + gutter * 0.0 + 1.0, y, body.w - 1.0, line_h), (t.danger & 0xffff_ff00) | 0x30);
-                let d = (line_h * 0.55).round();
-                let dot = R::new(body.x + num_w + (super::chrome::ICONS - d) / 2.0, y + (line_h - d) / 2.0, d, d);
-                self.gfx.fill_round(dot, d / 2.0, t.danger);
-                if d_path.is_some_and(|p| crate::model::dap::condition(p, line).is_some()) {
-                    self.gfx.text("?", dot, Font::Ui12, 0xffffffff, Align::Center);
+            let look = d_path.filter(|_| bps.is_some_and(|s| s.contains(&line))).map(|p| self.breakpoint_look(p, line));
+            if let Some(look) = look.filter(|_| offset == 0) {
+                use super::breakpoints::Look;
+                if !matches!(look, Look::Disabled | Look::Muted) {
+                    self.gfx.fill(R::new(body.x + 1.0, y, body.w - 1.0, line_h), (t.danger & 0xffff_ff00) | 0x30);
                 }
+                // The marker takes the place of the line number.
+                let size = (line_h * 0.6).round();
+                self.paint_breakpoint(look, body.x + num_w - 4.0 - size / 2.0, y + line_h / 2.0, size);
             }
-            if marks.is_some_and(|s| s.contains(&line)) && !bps.is_some_and(|s| s.contains(&line)) {
+            if marks.is_some_and(|s| s.contains(&line)) {
                 self.gfx.icon(BOOKMARK, t.dark, body.x + num_w + 3.0, y + (line_h - 14.0) / 2.0, 14.0);
             }
             // Line number, right-aligned in the number column.
-            let bp = bps.is_some_and(|s| s.contains(&line)) || marks.is_some_and(|s| s.contains(&line));
+            let bp = marks.is_some_and(|s| s.contains(&line));
             if offset == 0 { self.paint_gutter_marks(d, line, body.x + gutter, y, bp, gutter_hover); }
             if let Some((v,rows))=&od.blame && *v==d.version && let Some(label)=rows.get(line){
                 self.gfx.text(label,R::new(body.x+4.,y,138.,line_h),Font::Ui12,t.fg_muted,Align::Left);
@@ -871,7 +866,7 @@ impl App {
                 }
             }
             let num_color = if line == caret_line { t.line_number_current } else { t.line_number };
-            if e.appearance.line_numbers {
+            if e.appearance.line_numbers && look.is_none() {
                 let number = match e.appearance.line_number_mode.as_str() {
                     "relative" => line.abs_diff(caret_line),
                     "hybrid" if line != caret_line => line.abs_diff(caret_line),
@@ -895,8 +890,9 @@ impl App {
             let ls = d.rope.line_to_char(line)+offset;
             let le = ls + text.chars().count();
             // Usages of the identifier at the caret, then search matches.
-            for (marks, color) in [(&usages, (t.selection_inactive & 0xffff_ff00) | 0x90), (&find_marks, t.search_result)] {
-                for &(a, b) in marks.iter().filter(|m| m.0 < le.max(ls + 1) && m.1 > ls) {
+            let usage_marks = usages.iter().map(|&(a, b, w)| (a, b, super::usages::colors(t.dark, w).0));
+            {
+                for (a, b, color) in usage_marks.chain(find_marks.iter().map(|&(a, b)| (a, b, t.search_result))).filter(|m| m.0 < le.max(ls + 1) && m.1 > ls) {
                     let ca = (a.max(ls) - ls) as u32;
                     let cb = (b.min(le) - ls) as u32;
                     let (xa, _) = hit_x(&layout, to16(ca));
@@ -1458,6 +1454,6 @@ fn d_path_wrap(p: Option<&std::path::Path>) -> bool {
     p.is_some_and(super::actions::gaps::soft_wrap)
 }
 
-fn is_keyword(w: &str) -> bool {
+pub(super) fn is_keyword(w: &str) -> bool {
     matches!(w, "self" | "def" | "class" | "return" | "if" | "else" | "elif" | "for" | "in" | "import" | "from" | "and" | "or" | "not" | "is" | "None" | "True" | "False" | "pass" | "with" | "as" | "try" | "except" | "finally" | "while" | "fn" | "let" | "pub" | "const" | "var" | "function" | "this" | "new" | "use" | "mut")
 }

@@ -566,6 +566,8 @@ impl App {
             self.panels.remove(&tool);
         }
         self.ide.bookmarks.clear();
+        self.ide.line_text.clear();
+        self.ide.breakpoints = crate::model::bp::load(&dir);
         self.ide.diags.clear();
         self.ide.lsp.clear();
         self.ide.lsp_failed.clear();
@@ -888,6 +890,7 @@ impl App {
     }
 
     pub fn rehighlight(&mut self) {
+        self.save_moved_lines();
         if let Some(d) = self.docs.get_mut(self.active)
             && d.hl.version != d.doc.version
         {

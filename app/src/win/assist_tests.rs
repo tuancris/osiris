@@ -166,6 +166,12 @@ fn assist_flow() {
         shot(&mut a, "assist-quickdoc.png");
         assert!(a.ide.signature.is_none());
         a.ide.hover = None;
+
+        // The caret on `confirm` marks its definition and the call.
+        a.paint();
+        a.usages_fire();
+        until(&mut a, "usages", |a| a.usages_of(&a.doc().unwrap().doc).is_some_and(|u| u.len() == 2));
+        shot(&mut a, "assist-usages.png");
         let _ = DestroyWindow(h);
     }
 }

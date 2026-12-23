@@ -21,6 +21,12 @@ pub struct Ide {
     pub dap: Option<Dap>,
     pub background: Vec<(Dap,Option<(PathBuf,usize)>)>,
     pub breakpoints: Breakpoints,
+    /// The text the lines of `breakpoints` and `bookmarks` refer to, to move them with edits.
+    pub line_text: HashMap<PathBuf, ropey::Rope>,
+    pub lines_moved: bool,
+    /// Files whose breakpoint texts were edited in an open popup.
+    pub bp_edited: std::collections::BTreeSet<PathBuf>,
+    pub usages: super::usages::State,
     pub exec_line: Option<(PathBuf, usize)>,
 
 
@@ -309,6 +315,7 @@ impl App {
                 }
                 lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
                 lsp::Event::CodeActions(items) => self.show_code_actions(items),
+                lsp::Event::Highlights { path, version, items } => self.usages_answer(path, version, items),
                 lsp::Event::Signature { path, sig } => {
                     if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&path) {
                         self.ide.signature = sig.filter(|_| self.ide.hover.is_none());
@@ -433,41 +440,6 @@ impl App {
             }
             Err(e) => self.debug_failed(e, super::debugtools::Retry::Current),
         }
-    }
-
-    pub fn toggle_breakpoint_at(&mut self, line: usize) {
-        let Some(path) = self.doc().and_then(|d| d.doc.path.clone()) else { return };
-        let set = self.ide.breakpoints.entry(path.clone()).or_default();
-        if set.remove(&line) {
-            crate::model::dap::set_condition(&path, line, None);
-        } else {
-            set.insert(line);
-        }
-        let set = set.clone();
-        if set.is_empty() {
-            self.ide.breakpoints.remove(&path);
-        }
-        for (d,_) in &mut self.ide.background{d.set_breakpoints(&path,&set);}
-        if let Some(d) = self.ide.dap.as_mut() {
-            d.set_breakpoints(&path, &set);
-        }
-    }
-
-    /// Condition editor for the breakpoint on `line` (blank removes the condition).
-    pub fn breakpoint_condition_dialog(&mut self, path: PathBuf, line: usize) {
-        let current = crate::model::dap::condition(&path, line).unwrap_or_default();
-        let title = format!("{}:{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), line + 1);
-        self.open_dialog(Box::new(super::dialogs::InputDialog::new(&title, "Condition (stop only when true):", &current, move |app, cond| {
-            crate::model::dap::set_condition(&path, line, Some(&cond));
-            let set = app.ide.breakpoints.get(&path).cloned().unwrap_or_default();
-            for (d, _) in &mut app.ide.background {
-                d.set_breakpoints(&path, &set);
-            }
-            if let Some(d) = app.ide.dap.as_mut() {
-                d.set_breakpoints(&path, &set);
-            }
-            app.flash(if cond.trim().is_empty() { "Breakpoint condition removed".to_owned() } else { format!("Breakpoint condition: {}", cond.trim()) });
-        })));
     }
 
     pub fn toggle_breakpoint(&mut self) {

@@ -3,6 +3,15 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.15
+
+- Breakpoints are saved with the project and stay on their code when lines above them are added or removed. Bookmarks follow too. Previously breakpoints were lost on restart.
+- Right-click a breakpoint for its properties: enable, suspend, condition, hit count, a hit message, and an expression to log. **More** opens the new Breakpoints dialog.
+- The Breakpoints dialog lists line and method breakpoints, mutes or removes them, and has the exception filters of your debuggers.
+- In the gutter, middle-click disables a breakpoint, Shift+click adds one that only logs, and Alt+click adds one that is removed once hit. The marker now covers the line number, so run arrows stay visible.
+- Usages of the symbol at the caret come from the language server, so other variables with the same name are no longer marked. Writes have their own color and usages show along the scrollbar. Ctrl+Shift+F7 keeps them highlighted until Escape.
+- Code suggestions show parameters beside the name and only the result type at the right. Middle-click closes a tab.
+
 ## 0.2.14
 
 - Code suggestions show an icon and type for each item, and Ctrl+Q opens its documentation beside the list.

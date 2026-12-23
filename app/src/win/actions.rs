@@ -460,7 +460,7 @@ impl App {
             }
             Some(Hit::EditorText | Hit::Gutter) => {
                 self.focus = Focus::Editor;
-                // Right click on a breakpoint: edit its condition, as IDEA's breakpoint balloon does.
+                // Right click on a breakpoint: its properties, as IDEA's breakpoint balloon does.
                 if x < self.text_x - 5.0 - super::chrome::FOLD - super::chrome::BAR
                     && let Some(p) = self.pos_at(self.text_x, y)
                     && let Some(od) = self.doc()
@@ -468,7 +468,7 @@ impl App {
                 {
                     let line = od.doc.rope.char_to_line(p);
                     if self.ide.breakpoints.get(&path).is_some_and(|s| s.contains(&line)) {
-                        self.breakpoint_condition_dialog(path, line);
+                        self.breakpoint_popover(path, line, x, y);
                         return;
                     }
                 }

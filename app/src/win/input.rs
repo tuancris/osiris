@@ -907,6 +907,7 @@ impl App {
         }
         self.last_shift = None;
 
+        if key==VK_ESCAPE && self.focus==Focus::Editor && self.ide.comp.is_none() && self.clear_sticky_usages(){return (Command::Repaint,true)}
         if key==VK_ESCAPE && self.focus==Focus::Editor && self.doc_mut().is_some_and(|d|d.doc.collapse_carets()){return (Command::Repaint,true)}
         let mut vk=vk;
         // Extra shortcuts never take keys from text input: the terminal, the find bar, a dialog.
