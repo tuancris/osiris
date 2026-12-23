@@ -29,9 +29,13 @@ These early benchmarks measure the IDE process alone, with system caches left in
 
 ## Architecture
 
-When I tried [OpenIDEA](https://github.com/l0ng-ai/openidea), its project navigation, editor tabs and run controls felt remarkably close to JetBrains. I saw room to cut memory use in the way it draws the interface. Its WebView processes accounted for a large share of the RAM I saw in Task Manager.
+I recently came across [OpenIDEA](https://github.com/l0ng-ai/openidea) on GitHub. What caught my eye was the team's goal of giving developers the familiar JetBrains experience while using much less RAM. I downloaded it to see how close they'd come.
 
-**My target for Osiris is to use one-tenth of the RAM I saw OpenIDEA use, including its WebView processes.** To get there, I chose **Rust + Win32 + Direct2D** on Windows and **Rust + AppKit** on macOS. Neither version needs a WebView, Electron or a JVM to display the IDE.
+I felt at home navigating projects, switching tabs and running code. Then I opened Task Manager. A large share of the memory I saw was going to the WebView processes that drew the interface. Seeing that breakdown convinced me I could bring RAM usage down much further while keeping the parts of the experience I loved.
+
+**My goal for Osiris is to use just one-tenth of the RAM I saw OpenIDEA consume, including its WebView processes.**
+
+That goal drove my biggest architectural decision. I chose to build the interface twice, using **Rust + Win32 + Direct2D** on Windows and **Rust + AppKit** on macOS. Each version draws the IDE directly through the operating system's native APIs, so there's no WebView to keep in memory for the lifetime of the editor.
 
 ### Why build two renderers?
 
