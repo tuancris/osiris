@@ -256,6 +256,7 @@ impl App {
             self.assist_click(i, x, y);
             return Command::Repaint;
         }
+        if self.dialog.is_none() && !matches!(h, Some(Hit::Dbg(i)) if i >= super::expr::PANEL_ROW - 1) { self.dbg.expr.close() }
         if h == Some(Hit::HoverPopup) && let Some(url) = self.card_link(x, y) {
             super::update::open_url(&url);
             return Command::Repaint;
@@ -676,6 +677,10 @@ impl App {
         self.mouse_hover = None;
         self.ide.comp = None;
         self.ide.hover = None;
+        if self.menu.is_none() && self.dialog.is_none() && self.dbg.expr.open() {
+            if matches!(self.hit_at(x, y), Some(Hit::Dbg(i)) if i >= super::expr::PANEL_ROW - 1) { return self.dbg.expr.wheel(lines) }
+            self.dbg.expr.close();
+        }
         if let Some(menu) = self.menu.as_mut() {
             menu.scroll(x,y,lines);
             return;
@@ -835,7 +840,8 @@ impl App {
             };
         }
         if self.dialog.is_some() {
-            if self.dialog_focus_key(vk, &m) {
+            // Tab inserts from an open completion list instead of leaving its field.
+            if !self.dbg.expr.open() && self.dialog_focus_key(vk, &m) {
                 return (Command::Repaint, true);
             }
             let used = self.with_dialog(|d, app| d.key(app, vk, &m)).unwrap_or(false);

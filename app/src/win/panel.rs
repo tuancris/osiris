@@ -135,6 +135,7 @@ impl App {
         self.menu = None;
         self.popup = None;
         self.ide.comp = None;
+        self.dbg.expr.close();
         self.dialog_stack.clear();
         self.dialog = Some(d);
         self.dlg.reset();
@@ -179,6 +180,7 @@ impl App {
     }
 
     pub fn close_dialog(&mut self) {
+        self.dbg.expr.close();
         self.dialog = None;
         if self.pop_dialog() { return; }
         self.close_dialog_focus();

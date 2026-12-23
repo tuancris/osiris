@@ -204,6 +204,7 @@ impl App {
             self.paint_assist();
             self.paint_mouse_hover();
             self.paint_tip();
+            self.paint_debug_expr();
         }
         if self.popup.is_some() {
             self.paint_popup();

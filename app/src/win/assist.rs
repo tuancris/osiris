@@ -72,7 +72,7 @@ fn is_ident(c: char) -> bool {
 }
 
 /// The icon of an LSP CompletionItemKind; keywords and plain words have none.
-fn icon(kind: u8) -> Option<Icon> {
+pub(super) fn icon(kind: u8) -> Option<Icon> {
     Some(match kind {
         2 => icons::N_METHOD,
         3 => icons::N_FUNCTION,
@@ -649,7 +649,7 @@ impl App {
         self.ide.comp = Some(c);
     }
 
-    fn surface(&self, r: R) {
+    pub(super) fn surface(&self, r: R) {
         for i in 1..=4 {
             let s = i as f32 * 2.0;
             self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 2.0, r.w + s, r.h + s), 8.0 + s / 2.0, 0x00000010);

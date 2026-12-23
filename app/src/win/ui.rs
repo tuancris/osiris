@@ -551,6 +551,7 @@ impl App {
         while g.col_w.len() < headers.len() {
             let i = g.col_w.len();
             let mut w = self.gfx.measure(&headers[i], Font::Ui13Bold) + 28.0;
+            if let Some(n) = g.notes.get(i) { w += self.gfx.measure(n, Font::Ui12) + 6.0; }
             for row in 0..rows.min(50) {
                 if let Some(s) = cell(row, i) {
                     w = w.max(self.gfx.measure(&s.chars().take(60).collect::<String>(), Font::Code12) + 16.0);
@@ -558,7 +559,9 @@ impl App {
             }
             g.col_w.push(w.clamp(60.0, 360.0));
         }
-        let num_w = (self.gfx.measure(&rows.max(1).to_string(), Font::Code12) + 16.0).max(36.0);
+        let num_w = if g.labels.is_empty() { self.gfx.measure(&rows.max(1).to_string(), Font::Code12) } else { g.labels.iter().map(|l| self.gfx.measure(l, Font::Code12)).fold(0.0, f32::max).min(220.0) };
+        let num_w = (num_w + 16.0).max(36.0);
+        g.num_w = num_w;
         let head_h = 26.0;
         let rh = ROW_H;
         let content_w: f32 = g.col_w.iter().take(headers.len()).sum::<f32>() + num_w;
@@ -570,16 +573,24 @@ impl App {
         self.gfx.fill(R::new(r.x, r.y, r.w, head_h), t.elev);
         let first = (g.scroll_y / rh) as usize;
         let visible = (r.h / rh) as usize + 2;
+        // Scrolled cells must not run over the row labels, nor rows over the header.
+        self.gfx.clip(R::new(r.x + num_w, r.y, (r.w - num_w).max(0.0), r.h));
         let mut x = r.x + num_w - g.scroll_x;
         for (c, h) in headers.iter().enumerate() {
             let w = g.col_w[c];
             if x + w > r.x && x < r.r() {
                 self.gfx.text(h, R::new(x + 8.0, r.y, w - 12.0, head_h), Font::Ui13Bold, t.fg_strong, Align::Left);
+                if let Some(n) = g.notes.get(c) {
+                    let hw = self.gfx.measure(h, Font::Ui13Bold) + 6.0;
+                    self.gfx.text(n, R::new(x + 8.0 + hw, r.y, (w - 12.0 - hw).max(0.0), head_h), Font::Ui12, t.fg_faint, Align::Left);
+                }
                 self.gfx.fill(R::new(x + w - 1.0, r.y + 4.0, 1.0, head_h - 8.0), t.border);
             }
             x += w;
         }
+        self.gfx.unclip();
         self.gfx.fill(R::new(r.x, r.y + head_h - 1.0, r.w, 1.0), t.border);
+        self.gfx.clip(R::new(r.x, r.y + head_h, r.w, (r.h - head_h).max(0.0)));
         // Rows.
         for row in first..(first + visible).min(rows) {
             let y = r.y + head_h + row as f32 * rh - g.scroll_y;
@@ -588,7 +599,11 @@ impl App {
             } else if row % 2 == 1 {
                 self.gfx.fill(R::new(r.x, y, r.w, rh), if t.dark { 0xffffff06 } else { 0x0000000a });
             }
-            self.gfx.text(&(row + 1).to_string(), R::new(r.x, y, num_w - 8.0, rh), Font::Code12, t.line_number, Align::Right);
+            match g.labels.get(row) {
+                Some(l) => self.gfx.text(l, R::new(r.x + 8.0, y, num_w - 12.0, rh), Font::Code12, t.fg_muted, Align::Left),
+                None => self.gfx.text(&(row + 1).to_string(), R::new(r.x, y, num_w - 8.0, rh), Font::Code12, t.line_number, Align::Right),
+            }
+            self.gfx.clip(R::new(r.x + num_w, r.y, (r.w - num_w).max(0.0), r.h));
             let mut x = r.x + num_w - g.scroll_x;
             for c in 0..headers.len() {
                 let w = g.col_w[c];
@@ -606,7 +621,9 @@ impl App {
                 }
                 x += w;
             }
+            self.gfx.unclip();
         }
+        self.gfx.unclip();
         self.gfx.unclip();
         self.gfx.fill(R::new(r.x + num_w - 1.0, r.y, 1.0, r.h.min(content_h)), t.border);
         self.ui_vscroll(R::new(r.x, r.y + head_h, r.w, r.h - head_h), content_h - head_h, g.scroll_y, None);
@@ -627,13 +644,17 @@ pub struct Grid {
     pub sel_row: Option<usize>,
     pub sel_col: Option<usize>,
     pub body: R,
+    /// Row labels instead of row numbers.
+    pub labels: Vec<String>,
+    /// A small note after each header (a column's type).
+    pub notes: Vec<String>,
+    num_w: f32,
 }
 
 impl Grid {
     /// (row, col) under a point, from the last paint.
-    pub fn cell_at(&self, app: &App, rows: usize, x: f32, y: f32) -> Option<(usize, usize)> {
-        let r = self.body;
-        let num_w = (app.gfx.measure(&rows.max(1).to_string(), Font::Code12) + 16.0).max(36.0);
+    pub fn cell_at(&self, _app: &App, rows: usize, x: f32, y: f32) -> Option<(usize, usize)> {
+        let (r, num_w) = (self.body, self.num_w);
         if y < r.y + 26.0 {
             return None;
         }
@@ -649,6 +670,11 @@ impl Grid {
             cx += w;
         }
         Some((row, usize::MAX))
+    }
+
+    /// Width of all columns with the labels, from the last paint.
+    pub fn content_w(&self) -> f32 {
+        self.num_w + self.col_w.iter().sum::<f32>()
     }
 
     pub fn reset(&mut self) {

@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod bp;
 pub mod dap;
+pub mod dftable;
 pub mod editor;
 pub mod lsp;
 pub mod wire;

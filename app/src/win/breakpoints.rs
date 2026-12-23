@@ -484,11 +484,57 @@ impl Fields {
         app.breakpoints_changed(&self.path.clone());
     }
 
+    /// The condition and the logged expression complete with the language server.
+    fn completes(&self) -> bool {
+        matches!(self.focus, COND | LOG)
+    }
+
+    fn ask(&mut self, app: &mut App, explicit: bool) {
+        let (owner, path, line) = (Hit::Dialog(self.focus), self.path.clone(), self.line);
+        if let Some(f) = self.field() { app.expr_ask(owner, f, explicit, Some((&path, line))) }
+    }
+
+    fn popup_key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if !app.dbg.expr.open() { return false }
+        let used = self.field().is_some_and(|f| app.dbg.expr.key(VIRTUAL_KEY(vk), m, f));
+        if used { self.store(app) }
+        used
+    }
+
+    fn popup_click(&mut self, app: &mut App, id: u32) -> bool {
+        use super::expr::DIALOG_ROW;
+        if app.dbg.expr.open() && (DIALOG_ROW - 1..DIALOG_ROW + 100).contains(&id) {
+            if id >= DIALOG_ROW && let Some(f) = self.field() {
+                app.dbg.expr.pick((id - DIALOG_ROW) as usize, f);
+                self.store(app);
+            }
+            return true;
+        }
+        app.dbg.expr.close();
+        false
+    }
+
+    fn paint_popup(&mut self, app: &mut App) {
+        use super::expr::DIALOG_ROW;
+        if !self.completes() { return }
+        let (owner, r) = (Hit::Dialog(self.focus), self.rects[if self.focus == COND { 0 } else { 2 }]);
+        if let Some(f) = self.field() {
+            app.paint_expr(owner, f, r, Hit::Dialog(DIALOG_ROW - 1), |k| Hit::Dialog(DIALOG_ROW + k as u32));
+        }
+    }
+
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if self.popup_key(app, vk, m) { return true }
+        if self.completes() && VIRTUAL_KEY(vk) == VK_SPACE && m.ctrl && !m.alt && !m.shift {
+            self.ask(app, true);
+            return true;
+        }
         let hwnd = app.hwnd;
+        let before = self.field().map(|f| f.text.clone());
         let used = self.field().is_some_and(|f| f.key(vk, m, hwnd));
         if used {
             self.store(app);
+            if self.completes() && self.field().map(|f| f.text.clone()) != before { self.ask(app, false) } else { app.dbg.expr.close() }
         }
         used
     }
@@ -497,6 +543,7 @@ impl Fields {
         let used = self.field().is_some_and(|f| f.char(ch));
         if used {
             self.store(app);
+            if self.completes() { self.ask(app, false) }
         }
         used
     }
@@ -543,8 +590,10 @@ impl Dialog for Popover {
         let (rw, dw) = (app.button_w("Remove"), app.button_w("Done"));
         app.ui_button(R::new(r.r() - 12.0 - dw - 8.0 - rw, y + 9.0, rw, 26.0), "Remove", false, true, Hit::Dialog(REMOVE));
         app.ui_button(R::new(r.r() - 12.0 - dw, y + 9.0, dw, 26.0), "Done", true, true, Hit::Dialog(DONE));
+        self.fields.paint_popup(app);
     }
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
+        if self.fields.popup_click(app, id) { return }
         match id {
             DONE => self.done = true,
             REMOVE => {
@@ -561,6 +610,7 @@ impl Dialog for Popover {
         }
     }
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if self.fields.popup_key(app, vk, m) { return true }
         if VIRTUAL_KEY(vk) == VK_RETURN {
             self.done = true;
             return true;
@@ -834,8 +884,10 @@ impl Dialog for Manager {
         self.paint_detail(app, R::new(body.x + lw + 13.0, body.y + 12.0, body.w - lw - 25.0, foot - body.y - 12.0));
         let dw = app.button_w("Done");
         app.ui_button(R::new(body.r() - 16.0 - dw, foot + 8.0, dw, 28.0), "Done", true, true, Hit::Dialog(DONE));
+        if let Some(f) = &mut self.fields { f.paint_popup(app) }
     }
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
+        if self.fields.as_mut().is_some_and(|f| f.popup_click(app, id)) { return }
         match id {
             DONE => self.done = true,
             GO => self.go(app),
@@ -894,6 +946,7 @@ impl Dialog for Manager {
         }
     }
     fn key(&mut self, app: &mut App, vk: u16, m: &Mods) -> bool {
+        if self.fields.as_mut().is_some_and(|f| f.popup_key(app, vk, m)) { return true }
         let typing = self.fields.as_ref().is_some_and(|f| f.focus != 0);
         match VIRTUAL_KEY(vk) {
             VK_UP | VK_DOWN => {
@@ -914,7 +967,8 @@ impl Dialog for Manager {
     fn char(&mut self, app: &mut App, ch: char) -> bool {
         self.fields.as_mut().is_some_and(|f| f.char(app, ch))
     }
-    fn wheel(&mut self, _app: &mut App, x: f32, y: f32, lines: f32) {
+    fn wheel(&mut self, app: &mut App, x: f32, y: f32, lines: f32) {
+        if app.dbg.expr.open() { return app.dbg.expr.wheel(lines) }
         if self.list.contains(x, y) {
             self.scroll += lines * ROW_H;
         } else if self.aux.contains(x, y) {

@@ -106,10 +106,15 @@ pub struct DebugUi {
     pub repl: TextField,
     /// Variable whose value is being typed.
     pub edit: Option<(String, TextField)>,
-    history: Vec<String>,
+    pub history: Vec<String>,
     recall: Option<usize>,
     reveal: bool,
     tip: Option<(Hit, Instant)>,
+    /// Completion of the expression field being typed in.
+    pub expr: super::expr::Expr,
+    /// The last answer for View as Table, and the number of its last request.
+    pub table: Option<(u64, Result<String, String>)>,
+    pub table_token: u64,
 }
 
 impl Default for DebugUi {
@@ -124,10 +129,13 @@ impl Default for DebugUi {
             eval: bare("Evaluate expression"),
             repl: bare("Evaluate in the selected frame"),
             edit: None,
-            history: Vec::new(),
+            history: crate::state::get("debug.history").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             recall: None,
             reveal: false,
             tip: None,
+            expr: Default::default(),
+            table: None,
+            table_token: 0,
         }
     }
 }
@@ -223,7 +231,7 @@ fn watch_index(key: &str) -> Option<usize> {
 }
 
 impl App {
-    fn debug_rows(&mut self) -> Vec<VarRow> {
+    pub(super) fn debug_rows(&mut self) -> Vec<VarRow> {
         self.ide.dap.as_mut().map(|d| d.rows()).unwrap_or_default()
     }
 
@@ -237,6 +245,7 @@ impl App {
     }
 
     pub fn debug_focus(&mut self, p: Pane) {
+        self.dbg.expr.close();
         if p != Pane::Edit {
             self.dbg.edit = None;
         }
@@ -247,6 +256,7 @@ impl App {
 
     /// A breakpoint brings Threads & Variables to the front; finishing a step keeps the tab.
     pub fn debug_stopped(&mut self) {
+        self.dbg.expr.close();
         self.dbg.edit = None;
         self.dbg.reveal = true;
         if self.ide.dap.as_ref().is_some_and(|d| d.stop_reason != "step") {
@@ -465,6 +475,68 @@ impl App {
         self.gfx.unclip();
     }
 
+    /// One row of the variables tree; `hits` are the row, its arrow and its link.
+    pub(super) fn paint_var(&mut self, rr: R, v: &VarRow, selected: bool, focused: bool, hits: [Hit; 3]) {
+        let t = self.theme;
+        let [row, arrow, show] = hits;
+        self.row_bg(rr, selected, focused, row);
+        let mut x = rr.x + 4.0 + v.depth as f32 * 16.0;
+        if v.has_children {
+            self.gfx.icon(if v.expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, rr.y + 4.0, 16.0);
+            self.hit(R::new(x - 2.0, rr.y, 20.0, ROW), arrow);
+        }
+        x += 18.0;
+        let special = v.key.starts_with('#') && !v.key.contains('/');
+        let ic = if v.scope { icons::FOLDER } else if v.key == "#eval" { EVALUATE } else if special { icons::SHOW } else if v.depth == 0 { VARIABLE } else { FIELD };
+        self.gfx.icon(ic, t.dark, x, rr.y + 4.0, 16.0);
+        x += 20.0;
+        let right = rr.r() - 8.0;
+        let put = |a: &App, s: &str, x: f32, most: f32, f: Font, c: u32| {
+            let w = a.gfx.measure(s, f).min(most.min(right - x).max(0.0));
+            a.gfx.text(s, R::new(x, rr.y, w + 1.0, ROW), f, c, Align::Left);
+            x + w
+        };
+        if v.scope {
+            put(self, &v.name, x, right - x, Font::Ui13, t.fg);
+            return;
+        }
+        let name_c = if v.changed { t.link } else if special { t.fg } else { t.syntax(K::Property) };
+        x = put(self, &one_line(&v.name), x, rr.w * 0.45, Font::Ui13, name_c) + 4.0;
+        x = put(self, "=", x, 20.0, Font::Ui13, t.fg_muted) + 4.0;
+        if self.dbg.edit.as_ref().is_some_and(|e| e.0 == v.key) {
+            let er = R::new(x, rr.y + 1.0, (right - x).max(40.0), ROW - 2.0);
+            let on = self.debug_has(Pane::Edit);
+            if let Some((k, mut e)) = self.dbg.edit.take() {
+                self.ui_field(&mut e, er, on, Hit::Dbg(EDIT));
+                self.dbg.edit = Some((k, e));
+            }
+            return;
+        }
+        if v.key == "#eval" && v.ty == "error" {
+            put(self, &one_line(&v.value), x, right - x, Font::Ui13, t.danger);
+            return;
+        }
+        if !v.ty.is_empty() {
+            x = put(self, &format!("{{{}}}", v.ty), x, rr.w * 0.3, Font::Ui13, t.fg_muted) + 4.0;
+        }
+        // Measuring a huge value would cost more than painting the row.
+        let text: String = one_line(&v.value.chars().take(600).collect::<String>());
+        let color = value_kind(&v.value, &v.ty).map_or(t.fg, |k| t.syntax(k));
+        // PyCharm's link to the table of a DataFrame or an array.
+        let table = crate::model::dftable::table_name(&v.ty).filter(|_| self.ide.dap.as_ref().is_some_and(|d| d.has_tables()));
+        let long = v.value.chars().nth(600).is_some() || self.gfx.measure(&text, Font::Code12) > right - x;
+        if long || table.is_some() {
+            let link = table.map_or("…Show".to_owned(), |n| format!("…View as {n}"));
+            let sw = self.gfx.measure(&link, Font::Ui13);
+            let end = put(self, &text, x, right - x - sw - 4.0, Font::Code12, color) + 4.0;
+            put(self, &link, end, sw + 2.0, Font::Ui13, t.link);
+            if self.is_hover(show) { self.gfx.fill(R::new(end, rr.b() - 5.0, sw, 1.0), t.link) }
+            self.hit(R::new(end, rr.y, sw, ROW), show);
+        } else {
+            put(self, &text, x, right - x, Font::Code12, color);
+        }
+    }
+
     fn paint_variables(&mut self, r: R, state: State) {
         let t = self.theme;
         let paused = state == State::Stopped;
@@ -506,60 +578,7 @@ impl App {
         for (i, v) in rows.iter().enumerate() {
             let rr = R::new(list.x + 4.0, y0 + i as f32 * ROW, list.w - 8.0, ROW);
             if rr.b() < list.y || rr.y > list.b() { continue }
-            self.row_bg(rr, self.dbg.sel.as_deref() == Some(v.key.as_str()), focused, Hit::DebugVar(i));
-            let mut x = rr.x + 4.0 + v.depth as f32 * 16.0;
-            if v.has_children {
-                self.gfx.icon(if v.expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, rr.y + 4.0, 16.0);
-                self.hit(R::new(x - 2.0, rr.y, 20.0, ROW), Hit::DebugVarArrow(i));
-            }
-            x += 18.0;
-            let special = v.key.starts_with('#') && !v.key.contains('/');
-            let ic = if v.scope { icons::FOLDER } else if v.key == "#eval" { EVALUATE } else if special { icons::SHOW } else if v.depth == 0 { VARIABLE } else { FIELD };
-            self.gfx.icon(ic, t.dark, x, rr.y + 4.0, 16.0);
-            x += 20.0;
-            let right = rr.r() - 8.0;
-            let put = |a: &App, s: &str, x: f32, most: f32, f: Font, c: u32| {
-                let w = a.gfx.measure(s, f).min(most.min(right - x).max(0.0));
-                a.gfx.text(s, R::new(x, rr.y, w + 1.0, ROW), f, c, Align::Left);
-                x + w
-            };
-            if v.scope {
-                put(self, &v.name, x, right - x, Font::Ui13, t.fg);
-                continue;
-            }
-            let name_c = if v.changed { t.link } else if special { t.fg } else { t.syntax(K::Property) };
-            x = put(self, &one_line(&v.name), x, rr.w * 0.45, Font::Ui13, name_c) + 4.0;
-            x = put(self, "=", x, 20.0, Font::Ui13, t.fg_muted) + 4.0;
-            if self.dbg.edit.as_ref().is_some_and(|e| e.0 == v.key) {
-                let er = R::new(x, rr.y + 1.0, (right - x).max(40.0), ROW - 2.0);
-                let on = self.debug_has(Pane::Edit);
-                if let Some((k, mut e)) = self.dbg.edit.take() {
-                    self.ui_field(&mut e, er, on, Hit::Dbg(EDIT));
-                    self.dbg.edit = Some((k, e));
-                }
-                continue;
-            }
-            if v.key == "#eval" && v.ty == "error" {
-                put(self, &one_line(&v.value), x, right - x, Font::Ui13, t.danger);
-                continue;
-            }
-            if !v.ty.is_empty() {
-                x = put(self, &format!("{{{}}}", v.ty), x, rr.w * 0.3, Font::Ui13, t.fg_muted) + 4.0;
-            }
-            // Measuring a huge value would cost more than painting the row.
-            let text: String = one_line(&v.value.chars().take(600).collect::<String>());
-            let color = value_kind(&v.value, &v.ty).map_or(t.fg, |k| t.syntax(k));
-            let long = v.value.chars().nth(600).is_some() || self.gfx.measure(&text, Font::Code12) > right - x;
-            if long {
-                let sw = self.gfx.measure("…Show", Font::Ui13);
-                let end = put(self, &text, x, right - x - sw - 4.0, Font::Code12, color) + 4.0;
-                let h = Hit::DebugVarShow(i);
-                put(self, "…Show", end, sw + 2.0, Font::Ui13, t.link);
-                if self.is_hover(h) { self.gfx.fill(R::new(end, rr.b() - 5.0, sw, 1.0), t.link) }
-                self.hit(R::new(end, rr.y, sw, ROW), h);
-            } else {
-                put(self, &text, x, right - x, Font::Code12, color);
-            }
+            self.paint_var(rr, v, self.dbg.sel.as_deref() == Some(v.key.as_str()), focused, [Hit::DebugVar(i), Hit::DebugVarArrow(i), Hit::DebugVarShow(i)]);
         }
         self.gfx.unclip();
         // Rows scrolled under the evaluate field must not take its clicks.
@@ -568,6 +587,17 @@ impl App {
         if paused && typed { self.hits.push((R::new(f.r() - 56.0, f.y + 1.0, 26.0, 26.0), Hit::Dbg(ADD_WATCH))) }
         if paused { self.hits.push((R::new(f.r() - 29.0, f.y + 1.0, 26.0, 26.0), Hit::Dbg(HISTORY))) }
         self.debug_scrollbar(1, list, content, VARS_BAR);
+    }
+
+    /// The completion popup of the focused expression field, over everything else.
+    pub fn paint_debug_expr(&mut self) {
+        if !self.dbg.expr.open() { return }
+        let (pane, id) = match self.dbg.pane { Pane::Eval => (Pane::Eval, EVAL), Pane::Repl => (Pane::Repl, REPL), _ => return self.dbg.expr.close() };
+        let r = self.hit_rect(Hit::Dbg(id));
+        if !self.debug_has(pane) || r.w <= 0.0 { return self.dbg.expr.close() }
+        let Some(f) = self.debug_field().map(std::mem::take) else { return };
+        self.paint_expr(Hit::Dbg(id), &f, r, Hit::Dbg(super::expr::PANEL_ROW - 1), |k| Hit::Dbg(super::expr::PANEL_ROW + k as u8));
+        if let Some(slot) = self.debug_field() { *slot = f }
     }
 
     // --------------------------------------------------------------- tooltip
@@ -622,6 +652,13 @@ impl App {
     // ----------------------------------------------------------------- mouse
 
     pub fn debug_press(&mut self, id: u8, x: f32, y: f32, clicks: u32) {
+        if id >= super::expr::PANEL_ROW - 1 {
+            if id >= super::expr::PANEL_ROW && let Some(mut f) = self.debug_field().map(std::mem::take) {
+                self.dbg.expr.pick((id - super::expr::PANEL_ROW) as usize, &mut f);
+                if let Some(slot) = self.debug_field() { *slot = f }
+            }
+            return;
+        }
         match id {
             EVAL | REPL | EDIT => {
                 let r = self.hit_rect(Hit::Dbg(id));
@@ -700,6 +737,14 @@ impl App {
     /// Shows (or copies) a variable's whole value.
     pub fn debug_var_show(&mut self, i: usize, copy: bool) {
         let Some(r) = self.debug_row(i) else { return };
+        if let Some(t) = self.table_for(&r).filter(|_| !copy) {
+            self.open_dialog(Box::new(t));
+            return;
+        }
+        self.debug_show_row(&r, copy);
+    }
+
+    pub(super) fn debug_show_row(&mut self, r: &VarRow, copy: bool) {
         if let Some(Event::FullValue(n, v, c)) = self.ide.dap.as_mut().and_then(|d| d.full_value(&r.key, &r.name, &r.value, copy)) {
             self.debug_full_value(n, v, c);
         }
@@ -710,7 +755,15 @@ impl App {
             super::sys::clipboard_set(self.hwnd, &text);
             return;
         }
-        self.open_dialog(Box::new(ValueDialog { name, text: unquote(&text), scroll: 0.0, height: 0.0, view: 0.0, done: false }));
+        let d = Box::new(ValueDialog { name, text: unquote(&text), scroll: 0.0, height: 0.0, view: 0.0, done: false });
+        // Asked for in the Evaluate dialog: it stays below.
+        if self.dialog_child.is_none() && self.dialog.as_mut().is_some_and(|d| d.as_any().is::<super::debug_dialogs::Evaluate>()) {
+            self.with_dialog(|_, a| a.open_child_dialog(d));
+        } else if self.dialog.is_none() && self.focus == Focus::Dialog {
+            self.open_child_dialog(d);
+        } else {
+            self.open_dialog(d);
+        }
     }
 
     pub fn debug_close(&mut self, i: usize, confirmed: bool) {
@@ -751,7 +804,15 @@ impl App {
 
     pub fn debug_char(&mut self, ch: char) -> bool {
         self.caret_on = true;
-        self.debug_owns_keys() && self.debug_field().is_some_and(|f| f.char(ch))
+        if !self.debug_owns_keys() { return false }
+        let used = self.debug_field().is_some_and(|f| f.char(ch));
+        let owner = Hit::Dbg(match self.dbg.pane { Pane::Eval => EVAL, Pane::Repl => REPL, _ => return used });
+        if used && let Some(f) = self.debug_field().map(std::mem::take) {
+            self.dbg.recall = None;
+            self.expr_changed(owner, &f, false);
+            if let Some(slot) = self.debug_field() { *slot = f }
+        }
+        used
     }
 
     fn debug_add_watch(&mut self) {
@@ -762,13 +823,19 @@ impl App {
         self.dbg.eval.set("");
     }
 
-    fn debug_remember(&mut self, e: &str) {
+    pub(super) fn debug_remember(&mut self, e: &str) {
         self.dbg.history.retain(|h| h != e);
         self.dbg.history.push(e.to_owned());
         self.dbg.recall = None;
+        let n = self.dbg.history.len();
+        self.dbg.history.drain(..n.saturating_sub(50));
+        crate::state::set("debug.history", &serde_json::to_string(&self.dbg.history).unwrap_or_default());
     }
 
     pub fn debug_eval_recall(&mut self, e: String) {
+        if let Some(d) = self.dialog.as_mut().and_then(|d| d.as_any().downcast_mut::<super::debug_dialogs::Evaluate>()) {
+            return d.field.set(e);
+        }
         self.dbg.eval.set(e);
         self.debug_focus(Pane::Eval);
     }
@@ -790,8 +857,15 @@ impl App {
         if !self.debug_owns_keys() { return false }
         let key = VIRTUAL_KEY(vk);
         if self.dbg.pane == Pane::Edit && self.dbg.edit.is_none() { self.dbg.pane = Pane::Vars }
+        let owner = Hit::Dbg(match self.dbg.pane { Pane::Eval => EVAL, Pane::Repl => REPL, _ => EDIT });
+        if owner != Hit::Dbg(EDIT) && let Some(mut f) = self.debug_field().map(std::mem::take) {
+            let used = self.expr_key(owner, vk, m, &mut f);
+            if let Some(slot) = self.debug_field() { *slot = f }
+            if used { return true }
+        }
         // F-keys (step, resume, stop) always reach the debugger.
         if self.debug_field().is_some() {
+            if matches!(key, VK_RETURN | VK_ESCAPE | VK_UP | VK_DOWN) { self.dbg.expr.close() }
             match key {
                 VK_RETURN => match self.dbg.pane {
                     Pane::Eval if m.ctrl && m.shift => self.debug_add_watch(),
@@ -836,7 +910,12 @@ impl App {
                 VK_DOWN => {}
                 _ => {
                     let hwnd = self.hwnd;
-                    return self.debug_field().is_some_and(|f| f.key(vk, m, hwnd));
+                    let Some(mut f) = self.debug_field().map(std::mem::take) else { return false };
+                    let before = f.text.clone();
+                    let used = f.key(vk, m, hwnd);
+                    if used && owner != Hit::Dbg(EDIT) { self.expr_after(owner, &f, &before) }
+                    if let Some(slot) = self.debug_field() { *slot = f }
+                    return used;
                 }
             }
             return true;
@@ -923,9 +1002,10 @@ impl App {
             ]);
         }
         if editable(&r, d) { v.push(m("Set Value…", "debugview.setValue").key("F2")) }
+        if self.table_for(&r).is_some() { v.push(m("View as Table", "debugview.showValue")) }
         v.push(m("Copy Value", "debugview.copyValue").key("Ctrl+C"));
         v.push(MenuItem::new("Copy Name", Action::CopyText(r.name.clone())));
-        v.push(m("Show Full Value", "debugview.showValue"));
+        v.push(m("Show Full Value", "debugview.fullValue"));
         v.push(MenuItem::sep());
         if let Some(e) = d.expr_for_key(&r.key).filter(|_| watch.is_none()) {
             v.push(MenuItem::new("Evaluate Expression…", Action::DebugEval(e.clone())));
@@ -1002,6 +1082,7 @@ impl App {
                 }
             }
             "debugview.setValue" => if let Some(i) = self.selected_var() { self.debug_edit(i) },
+            "debugview.fullValue" => if let Some(i) = self.selected_var() && let Some(r) = self.debug_row(i) { self.debug_show_row(&r, false) },
             "debugview.copyValue" | "debugview.showValue" => if let Some(i) = self.selected_var() { self.debug_var_show(i, c == "debugview.copyValue") },
             _ => {}
         }
@@ -1029,7 +1110,7 @@ impl App {
 }
 
 /// A quoted string shows as its text, line breaks included.
-fn unquote(v: &str) -> String {
+pub(super) fn unquote(v: &str) -> String {
     let t = v.trim();
     let q = t.chars().next().filter(|c| matches!(c, '\'' | '"'));
     match q {

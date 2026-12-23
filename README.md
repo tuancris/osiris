@@ -3,8 +3,8 @@
 <p align="center"><strong>One native Rust IDE for your entire stack. Fast startup, low memory use, and parallel AI agents.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.14/Osiris-0.2.14-macos-universal.dmg"><img alt="Download macOS Universal 0.2.14" src="https://img.shields.io/badge/macOS_Universal-0.2.14-7956E8?style=for-the-badge&amp;logo=apple"></a>
-  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.14/Osiris-0.2.14-windows-x64-setup.exe"><img alt="Download Windows x64 0.2.14" src="https://img.shields.io/badge/Windows_x64-0.2.14-087AC1?style=for-the-badge"></a>
+  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.15/Osiris-0.2.15-macos-universal.dmg"><img alt="Download macOS Universal 0.2.15" src="https://img.shields.io/badge/macOS_Universal-0.2.15-7956E8?style=for-the-badge&amp;logo=apple"></a>
+  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.15/Osiris-0.2.15-windows-x64-setup.exe"><img alt="Download Windows x64 0.2.15" src="https://img.shields.io/badge/Windows_x64-0.2.15-087AC1?style=for-the-badge"></a>
   <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/Apache-2.0-25845E?style=for-the-badge"></a>
 </p>
 

@@ -511,19 +511,17 @@ impl App {
                 search::word_at(&od.doc.rope, od.doc.caret).map(|(a, b)| od.doc.rope.slice(a..b).to_string()).unwrap_or_default()
             })
             .unwrap_or_default();
-        let (title, label) = if watch { ("Add to Watches", "Expression to watch:") } else { ("Evaluate", "Expression:") };
-        self.open_dialog(Box::new(super::dialogs::InputDialog::new(title, label, &seed, move |app, e| {
+        if !watch {
+            self.open_dialog(Box::new(super::debug_dialogs::Evaluate::new(&seed)));
+            return;
+        }
+        self.open_dialog(Box::new(super::dialogs::InputDialog::new("Add to Watches", "Expression to watch:", &seed, move |app, e| {
             let e = e.trim().to_string();
             if e.is_empty() {
                 return;
             }
-            if watch {
-                app.debug_console = false;
-                app.debug_cmd(|d| d.add_watch(e));
-            } else {
-                app.debug_console = true;
-                app.debug_cmd(|d| d.repl(&e));
-            }
+            app.debug_console = false;
+            app.debug_cmd(|d| d.add_watch(e));
             app.show_tool(super::tools::Tool::Debug);
         })));
     }

@@ -62,11 +62,29 @@ pub enum Event {
     StepTargets(Vec<(i64, String)>),
     /// A short status message.
     Info(String),
+    /// What can be typed in an expression field, for the request with this number.
+    Completions(u64, Vec<ExprItem>),
+    /// A page of View as Table (see [`super::dftable`]) for the request with this number.
+    Table(u64, Result<String, String>),
     /// The whole value of a variable, cut short in the tree: (name, text, copy it instead of showing it).
     FullValue(String, String, bool),
 }
 
+/// A completion the adapter offers for an expression.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExprItem {
+    pub label: String,
+    /// What to insert, when it differs from the label.
+    pub text: Option<String>,
+    /// DAP item type: `method`, `field`, `variable`, …
+    pub kind: String,
+    pub detail: String,
+    pub sort: Option<String>,
+}
+
 enum Req {
+    Completions(u64),
+    Table(u64),
     Initialize,
     Launch,
     StackTrace,
@@ -179,6 +197,8 @@ pub struct Dap {
     before: HashMap<String, String>,
     /// The exception message of an exception stop.
     pub stop_text: String,
+    /// Counts stops and frame changes: values read for an older number are stale.
+    pub view: u64,
 }
 
 /// A Java project's build output for debugging a file inside it.
@@ -719,6 +739,7 @@ impl Dap {
             eval: None,
             seen: HashMap::new(),
             before: HashMap::new(),
+            view: 0,
             stop_text: String::new(),
             partial: String::new(),
             started_ok: false,
@@ -948,6 +969,7 @@ impl Dap {
     pub fn select_frame(&mut self, i: usize) -> Option<(Option<PathBuf>, usize)> {
         let f = self.frames.get(i)?.clone();
         self.frame = i;
+        self.view += 1;
         self.pending.retain(|_, r| !matches!(r, Req::Scopes | Req::Variables(_) | Req::Evaluate(_) | Req::Eval | Req::Full(..) | Req::SetVariable(..)));
         self.eval = None;
         self.seen.clear();
@@ -1017,11 +1039,39 @@ impl Dap {
 
     /// Evaluates the expression typed above the variables in the selected frame.
     pub fn evaluate_field(&mut self, expr: &str) {
+        self.evaluate_as(expr, "watch");
+    }
+
+    /// The Evaluate dialog: statements such as `x = 5` run too.
+    pub fn evaluate_in_dialog(&mut self, expr: &str) {
+        self.evaluate_as(expr, if self.launch["type"] == "gdb" { "watch" } else { "repl" });
+    }
+
+    /// Asks what can follow `text` up to `line` / `column` (0-based, UTF-16): [`Event::Completions`].
+    pub fn completions(&mut self, token: u64, text: &str, line: usize, column: usize) -> bool {
+        let Some(frame) = self.frame_id().filter(|_| self.cap("supportsCompletionsRequest")) else { return false };
+        self.request("completions", json!({ "text": text, "line": line + 1, "column": column + 1, "frameId": frame }), Req::Completions(token));
+        true
+    }
+
+    /// Only debugpy can page through a DataFrame or an array.
+    pub fn has_tables(&self) -> bool {
+        self.launch["type"] == "python"
+    }
+
+    /// Reads one page of a DataFrame, Series or ndarray: [`Event::Table`].
+    pub fn table(&mut self, token: u64, expr: &str) -> bool {
+        let Some(frame) = self.frame_id() else { return false };
+        self.request("evaluate", json!({ "expression": expr, "frameId": frame, "context": "clipboard" }), Req::Table(token));
+        true
+    }
+
+    fn evaluate_as(&mut self, expr: &str, context: &str) {
         let Some(frame) = self.frames.get(self.frame).map(|f| f.id) else { return };
         self.pending.retain(|_, r| !matches!(r, Req::Eval));
         self.expanded.remove("#eval");
         self.eval = Some((expr.to_owned(), None));
-        self.request("evaluate", json!({ "expression": expr, "frameId": frame, "context": "watch" }), Req::Eval);
+        self.request("evaluate", json!({ "expression": expr, "frameId": frame, "context": context }), Req::Eval);
     }
 
     fn to_debuggee(&self, path: &Path) -> PathBuf {
@@ -1118,6 +1168,15 @@ impl Dap {
         }
     }
 
+    /// An evaluated expression may have changed anything: loaded variables are read again.
+    fn reread(&mut self) {
+        if self.state != State::Stopped { return }
+        for r in self.vars.keys().copied().collect::<Vec<_>>() {
+            self.request("variables", json!({ "variablesReference": r }), Req::Variables(r));
+        }
+        self.refresh_watches();
+    }
+
     /// Value tooltip: evaluates `expr` in the selected frame with the "hover" context.
     pub fn hover_eval(&mut self, expr: &str) {
         let Some(frame) = self.frames.get(self.frame).map(|f| f.id).filter(|_| self.state == State::Stopped) else { return };
@@ -1146,7 +1205,11 @@ impl Dap {
     /// A Python expression for a Variables row key (`Locals/self/env` → `self.env`,
     /// `Locals/lines/0` → `lines[0]`, a watch's children start from its expression).
     pub fn expr_for_key(&self, key: &str) -> Option<String> {
-        key_expr(key, &self.watches)
+        match key.strip_prefix("#eval") {
+            // Rows of the evaluated expression start from it, as a watch's do.
+            Some(rest) => key_expr(&format!("#watch0{rest}"), &[(self.eval.as_ref()?.0.clone(), None)]),
+            None => key_expr(key, &self.watches),
+        }
     }
 
     pub fn toggle(&mut self, key: &str) {
@@ -1315,6 +1378,8 @@ impl Dap {
                             Req::SetVariable(..) => out.push(Event::Error(format!("Set Value: {m}"))),
                             Req::Hover => self.hover_value = None,
                             Req::Full(name, short, copy) => out.push(Event::FullValue(name, short, copy)),
+                            Req::Completions(t) => out.push(Event::Completions(t, Vec::new())),
+                            Req::Table(t) => out.push(Event::Table(t, Err(m))),
                             Req::Variables(r) => {
                                 self.vars.insert(r, Vec::new());
                             }
@@ -1488,7 +1553,16 @@ impl Dap {
                     var.value = body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned();
                     *v = Some(Ok(var));
                 }
+                self.reread();
             }
+            Req::Completions(token) => {
+                let text = |v: &Value, k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let items = body["targets"].as_array().into_iter().flatten().filter_map(|t| {
+                    Some(ExprItem { label: text(t, "label")?, text: text(t, "text"), kind: text(t, "type").unwrap_or_default(), detail: text(t, "detail").unwrap_or_default(), sort: text(t, "sortText") })
+                });
+                out.push(Event::Completions(token, items.collect()));
+            }
+            Req::Table(token) => out.push(Event::Table(token, Ok(body["result"].as_str().unwrap_or_default().to_owned()))),
             Req::Full(name, short, copy) => {
                 let v = body.get("result").and_then(Value::as_str).filter(|v| !v.is_empty()).map_or(short, str::to_owned);
                 out.push(Event::FullValue(name, v, copy));
@@ -1513,6 +1587,7 @@ impl Dap {
                 }
             }
             Req::Repl | Req::Log => {
+                self.reread();
                 let r = body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let mut c = self.console.lock();
                 for l in r.lines() {
@@ -2243,6 +2318,10 @@ pub fn key_expr(key: &str, watches: &[(String, Option<Var>)]) -> Option<String> 
         Some(n) => watches.get(n.parse::<usize>().ok()?)?.0.clone(),
         None => String::new(),
     };
+    // `a + b` needs parentheses before `.x` or `[0]`.
+    if key.contains('/') && out.contains([' ', '+', '-', '*', '/', '%', '<', '>', '=', '&', '|', '^', '~']) {
+        out = format!("({out})");
+    }
     for p in parts {
         // debugpy groups ("special variables", "function variables") are not attributes.
         if p.contains(' ') && !p.starts_with(['\'', '"']) {
@@ -2267,6 +2346,9 @@ fn variable_keys_become_expressions() {
     assert_eq!(key_expr("Locals/vals/'đơn_giá'", &w).as_deref(), Some("vals['đơn_giá']"));
     assert_eq!(key_expr("Locals/self/special variables/__class__", &w).as_deref(), Some("self.__class__"));
     assert_eq!(key_expr("#watch0/user", &w).as_deref(), Some("self.env.user"));
+    let sum = vec![("a + b".to_string(), None)];
+    assert_eq!(key_expr("#watch0/x", &sum).as_deref(), Some("(a + b).x"));
+    assert_eq!(key_expr("#watch0", &sum).as_deref(), Some("a + b"));
     assert_eq!(key_expr("Locals", &w), None);
     assert_eq!(key_expr("#watch5/x", &w), None);
 }

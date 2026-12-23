@@ -396,6 +396,8 @@ pub enum Event {
     Workspace(String,Vec<(String,PathBuf,usize,bool)>),
     Diagnostics { path: PathBuf, items: Vec<Diag> },
     Completion { path: PathBuf, items: Vec<Completion>, incomplete: bool },
+    /// Completions in a copy of a file: [`Lsp::snapshot_completion`].
+    Snapshot(u64, Vec<Completion>),
     /// `completionItem/resolve` of the item labelled `label`.
     Resolved { label: String, item: Box<Completion> },
     /// Hover as Markdown; empty when the server has nothing to say.
@@ -422,10 +424,14 @@ pub enum Event {
     Exited(String),
 }
 
+/// Name prefix of the copies [`Lsp::snapshot_completion`] shows to a server.
+const SNAPSHOT: &str = ".osiris-completion-";
+
 enum Req {
     Workspace(String),
     Initialize,
     Completion { path: PathBuf },
+    Snapshot(u64, PathBuf),
     Resolve(String),
     HoverActions { path: PathBuf, pos: usize },
     Hover { path: PathBuf, pos: usize },
@@ -749,6 +755,25 @@ impl Lsp {
         self.request_raw("textDocument/completion", p, Req::Completion { path: path.to_path_buf() }, false);
     }
 
+    /// Completes at `line` / `column` (UTF-16) of `text`, a changed copy of `path` the server sees
+    /// under a name of its own: the open document and its problems stay as they are.
+    pub fn snapshot_completion(&mut self, token: u64, path: &Path, text: &str, line: usize, column: usize) -> bool {
+        let (Some(lang), Some(name)) = (language_id(path), path.file_name()) else { return false };
+        if self.supports("completionProvider") == Some(false) { return false }
+        let old: Vec<PathBuf> = self.pending.values().filter_map(|r| if let Req::Snapshot(_, p) = r { Some(p.clone()) } else { None }).collect();
+        self.cancel(|r| matches!(r, Req::Snapshot(..)));
+        for p in old { self.close_snapshot(&p) }
+        let copy = path.with_file_name(format!("{SNAPSHOT}{token}-{}", name.to_string_lossy()));
+        let uri = path_to_uri(&copy);
+        self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": lang, "version": 1, "text": text } }));
+        self.request_raw("textDocument/completion", json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": column }, "context": { "triggerKind": 1 } }), Req::Snapshot(token, copy), false);
+        true
+    }
+
+    fn close_snapshot(&mut self, copy: &Path) {
+        self.notify("textDocument/didClose", json!({ "textDocument": { "uri": path_to_uri(copy) } }));
+    }
+
     /// Documentation and late edits (auto-imports) of a list item.
     pub fn resolve(&mut self, item: &Completion) {
         if item.raw.is_null() || self.caps.pointer("/capabilities/completionProvider/resolveProvider") != Some(&Value::Bool(true)) {
@@ -945,6 +970,10 @@ impl Lsp {
                         let message = err.get("message").and_then(Value::as_str).unwrap_or("request failed").to_owned();
                         match req {
                             Req::Workspace(_)=>{},
+                            Req::Snapshot(token, copy) => {
+                                self.close_snapshot(&copy);
+                                out.push(Event::Snapshot(token, Vec::new()));
+                            }
                             Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
                             Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
@@ -998,6 +1027,7 @@ impl Lsp {
         match method {
             "textDocument/publishDiagnostics" => {
                 let Some(path) = p.get("uri").and_then(Value::as_str).and_then(uri_to_path) else { return };
+                if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(SNAPSHOT)) { return }
                 let items = p.get("diagnostics").and_then(Value::as_array).map(|a| a.iter().filter_map(parse_diag).collect()).unwrap_or_default();
                 out.push(Event::Diagnostics { path, items });
             }
@@ -1050,6 +1080,11 @@ impl Lsp {
                 for m in std::mem::take(&mut self.queue) {
                     self.wire.send(&m);
                 }
+            }
+            Req::Snapshot(token, copy) => {
+                self.close_snapshot(&copy);
+                let list = r.as_array().or_else(|| r["items"].as_array());
+                out.push(Event::Snapshot(token, list.into_iter().flatten().map(parse_completion).filter(|i| !i.label.is_empty()).collect()));
             }
             Req::Completion { path } => {
                 let (items, incomplete) = match &r {

@@ -172,6 +172,29 @@ fn assist_flow() {
         a.usages_fire();
         until(&mut a, "usages", |a| a.usages_of(&a.doc().unwrap().doc).is_some_and(|u| u.len() == 2));
         shot(&mut a, "assist-usages.png");
+
+        // A breakpoint's condition completes with the names in scope at its line.
+        let line = text(&a).lines().position(|l| l.trim() == "return force").unwrap();
+        let before = a.ide.diags.len();
+        a.add_breakpoint(&file, line, |_| {});
+        a.breakpoint_popover(file.clone(), line, 300.0, 300.0);
+        for c in "forc".chars() {
+            assert!(a.with_dialog(|d, a| d.char(a, c)).unwrap());
+        }
+        until(&mut a, "condition", |a| a.dbg.expr.open());
+        shot(&mut a, "breakpoint-condition.png");
+        a.on_key(VK_TAB.0);
+        assert_eq!(crate::model::bp::props(&file, line).condition, "force");
+        for c in " and self.can".chars() {
+            assert!(a.with_dialog(|d, a| d.char(a, c)).unwrap());
+        }
+        until(&mut a, "member in the condition", |a| a.dbg.expr.open());
+        a.on_key(VK_RETURN.0);
+        assert!(a.dialog.is_some(), "Enter picks from the list and keeps the popover");
+        assert_eq!(crate::model::bp::props(&file, line).condition, "force and self.cancel");
+        a.close_dialog();
+        // The copy the server saw left nothing behind, on disk or in Problems.
+        assert_eq!((a.ide.diags.len(), std::fs::read_dir(&root).unwrap().count()), (before, 1));
         let _ = DestroyWindow(h);
     }
 }

@@ -299,6 +299,7 @@ impl App {
                     let items=super::actions::gaps::filter_completion(self,items);
                     self.completion_answer(&path, items, incomplete);
                 }
+                lsp::Event::Snapshot(token, items) => self.dbg.expr.answer(token, items.into_iter().map(super::expr::from_lsp).collect()),
                 lsp::Event::Resolved { label, item } => self.resolved(&label, *item),
                 lsp::Event::HoverActions { path, pos, items } => self.hover_fixes(&path, pos, items),
                 lsp::Event::Hover { path, pos, md } => self.hover_answer(&path, pos, md),
@@ -333,7 +334,7 @@ impl App {
                     dap::Event::Stopped{path,line}=>{*loc=path.map(|p|(p,line));alerts.push("Background debugger paused".to_owned());}
                     dap::Event::Continued=>*loc=None,
                     dap::Event::Error(e)|dap::Event::Info(e)=>alerts.push(e),
-                    dap::Event::StepTargets(_)|dap::Event::FullValue(..)=>{}
+                    dap::Event::StepTargets(_)|dap::Event::FullValue(..)|dap::Event::Completions(..)|dap::Event::Table(..)=>{}
                     dap::Event::Ended=>return false,
                 }
             }
@@ -364,6 +365,8 @@ impl App {
                 }
                 dap::Event::Error(m) | dap::Event::Info(m) => self.flash(m),
                 dap::Event::FullValue(name, text, copy) => self.debug_full_value(name, text, copy),
+                dap::Event::Completions(token, items) => self.dbg.expr.answer(token, items),
+                dap::Event::Table(token, r) => self.dbg.table = Some((token, r)),
                 dap::Event::StepTargets(t) => super::actions::gaps_run::step_targets(self, t),
             }
         }

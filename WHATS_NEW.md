@@ -3,6 +3,14 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.16
+
+- Code completion in the debugger: the Evaluate field, the Evaluate dialog and the Console prompt suggest variables, attributes and methods of the selected frame while you type, after a dot, or on Ctrl+Space. Enter or Tab inserts. A breakpoint's condition and logged expression complete too, with the language server and without a running program.
+- The Evaluate dialog (Alt+F8) shows its result inside the dialog as a tree you can expand. It runs statements such as `x = 5`, takes several lines (Shift+Enter), and keeps a history between sessions.
+- View as Table for pandas DataFrames and Series and for numpy arrays, from the link next to the value or its menu. It reads one page of rows and columns at a time and follows you while stepping with F8.
+- Variables and watches refresh after an evaluated expression changes them.
+- Data grids no longer draw scrolled cells over the row numbers and the header.
+
 ## 0.2.15
 
 - Breakpoints are saved with the project and stay on their code when lines above them are added or removed. Bookmarks follow too. Previously breakpoints were lost on restart.
