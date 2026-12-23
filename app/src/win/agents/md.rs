@@ -29,6 +29,9 @@ pub struct Block {
     pub code: Vec<(u32, u32)>,
     pub links: Vec<(u32, u32, String)>,
     pub text: String,
+    /// Syntax colours of a code block (UTF-16 start, length). Applied on every paint, because
+    /// brushes die with the render target.
+    pub syntax: Vec<(u32, u32, ide_language::SyntaxHighlightKind)>,
 }
 
 pub struct Rendered {
@@ -329,6 +332,7 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
                 code: Vec::new(),
                 links: Vec::new(),
                 text,
+                syntax: Vec::new(),
             });
             h += 9.0;
             continue;
@@ -354,6 +358,16 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
         let layout = unsafe { gfx.dwrite.CreateTextLayout(&t16, fmt, w, 100000.0).ok() };
         let mut lh = 18.0;
         if let Some(l) = &layout {
+            // The macOS fonts come without ligatures already.
+            #[cfg(windows)]
+            {
+                if kind == Kind::Code {
+                    gfx.plain_range(l, 0, u32::MAX);
+                }
+                for &(a, n) in &inl.code {
+                    gfx.plain_range(l, a, n);
+                }
+            }
             unsafe {
                 for &(a, n) in &inl.bold {
                     let _ = l.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range(a, n));
@@ -374,7 +388,7 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
             }
         }
         let bh = lh + 2.0 * pad;
-        out.push(Block { kind, layout, indent, h: bh, marker, code: inl.code, links: inl.links, text: inl.text });
+        out.push(Block { kind, layout, indent, h: bh, marker, code: inl.code, links: inl.links, text: inl.text, syntax: Vec::new() });
         h += bh;
     }
     Rendered { blocks: out, h }
@@ -395,6 +409,9 @@ pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme
                 gfx.fill_round(crate::win::gfx::R::new(x, cy, width, b.h), 6.0, theme.elev);
                 gfx.stroke_round(crate::win::gfx::R::new(x, cy, width, b.h), 6.0, theme.border, 1.0);
                 if let Some(l) = &b.layout {
+                    for &(a, n, k) in &b.syntax {
+                        gfx.color_range(l, a, n, theme.syntax(k));
+                    }
                     gfx.draw_layout(l, x + b.indent, cy + 8.0, theme.fg_editor);
                 }
             }

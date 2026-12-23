@@ -35,39 +35,110 @@ pub fn language_id(path: &Path) -> Option<&'static str> {
         "tsx" => "typescriptreact",
         "js" | "mjs" | "cjs" => "javascript",
         "jsx" => "javascriptreact",
+        "xml" | "xsd" | "xsl" | "xslt" | "svg" => "xml",
+        "php" => "php",
+        "css" => "css",
+        "scss" => "scss",
+        "less" => "less",
+        "html" | "htm" => "html",
+        "json" => "json",
+        "yaml" | "yml" => "yaml",
+        "vue" => "vue",
+        "sh" | "bash" => "shellscript",
+        "lua" => "lua",
+        "toml" => "toml",
+        "rb" => "ruby",
+        _ if name == "Dockerfile" => "dockerfile",
         _ => return None,
     })
 }
 
 struct Candidate {
+    /// Also its name in the managed tools registry (`ide-tools`).
     name: &'static str,
     command: &'static str,
     args: &'static [&'static str],
-    hint: &'static str,
+}
+
+const fn cand(name: &'static str, command: &'static str, args: &'static [&'static str]) -> Candidate {
+    Candidate { name, command, args }
 }
 
 fn candidates(lang: &str) -> &'static [Candidate] {
+    const STDIO: &[&str] = &["--stdio"];
+    // `ty` comes after the servers a user may have picked themselves, but is the one Osiris
+    // installs: on a 17.0 Odoo tree it answers in 65 ms with 270 MB, basedpyright 1.5 s / 580 MB.
     const PY: &[Candidate] = &[
-        Candidate { name: "basedpyright", command: "basedpyright-langserver", args: &["--stdio"], hint: "pip install basedpyright" },
-        Candidate { name: "pyright", command: "pyright-langserver", args: &["--stdio"], hint: "pip install pyright" },
-        Candidate { name: "pylsp", command: "pylsp", args: &[], hint: "pip install python-lsp-server" },
-        Candidate { name: "jedi", command: "jedi-language-server", args: &[], hint: "pip install jedi-language-server" },
+        cand("basedpyright", "basedpyright-langserver", STDIO),
+        cand("pyright", "pyright-langserver", STDIO),
+        cand("ty", "ty", &["server"]),
+        cand("pylsp", "pylsp", &[]),
+        cand("jedi", "jedi-language-server", &[]),
     ];
-    const RS: &[Candidate] = &[Candidate { name: "rust-analyzer", command: "rust-analyzer", args: &[], hint: "rustup component add rust-analyzer" }];
-    const GO: &[Candidate] = &[Candidate { name: "gopls", command: "gopls", args: &[], hint: "go install golang.org/x/tools/gopls@latest" }];
-    const C: &[Candidate] = &[Candidate { name: "clangd", command: "clangd", args: &["--background-index", "--header-insertion=never"], hint: "install clangd (LLVM)" }];
-    const TS: &[Candidate] = &[
-        Candidate { name: "vtsls", command: "vtsls", args: &["--stdio"], hint: "npm i -g @vtsls/language-server" },
-        Candidate { name: "typescript-language-server", command: "typescript-language-server", args: &["--stdio"], hint: "npm i -g typescript-language-server typescript" },
-    ];
+    const RS: &[Candidate] = &[cand("rust-analyzer", "rust-analyzer", &[])];
+    const GO: &[Candidate] = &[cand("gopls", "gopls", &[])];
+    const C: &[Candidate] = &[cand("clangd", "clangd", &["--background-index", "--header-insertion=never"])];
+    const TS: &[Candidate] = &[cand("vtsls", "vtsls", STDIO), cand("typescript-language-server", "typescript-language-server", STDIO)];
     match lang {
         "python" => PY,
         "rust" => RS,
         "go" => GO,
         "c" | "cpp" => C,
         "typescript" | "typescriptreact" | "javascript" | "javascriptreact" => TS,
+        "xml" => const { &[cand("lemminx", "lemminx", &[])] },
+        "php" => const { &[cand("intelephense", "intelephense", STDIO), cand("phpactor", "phpactor", &["language-server"])] },
+        "css" | "scss" | "less" => const { &[cand("vscode-css-language-server", "vscode-css-language-server", STDIO)] },
+        "html" => const { &[cand("vscode-html-language-server", "vscode-html-language-server", STDIO)] },
+        "json" => const { &[cand("vscode-json-language-server", "vscode-json-language-server", STDIO)] },
+        "yaml" => const { &[cand("yaml-language-server", "yaml-language-server", STDIO)] },
+        "vue" => const { &[cand("vue-language-server", "vue-language-server", STDIO)] },
+        "shellscript" => const { &[cand("bash-language-server", "bash-language-server", &["start"])] },
+        "lua" => const { &[cand("lua-language-server", "lua-language-server", &[])] },
+        "toml" => const { &[cand("taplo", "taplo", &["lsp", "stdio"])] },
+        "ruby" => const { &[cand("ruby-lsp", "ruby-lsp", &[])] },
+        "dockerfile" => const { &[cand("dockerfile-language-server", "docker-langserver", STDIO)] },
         _ => &[],
     }
+}
+
+/// The server Osiris offers to install for `lang`: (tool name, what to call it).
+pub fn installable(lang: &str) -> Option<(&'static str, &'static str)> {
+    Some(match lang {
+        "python" => ("ty", "Python"),
+        "rust" => ("rust-analyzer", "Rust"),
+        "go" => ("gopls", "Go"),
+        "c" | "cpp" => ("clangd", "C/C++"),
+        "typescript" | "typescriptreact" | "javascript" | "javascriptreact" => ("vtsls", "JavaScript and TypeScript"),
+        "xml" => ("lemminx", "XML"),
+        "php" => ("intelephense", "PHP"),
+        "css" | "scss" | "less" => ("vscode-css-language-server", "CSS"),
+        "html" => ("vscode-html-language-server", "HTML"),
+        "json" => ("vscode-json-language-server", "JSON"),
+        "yaml" => ("yaml-language-server", "YAML"),
+        "shellscript" => ("bash-language-server", "Shell"),
+        "lua" => ("lua-language-server", "Lua"),
+        "toml" => ("taplo", "TOML"),
+        "ruby" => ("ruby-lsp", "Ruby"),
+        "dockerfile" => ("dockerfile-language-server", "Dockerfile"),
+        _ => return None,
+    })
+}
+
+/// Directories holding the `odoo` package of a source checkout in or next to the project's own
+/// modules (`odoo17/odoo/odoo/__init__.py`): without them `fields.` and `self.env` stay unknown.
+pub fn odoo_paths(project: &Path) -> Vec<PathBuf> {
+    let checkout = |d: &Path| d.join("odoo").join("__init__.py").is_file() && (d.join("odoo-bin").is_file() || d.join("odoo").join("addons").is_dir());
+    if checkout(project) {
+        return Vec::new(); // The project root is an import root already.
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(project).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| checkout(p)).collect();
+    if found.is_empty() && let Some(parent) = project.parent() {
+        found = std::iter::once(parent.to_path_buf()).chain(std::fs::read_dir(parent).into_iter().flatten().flatten().map(|e| e.path())).filter(|p| checkout(p)).collect();
+    }
+    // One version only: `odoo` before `odoo15`.
+    found.sort_by_key(|p| p.file_name().map(|n| n.len()));
+    found.truncate(1);
+    found
 }
 
 /// Finds an executable: the project's virtualenv first (as the original does for
@@ -83,7 +154,7 @@ pub fn which(project: &Path, command: &str) -> Option<PathBuf> {
         "rust-analyzer" => super::run::sdk_path(project, "cargo"),
         "gopls" => super::run::sdk_path(project, "go"),
         "typescript-language-server" | "vtsls" => super::run::sdk_path(project, "node"),
-        "basedpyright-langserver" | "pyright-langserver" | "pylsp" | "jedi-language-server" =>
+        "basedpyright-langserver" | "pyright-langserver" | "ty" | "pylsp" | "jedi-language-server" =>
             Some(super::run::python_for(project)),
         _ => None,
     };
@@ -93,6 +164,7 @@ pub fn which(project: &Path, command: &str) -> Option<PathBuf> {
     for venv in [".venv", "venv", "env", ".env"] {
         dirs.push(project.join(venv).join(if cfg!(windows) { "Scripts" } else { "bin" }));
     }
+    dirs.extend(ide_tools::tools_bin_dirs(&super::adapters::data_root()));
     if let Some(p) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&p));
     }
@@ -112,23 +184,34 @@ pub fn find_server(lang: &str, project: &Path) -> Result<ServerSpec, String> {
     let list = candidates(lang);
     for c in list {
         if let Some(program) = which(project, c.command) {
-
-
             let (init_options, settings) = match c.name {
-                "basedpyright" | "pyright" => (
-                    json!({}),
-                    json!({
-                        "python": { "pythonPath": which_python(&super::run::python_for(project)) },
-                        "basedpyright": { "analysis": { "typeCheckingMode": "standard", "autoSearchPaths": true, "diagnosticMode": "openFilesOnly" } },
-                        "python.analysis": { "autoSearchPaths": true, "diagnosticMode": "openFilesOnly" }
-                    }),
-                ),
+                "basedpyright" | "pyright" => {
+                    let analysis = json!({ "typeCheckingMode": "standard", "autoSearchPaths": true, "diagnosticMode": "openFilesOnly", "extraPaths": odoo_paths(project) });
+                    (
+                        json!({}),
+                        json!({
+                            "python": { "pythonPath": which_python(&super::run::python_for(project)), "analysis": analysis },
+                            "basedpyright": { "analysis": analysis },
+                            "python.analysis": analysis
+                        }),
+                    )
+                }
+                "ty" => {
+                    let mut env = json!({ "extra-paths": odoo_paths(project) });
+                    let python = super::run::python_for(project);
+                    if python.is_absolute() {
+                        env["python"] = json!(python);
+                    }
+                    let options = json!({ "configuration": { "environment": env }, "completions": { "autoImport": true } });
+                    (options.clone(), json!({ "ty": options }))
+                }
+                "vscode-css-language-server" | "vscode-html-language-server" | "vscode-json-language-server" => (json!({ "provideFormatter": true }), json!({})),
                 _ => (json!({}), json!({})),
             };
             return Ok(ServerSpec { name: c.name, program, args: c.args.iter().map(|s| s.to_string()).collect(), init_options, settings });
         }
     }
-    Err(list.first().map(|c| format!("No language server for {lang}: {}", c.hint)).unwrap_or_default())
+    Err(format!("No language server for {lang}"))
 }
 
 fn which_python(p: &Path) -> String {
@@ -218,6 +301,24 @@ pub struct Diag {
     pub severity: u8,
     pub message: String,
     pub source: String,
+    /// The diagnostic as sent: servers match quick fixes on its `code` and `data`.
+    pub raw: Value,
+}
+
+impl Diag {
+    /// "ruff(F401)", as shown under the message.
+    pub fn origin(&self) -> String {
+        let code = match &self.raw["code"] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        match (self.source.is_empty(), code.is_empty()) {
+            (_, true) => self.source.clone(),
+            (true, false) => code,
+            _ => format!("{}({code})", self.source),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -228,16 +329,30 @@ pub struct Loc {
     pub end_col: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Completion {
     pub label: String,
+    /// LSP CompletionItemKind.
     pub kind: u8,
+    /// Shown right after the name: `(self, vals)`.
+    pub params: String,
+    /// The right-hand column: a type or the module an auto-import comes from.
     pub detail: String,
+    /// Text to insert; an LSP snippet when `snippet`.
     pub insert: String,
+    pub snippet: bool,
     pub filter: String,
     pub sort: String,
     /// Start of the range the server wants replaced (line, UTF-16 col).
     pub edit_start: Option<(u32, u32)>,
+    /// Edits elsewhere in the file: the `import` line of an auto-import.
+    pub additional: Vec<TextEdit>,
+    /// Markdown for the documentation panel.
+    pub doc: String,
+    pub deprecated: bool,
+    pub preselect: bool,
+    /// The item as sent, for `completionItem/resolve`; `Null` once resolved.
+    pub raw: Value,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,7 +394,12 @@ pub enum Event {
     Workspace(String,Vec<(String,PathBuf,usize,bool)>),
     Diagnostics { path: PathBuf, items: Vec<Diag> },
     Completion { path: PathBuf, items: Vec<Completion>, incomplete: bool },
-    Hover { path: PathBuf, pos: usize, lines: Vec<(bool, String)> },
+    /// `completionItem/resolve` of the item labelled `label`.
+    Resolved { label: String, item: Box<Completion> },
+    /// Hover as Markdown; empty when the server has nothing to say.
+    Hover { path: PathBuf, pos: usize, md: String },
+    /// Quick fixes for the problem under the mouse.
+    HoverActions { path: PathBuf, pos: usize, items: Vec<CodeAction> },
     Locations { kind: LocKind, items: Vec<Loc> },
     /// Outline of a document (Structure tool window).
     Symbols { path: PathBuf, items: Vec<Symbol> },
@@ -304,6 +424,8 @@ enum Req {
     Workspace(String),
     Initialize,
     Completion { path: PathBuf },
+    Resolve(String),
+    HoverActions { path: PathBuf, pos: usize },
     Hover { path: PathBuf, pos: usize },
     Locations(LocKind),
     Subtypes,
@@ -507,10 +629,10 @@ impl Lsp {
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
                     "completion": {
-                        "completionItem": { "snippetSupport": false, "documentationFormat": ["plaintext", "markdown"], "labelDetailsSupport": true },
+                        "completionItem": { "snippetSupport": true, "documentationFormat": ["markdown", "plaintext"], "labelDetailsSupport": true, "deprecatedSupport": true, "preselectSupport": true, "insertReplaceSupport": true, "tagSupport": { "valueSet": [1] }, "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] } },
                         "contextSupport": true
                     },
-                    "hover": { "contentFormat": ["plaintext", "markdown"] },
+                    "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "signatureHelp": { "signatureInformation": { "documentationFormat": ["plaintext", "markdown"], "parameterInformation": { "labelOffsetSupport": true }, "activeParameterSupport": true }, "contextSupport": true },
                     "definition": { "linkSupport": true },
                     "references": {},
@@ -596,13 +718,40 @@ impl Lsp {
         json!({ "textDocument": { "uri": path_to_uri(path) }, "position": { "line": line, "character": character } })
     }
 
+    /// Drops the requests `stale` picks: the answers would be thrown away anyway.
+    fn cancel(&mut self, stale: impl Fn(&Req) -> bool) {
+        let ids: Vec<i64> = self.pending.iter().filter(|(_, r)| stale(r)).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.pending.remove(&id);
+            if self.initialized {
+                self.notify("$/cancelRequest", json!({ "id": id }));
+            } else {
+                self.queue.retain(|m| m["id"].as_i64() != Some(id));
+            }
+        }
+    }
+
+    pub fn completing(&self) -> bool {
+        self.pending.values().any(|r| matches!(r, Req::Completion { .. }))
+    }
+
     pub fn completion(&mut self, path: &Path, rope: &Rope, pos: usize, trigger: Option<char>) {
+        self.cancel(|r| matches!(r, Req::Completion { .. }));
         let mut p = Self::pos_params(path, rope, pos);
         p["context"] = match trigger {
             Some(c) => json!({ "triggerKind": 2, "triggerCharacter": c.to_string() }),
             None => json!({ "triggerKind": 1 }),
         };
         self.request_raw("textDocument/completion", p, Req::Completion { path: path.to_path_buf() }, false);
+    }
+
+    /// Documentation and late edits (auto-imports) of a list item.
+    pub fn resolve(&mut self, item: &Completion) {
+        if item.raw.is_null() || self.caps.pointer("/capabilities/completionProvider/resolveProvider") != Some(&Value::Bool(true)) {
+            return;
+        }
+        self.cancel(|r| matches!(r, Req::Resolve(_)));
+        self.request_raw("completionItem/resolve", item.raw.clone(), Req::Resolve(item.label.clone()), false);
     }
 
     pub fn hover(&mut self, path: &Path, rope: &Rope, pos: usize) {
@@ -703,12 +852,24 @@ impl Lsp {
         let diags: Vec<Value> = diags
             .iter()
             .filter(|d| (d.line, d.col) <= (el, ec) && (d.end_line, d.end_col) >= (sl, sc))
-            .map(|d| json!({ "range": { "start": pos(d.line, d.col), "end": pos(d.end_line, d.end_col) }, "severity": d.severity, "message": d.message, "source": d.source }))
+            .map(|d| if d.raw.is_null() { json!({ "range": { "start": pos(d.line, d.col), "end": pos(d.end_line, d.end_col) }, "severity": d.severity, "message": d.message, "source": d.source }) } else { d.raw.clone() })
             .collect();
         let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": pos(sl, sc), "end": pos(el, ec) }, "context": { "diagnostics": diags, "triggerKind": 1 } });
         let mut p=p;
         if !filter.is_empty(){p["context"]["only"]=json!([action_filter(filter).0]);}
         self.request_raw("textDocument/codeAction", p, Req::CodeActions(filter), false);
+    }
+
+    /// Quick fixes for `diags` (the problems under the mouse at `pos`).
+    pub fn hover_actions(&mut self, path: &Path, pos: usize, diags: &[Diag]) {
+        let Some(d) = diags.first() else { return };
+        if self.supports("codeActionProvider") != Some(true) {
+            return;
+        }
+        let at = |l: u32, c: u32| json!({ "line": l, "character": c });
+        let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": at(d.line, d.col), "end": at(d.end_line, d.end_col) },
+            "context": { "diagnostics": diags.iter().map(|d| d.raw.clone()).collect::<Vec<_>>(), "only": ["quickfix"], "triggerKind": 2 } });
+        self.request_raw("textDocument/codeAction", p, Req::HoverActions { path: path.to_path_buf(), pos }, false);
     }
 
     pub fn execute_command(&mut self, command: &Value) {
@@ -885,15 +1046,14 @@ impl Lsp {
                     Value::Object(o) => (o.get("items").and_then(Value::as_array).cloned().unwrap_or_default(), o.get("isIncomplete").and_then(Value::as_bool).unwrap_or(false)),
                     _ => (Vec::new(), false),
                 };
-                let items = items.iter().map(parse_completion).collect();
+                let mut seen = std::collections::HashSet::new();
+                let mut items: Vec<Completion> = items.iter().map(parse_completion).filter(|i| !i.label.is_empty()).collect();
+                items.retain(|i| seen.insert((i.label.clone(), i.params.clone(), i.detail.clone(), i.insert.clone(), i.additional.first().map(|e| e.text.clone()))));
                 out.push(Event::Completion { path, items, incomplete });
             }
-            Req::Hover { path, pos } => {
-                let lines = hover_lines(r.get("contents").unwrap_or(&Value::Null));
-                if !lines.is_empty() {
-                    out.push(Event::Hover { path, pos, lines });
-                }
-            }
+            Req::Resolve(label) => out.push(Event::Resolved { label, item: Box::new(Completion { raw: Value::Null, ..parse_completion(&r) }) }),
+            Req::HoverActions { path, pos } => out.push(Event::HoverActions { path, pos, items: parse_code_actions(&r) }),
+            Req::Hover { path, pos } => out.push(Event::Hover { path, pos, md: hover_md(r.get("contents").unwrap_or(&Value::Null)) }),
             Req::Subtypes=>{
                 if let Some(item)=r.get(0){
                     self.request_raw("typeHierarchy/subtypes",json!({"item":item}),Req::Locations(LocKind::References),false);
@@ -967,6 +1127,7 @@ fn parse_diag(d: &Value) -> Option<Diag> {
         severity: d.get("severity").and_then(Value::as_u64).unwrap_or(1) as u8,
         message: d.get("message").and_then(Value::as_str).unwrap_or_default().to_owned(),
         source: d.get("source").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        raw: d.clone(),
     })
 }
 
@@ -1031,79 +1192,84 @@ fn parse_incoming_call(v: &Value) -> Option<CallItem> {
     Some(item)
 }
 
-fn strip_snippet(s: &str) -> String {
-    let mut out = String::new();
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '\\' => {
-                if let Some(n) = it.next() {
-                    out.push(n);
-                }
-            }
-            '$' => match it.peek() {
-                Some('{') => {
-                    it.next();
-                    while it.peek().is_some_and(|c| c.is_ascii_digit()) {
-                        it.next();
-                    }
-                    if it.peek() == Some(&':') {
-                        it.next();
-                    }
-                    let mut depth = 1;
-                    for c in it.by_ref() {
-                        match c {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        if depth > 0 {
-                            out.push(c);
-                        }
-                    }
-                }
-                Some(d) if d.is_ascii_digit() => {
-                    while it.peek().is_some_and(|c| c.is_ascii_digit()) {
-                        it.next();
-                    }
-                }
-                _ => out.push('$'),
-            },
-            _ => out.push(c),
-        }
+fn markup(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.get("value").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        None => String::new(),
     }
-    out
 }
 
-fn parse_completion(v: &Value) -> Completion {
-    let label = v.get("label").and_then(Value::as_str).unwrap_or_default().to_owned();
+/// The module an auto-import edit names: servers often put it nowhere else.
+fn import_source(edits: &[TextEdit]) -> Option<String> {
+    static RE: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    let res = RE.get_or_init(|| {
+        [r"(?m)^\s*from\s+([\w.]+)\s+import\b", r"(?m)^\s*import\s+(?:static\s+)?([\w.]+?)\.\w+;?\s*$", r"(?m)^\s*use\s+([\w:]+)::", r#"\bfrom\s+["']([^"']+)["']"#]
+            .iter()
+            .filter_map(|p| regex::Regex::new(p).ok())
+            .collect()
+    });
+    edits.iter().find_map(|e| res.iter().find_map(|r| Some(r.captures(&e.text)?[1].to_owned())))
+}
+
+pub fn parse_completion(v: &Value) -> Completion {
+    let str = |k: &str| v.get(k).and_then(Value::as_str);
+    let label = str("label").unwrap_or_default().trim().to_owned();
+    let kind = v.get("kind").and_then(Value::as_u64).unwrap_or(1) as u8;
     let snippet = v.get("insertTextFormat").and_then(Value::as_u64) == Some(2);
-    let edit = v.get("textEdit");
-    let (mut insert, edit_start) = match edit {
+    let (insert, edit_start) = match v.get("textEdit") {
         Some(e) => {
-            let text = e.get("newText").and_then(Value::as_str).unwrap_or(&label).to_owned();
             let range = e.get("range").or_else(|| e.get("insert"));
-            (text, range.and_then(|r| r.get("start")).map(pos_of))
+            (e.get("newText").and_then(Value::as_str).unwrap_or(&label).to_owned(), range.and_then(|r| r.get("start")).map(pos_of))
         }
-        None => (v.get("insertText").and_then(Value::as_str).unwrap_or(&label).to_owned(), None),
+        None => (str("insertText").unwrap_or(&label).to_owned(), None),
     };
-    if snippet {
-        insert = strip_snippet(&insert);
+    let additional: Vec<TextEdit> = v.get("additionalTextEdits").and_then(Value::as_array).into_iter().flatten().filter_map(parse_text_edit).collect();
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let extra = v.pointer("/labelDetails/detail").and_then(Value::as_str).unwrap_or_default();
+    // Only a parameter list belongs beside the name; anything else is type information.
+    let is_params = matches!(kind, 1..=4) && extra.trim_start().starts_with('(');
+    let mut detail = v.pointer("/labelDetails/description").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+        .or_else(|| Some(extra).filter(|s| !is_params && !s.trim().is_empty()))
+        .or_else(|| str("detail"))
+        .map(one_line)
+        .unwrap_or_default();
+    if let Some(m) = import_source(&additional).filter(|m| !detail.contains(m.as_str())) {
+        detail = if detail.is_empty() || detail.to_lowercase().replace('-', " ").starts_with("auto import") { m } else { format!("{detail} ({m})") };
     }
-    let detail = v.get("detail").and_then(Value::as_str).or_else(|| v.pointer("/labelDetails/description").and_then(Value::as_str)).unwrap_or_default().to_owned();
+    let mut doc = markup(v.get("documentation"));
+    if let Some(d) = str("detail").filter(|d| !d.trim().is_empty() && !doc.contains(d.trim())) {
+        doc = format!("```\n{}\n```\n{doc}", d.trim());
+    }
     Completion {
-        filter: v.get("filterText").and_then(Value::as_str).unwrap_or(&label).to_owned(),
-        sort: v.get("sortText").and_then(Value::as_str).unwrap_or(&label).to_owned(),
-        kind: v.get("kind").and_then(Value::as_u64).unwrap_or(1) as u8,
-        detail: detail.lines().next().unwrap_or_default().to_owned(),
+        filter: str("filterText").unwrap_or(&label).to_owned(),
+        sort: str("sortText").unwrap_or(&label).to_owned(),
+        kind,
+        params: if is_params { one_line(extra) } else { String::new() },
+        detail,
         label,
         insert,
+        snippet,
         edit_start,
+        additional,
+        doc,
+        deprecated: v.get("deprecated") == Some(&Value::Bool(true)) || v.get("tags").and_then(Value::as_array).is_some_and(|t| t.contains(&json!(1))),
+        preselect: v.get("preselect") == Some(&Value::Bool(true)),
+        raw: v.clone(),
+    }
+}
+
+/// Hover contents as one Markdown text.
+pub fn hover_md(c: &Value) -> String {
+    match c {
+        Value::String(s) => s.trim().to_owned(),
+        Value::Object(o) => {
+            let v = o.get("value").and_then(Value::as_str).unwrap_or_default().trim();
+            let plain = o.get("kind").and_then(Value::as_str) == Some("plaintext");
+            if v.is_empty() { String::new() } else if o.contains_key("language") || plain { format!("```\n{v}\n```") } else { v.to_owned() }
+        }
+        Value::Array(a) => a.iter().map(hover_md).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n---\n\n"),
+        _ => String::new(),
     }
 }
 
@@ -1254,7 +1420,7 @@ pub fn filter_completions(items: &[Completion], prefix: &str) -> Vec<usize> {
     for (i, it) in items.iter().enumerate() {
         let name = it.filter.to_lowercase();
         if p.is_empty() {
-            scored.push((0, i));
+            scored.push((it.preselect as i32, i));
             continue;
         }
         if opt.match_case {
@@ -1265,7 +1431,8 @@ pub fn filter_completions(items: &[Completion], prefix: &str) -> Vec<usize> {
         }
         if name.starts_with(&lower) {
             let exact_case = it.filter.starts_with(prefix) as i32;
-            scored.push((100_000 + exact_case * 1000, i));
+            let whole = (name.len() == lower.len()) as i32;
+            scored.push((100_000 + exact_case * 1000 + whole * 500 - it.deprecated as i32 * 100, i));
         } else if let Some(s) = crate::model::fuzzy_score(&name, &p) {
             scored.push((s, i));
         }
@@ -1304,10 +1471,28 @@ mod tests {
     }
 
     #[test]
-    fn snippets_become_plain_text() {
-        assert_eq!(strip_snippet("print(${1:value})$0"), "print(value)");
-        assert_eq!(strip_snippet("foo($1, ${2})"), "foo(, )");
-        assert_eq!(strip_snippet("a\\$b"), "a$b");
+    fn completion_items() {
+        let c = parse_completion(&json!({ "label": "OrderedDict", "kind": 7, "detail": "Auto-import", "tags": [1],
+            "textEdit": { "range": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 7 } }, "newText": "OrderedDict" },
+            "additionalTextEdits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "from collections import OrderedDict\n" }] }));
+        assert_eq!((c.detail.as_str(), c.edit_start, c.deprecated, c.additional.len()), ("collections", Some((3, 4)), true, 1));
+        let c = parse_completion(&json!({ "label": "write", "kind": 2, "labelDetails": { "detail": "(self,  vals)", "description": "bool" }, "documentation": { "kind": "markdown", "value": "Ghi." } }));
+        assert_eq!((c.params.as_str(), c.detail.as_str(), c.doc.as_str()), ("(self, vals)", "bool", "Ghi."));
+        assert_eq!(hover_md(&json!([{ "language": "python", "value": "x: int" }, "Số lượng"])), "```\nx: int\n```\n\n---\n\nSố lượng");
+    }
+
+    #[test]
+    fn odoo_checkout_beside_the_modules() {
+        let t = tempfile::tempdir().unwrap();
+        for d in ["odoo/odoo/addons", "odoo15/odoo/addons", "my-addons/sale_x"] {
+            std::fs::create_dir_all(t.path().join(d)).unwrap();
+        }
+        for d in ["odoo", "odoo15"] {
+            std::fs::write(t.path().join(d).join("odoo/__init__.py"), "").unwrap();
+        }
+        assert_eq!(odoo_paths(t.path()), vec![t.path().join("odoo")]);
+        assert_eq!(odoo_paths(&t.path().join("my-addons")), vec![t.path().join("odoo")]);
+        assert!(odoo_paths(&t.path().join("odoo")).is_empty());
     }
 
     #[test]
@@ -1366,7 +1551,7 @@ mod tests {
 
     #[test]
     fn completion_filtering_prefers_prefixes() {
-        let mk = |s: &str| Completion { label: s.into(), kind: 1, detail: String::new(), insert: s.into(), filter: s.into(), sort: s.into(), edit_start: None };
+        let mk = |s: &str| Completion { label: s.into(), insert: s.into(), filter: s.into(), sort: s.into(), ..Default::default() };
         let items = vec![mk("search_read"), mk("read"), mk("_read_group"), mk("write")];
         let r = filter_completions(&items, "read");
         assert_eq!(items[r[0]].label, "read");

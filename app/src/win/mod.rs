@@ -4,6 +4,7 @@
 mod actions;
 pub(crate) mod agents;
 mod app;
+mod assist;
 mod chrome;
 mod console_sel;
 mod console_view;
@@ -906,6 +907,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         settings::marketplace::events(a);
                         update::poll(a);
                         debugtools::poll(a);
+                        a.poll_servers();
                     });
                     if with_app(update::poll_download).unwrap_or(false) {
                         let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(1), LPARAM(0));

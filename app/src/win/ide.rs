@@ -2,27 +2,20 @@
 
 use super::app::{App, Focus, Tool};
 use crate::model::dap::{self, Breakpoints, Dap};
-use crate::model::editor::EditKind;
-use crate::model::lsp::{self, Completion, Diag, Lsp};
+use crate::model::lsp::{self, Diag, Lsp};
 use crate::model::run::{command_for, python_for};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-pub struct Comp {
-    pub items: Vec<Completion>,
-    pub shown: Vec<usize>,
-    pub sel: usize,
-    /// Char offset where the identifier being completed starts.
-    pub start: usize,
-}
 
 #[derive(Default)]
 pub struct Ide {
     pub lsp: HashMap<&'static str, Lsp>,
     pub lsp_failed: HashSet<&'static str>,
     pub diags: HashMap<PathBuf, Vec<Diag>>,
-    pub comp: Option<Comp>,
-    pub hover: Option<Vec<(bool, String)>>,
+    pub comp: Option<super::assist::Comp>,
+    /// Quick Documentation at the caret (Ctrl+Q), as Markdown.
+    pub hover: Option<String>,
+    pub assist: super::assist::Assist,
     /// Parameter Info shown above the caret while typing a call's arguments.
     pub signature: Option<lsp::Signature>,
     pub dap: Option<Dap>,
@@ -75,7 +68,13 @@ impl App {
         let Some(path) = od.doc.path.clone() else { return };
         let Some(lang) = lsp::language_id(&path) else { return };
         if !self.ide.lsp.contains_key(lang) && !self.ide.lsp_failed.contains(lang) {
-            match lsp::find_server(lang, &project).and_then(|spec| Lsp::start(spec, &project, self.notify()).map_err(|e| e.to_string())) {
+            let Ok(spec) = lsp::find_server(lang, &project) else {
+                self.ide.lsp_failed.insert(lang);
+                #[cfg(not(test))]
+                self.offer_server(lang);
+                return;
+            };
+            match Lsp::start(spec, &project, self.notify()) {
                 Ok(l) => {
                     self.ide.lsp.insert(lang, l);
                 }
@@ -104,10 +103,6 @@ impl App {
         if let Some(l) = self.ide.lsp.get_mut(lang) {
             f(l, &path, &od.doc.rope, od.doc.caret);
         }
-    }
-
-    pub fn request_completion(&mut self, trigger: Option<char>) {
-        self.with_lsp(|l, p, r, c| l.completion(p, r, c, trigger));
     }
 
     pub fn hierarchy(&mut self,c:&str){
@@ -196,51 +191,15 @@ impl App {
         }
     }
 
-    /// Prefix start for completion at the caret.
-    fn ident_start(&self) -> usize {
-        let Some(od) = self.doc() else { return 0 };
-        let mut p = od.doc.caret;
-        while p > 0 && is_ident(od.doc.rope.char(p - 1)) {
-            p -= 1;
-        }
-        p
-    }
-
-    pub fn refilter_completion(&mut self) {
-        let start = self.ident_start();
-        let Some(od) = self.docs.get(self.active) else { return };
-        let caret = od.doc.caret;
-        let Some(c) = self.ide.comp.as_mut() else { return };
-        if caret < c.start || start != c.start {
-            self.ide.comp = None;
-            return;
-        }
-        let prefix: String = od.doc.rope.slice(c.start..caret).to_string();
-        c.shown = lsp::filter_completions(&c.items, &prefix);
-        c.sel = 0;
-        if c.shown.is_empty() {
-            self.ide.comp = None;
-        }
-    }
-
-    pub fn accept_completion(&mut self) {
-        let Some(c) = self.ide.comp.take() else { return };
-        let Some(&i) = c.shown.get(c.sel) else { return };
-        let text = c.items[i].insert.clone();
-        if let Some(od) = self.doc_mut() {
-            od.doc.anchor = c.start.min(od.doc.caret);
-            od.doc.insert(&text, EditKind::Other);
-        }
-        self.after_edit();
-    }
-
     /// Called after any keystroke that may have changed the buffer.
     pub fn after_edit(&mut self) {
+        self.snippet_follow();
         self.lsp_sync();
     }
 
     /// Typed-character hook: refilter or trigger completion.
     pub fn on_typed(&mut self, ch: char) {
+        self.snippet_follow();
         // Parameter Info opens on `(` and follows `,` / `)` while it is up, like IDEA's auto popup.
         if ch == '(' && crate::state::options().editor.completion.parameter_info || self.ide.signature.is_some() && matches!(ch, ',' | ')' | '(') {
             self.parameter_info(Some(ch));
@@ -252,18 +211,21 @@ impl App {
         let triggers = self.doc().and_then(|d| d.doc.path.as_deref()).and_then(lsp::language_id).and_then(|l| self.ide.lsp.get(l)).map(|l| l.triggers.clone()).unwrap_or_default();
         if triggers.contains(&ch) {
             self.ide.comp = None;
-            self.lsp_sync();
-            self.request_completion(Some(ch));
+            self.complete(Some(ch), false);
         } else if is_ident(ch) {
             if self.ide.comp.is_some() {
+                let more = self.ide.comp.as_ref().is_some_and(|c| c.incomplete);
                 self.refilter_completion();
                 self.lsp_sync();
+                if more {
+                    self.complete(None, false);
+                }
             } else {
                 self.lsp_sync();
-                // Auto-popup after the second identifier character, like the IntelliJ default.
+                // The list opens with a name's first letter, like the IntelliJ default.
                 let start = self.ident_start();
-                if self.doc().is_some_and(|d| d.doc.caret - start == 2) {
-                    self.request_completion(None);
+                if !ch.is_ascii_digit() && self.doc().is_some_and(|d| d.doc.caret == start + 1) {
+                    self.complete(None, false);
                 }
             }
         } else {
@@ -327,15 +289,13 @@ impl App {
                 lsp::Event::Diagnostics { path, items } => {
                     self.ide.diags.insert(path, items);
                 }
-                lsp::Event::Completion { path, items, .. } => {
+                lsp::Event::Completion { path, items, incomplete } => {
                     let items=super::actions::gaps::filter_completion(self,items);
-                    if self.doc().and_then(|d| d.doc.path.as_deref()) == Some(path.as_path()) && !items.is_empty() {
-                        let start = self.ident_start();
-                        self.ide.comp = Some(Comp { items, shown: Vec::new(), sel: 0, start });
-                        self.refilter_completion();
-                    }
+                    self.completion_answer(&path, items, incomplete);
                 }
-                lsp::Event::Hover { path, pos, lines } => self.hover_answer(&path, pos, lines),
+                lsp::Event::Resolved { label, item } => self.resolved(&label, *item),
+                lsp::Event::HoverActions { path, pos, items } => self.hover_fixes(&path, pos, items),
+                lsp::Event::Hover { path, pos, md } => self.hover_answer(&path, pos, md),
                 lsp::Event::Locations { kind:lsp::LocKind::Definition, items } => {
                     if super::actions::gaps::on_definition(self,&items){continue}
                     if let Some(l)=items.first(){
@@ -351,7 +311,7 @@ impl App {
                 lsp::Event::CodeActions(items) => self.show_code_actions(items),
                 lsp::Event::Signature { path, sig } => {
                     if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&path) {
-                        self.ide.signature = sig;
+                        self.ide.signature = sig.filter(|_| self.ide.hover.is_none());
                     }
                 }
                 lsp::Event::Message(m) => self.flash(m),

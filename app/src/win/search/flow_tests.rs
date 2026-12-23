@@ -123,7 +123,7 @@ fn an_excluded_match_survives_replacing_one_before_it() {
 fn problems_tree_filters_and_navigates() {
     let tmp = tempfile::tempdir().unwrap();
     let mut b = open(&tmp);
-    let d = |line, severity| Diag { line, col: 4, end_line: line, end_col: 8, severity, message: format!("m{line}"), source: "ruff".into() };
+    let d = |line, severity| Diag { line, col: 4, end_line: line, end_col: 8, severity, message: format!("m{line}"), source: "ruff".into(), raw: Default::default() };
     b.a.ide.diags.insert(tmp.path().join("order.py"), vec![d(5, 2), d(2, 1)]);
     b.a.ide.diags.insert(tmp.path().join("notes.txt"), vec![d(0, 1)]);
     b.a.show_tool(Tool::Problems);

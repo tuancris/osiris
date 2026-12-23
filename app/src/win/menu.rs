@@ -35,6 +35,8 @@ pub enum Action {
     Plugins,
     RunAnything,
     CheckUpdates,
+    /// Installs the language server of a language, or never asks again.
+    InstallServer(&'static str, bool),
     /// Theme by name (see `Theme::by_name`).
     Theme(String),
     Preset(usize),

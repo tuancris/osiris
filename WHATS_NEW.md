@@ -3,6 +3,14 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.14
+
+- Code suggestions show an icon and type for each item, and Ctrl+Q opens its documentation beside the list.
+- Accepting a suggestion can add its import, fill in call parentheses and insert snippets. Tab and Shift+Tab move between snippet fields.
+- Rest the pointer on an underlined problem to read the message and apply a quick fix. Alt+Shift+Enter applies the first one.
+- Documentation cards render Markdown with syntax colors and clickable links, and scroll when the text is long.
+- Files without a language server suggest words already in the file. Osiris can offer to install a missing server.
+
 ## 0.2.13
 
 - Windows updates target the running installation, wait for exit and verify the new version before relaunching. Failed replacements report an error instead of silently restarting the old version.

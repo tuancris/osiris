@@ -198,6 +198,7 @@ impl App {
         }
         self.paint_balloon();
         if self.dialog.is_none() {
+            self.paint_assist();
             self.paint_mouse_hover();
             self.paint_tip();
         }
@@ -1185,39 +1186,6 @@ impl App {
         let t = self.theme;
         let Some((cx, cy)) = caret else { return };
         let lh = self.gfx.line_h;
-        if let Some(c) = &self.ide.comp {
-            let n = c.shown.len().min(12);
-            let first = c.sel.saturating_sub(11);
-            let rows: Vec<(String, String, bool)> = c.shown.iter().enumerate().skip(first).take(n).map(|(k, &i)| (c.items[i].label.clone(), c.items[i].detail.clone(), k == c.sel)).collect();
-            let w = 420.0f32;
-            let h = rows.len() as f32 * 22.0 + 6.0;
-            let x = cx.min(body.r() - w).max(body.x);
-            let y = if cy + lh + h > body.y + body.h { cy - h - 2.0 } else { cy + lh + 2.0 };
-            let pr = R::new(x, y, w, h);
-            self.gfx.fill_round(R::new(pr.x - 1.0, pr.y - 1.0, pr.w + 2.0, pr.h + 2.0), 6.0, t.border_popup);
-            self.gfx.fill_round(pr, 6.0, t.popup);
-            for (k, (label, detail, sel)) in rows.iter().enumerate() {
-                let rr = R::new(x + 3.0, y + 3.0 + k as f32 * 22.0, w - 6.0, 22.0);
-                if *sel {
-                    self.gfx.fill_round(rr, 4.0, t.tree_selected);
-                }
-                self.gfx.text(label, R::new(rr.x + 8.0, rr.y + 3.0, rr.w * 0.6, 18.0), Font::Code12, t.fg_strong, Align::Left);
-                self.gfx.text(detail, R::new(rr.x + rr.w * 0.6, rr.y + 3.0, rr.w * 0.4 - 8.0, 18.0), Font::Ui12, t.fg_muted, Align::Right);
-            }
-        } else if let Some(lines) = &self.ide.hover {
-            let lines: Vec<(bool, String)> = lines.iter().take(14).cloned().collect();
-            let w = 560.0f32;
-            let h = lines.len() as f32 * 20.0 + 12.0;
-            let x = cx.min(body.r() - w).max(body.x);
-            let y = if cy - h - 4.0 > body.y { cy - h - 4.0 } else { cy + lh + 4.0 };
-            let pr = R::new(x, y, w, h);
-            self.gfx.fill_round(R::new(pr.x - 1.0, pr.y - 1.0, pr.w + 2.0, pr.h + 2.0), 6.0, t.border_popup);
-            self.gfx.fill_round(pr, 6.0, t.tooltip);
-            for (k, (code, s)) in lines.iter().enumerate() {
-                let f = if *code { Font::Code12 } else { Font::Ui12 };
-                self.gfx.text(s, R::new(x + 10.0, y + 6.0 + k as f32 * 20.0, w - 20.0, 18.0), f, t.fg, Align::Left);
-            }
-        }
         // Parameter Info above the caret: the signature with the current parameter highlighted.
         if let Some(sig) = self.ide.signature.clone() {
             let more = if sig.overloads.1 > 1 { format!("   {}/{}", sig.overloads.0, sig.overloads.1) } else { String::new() };

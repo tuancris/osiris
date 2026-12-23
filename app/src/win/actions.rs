@@ -555,6 +555,9 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::RunAnything => {
             super::with_app(|app| app.open_dialog(Box::new(RunAnythingDialog::default())));
         }
+        Action::InstallServer(lang, yes) => {
+            super::with_app(|app| app.install_server(lang, yes));
+        }
         Action::CheckUpdates => {
             super::with_app(|app| super::update::check(app, true));
         }

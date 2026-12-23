@@ -43,6 +43,7 @@ pub fn fuzzy_score(name: &str, q: &[char]) -> Option<i32> {
 pub mod runtypes;
 
 pub mod nav;
+pub mod snippet;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod plugins;

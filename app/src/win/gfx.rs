@@ -567,9 +567,16 @@ impl Gfx {
 
     /// One glyph per character in the code fonts (see [`Gfx::code_typography`]).
     fn plain_glyphs(&self, l: &IDWriteTextLayout, f: Font) {
-        if let (true, Some(t)) = (self.is_code(f), &self.code_typography) {
+        if self.is_code(f) {
+            self.plain_range(l, 0, u32::MAX);
+        }
+    }
+
+    /// The same for part of a layout made elsewhere, such as code in Markdown.
+    pub fn plain_range(&self, l: &IDWriteTextLayout, start: u32, len: u32) {
+        if let Some(t) = &self.code_typography {
             unsafe {
-                let _ = l.SetTypography(t, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX });
+                let _ = l.SetTypography(t, DWRITE_TEXT_RANGE { startPosition: start, length: len });
             }
         }
     }

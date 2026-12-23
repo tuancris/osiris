@@ -41,7 +41,7 @@ pub struct Refactor {
     /// Caret position on screen from the last paint (anchors the Alt+Enter list).
     pub caret_xy: Option<(f32, f32)>,
     /// Entries of the open Alt+Enter list, with the server that offered them.
-    actions: Vec<(&'static str, lsp::CodeAction)>,
+    pub(super) actions: Vec<(&'static str, lsp::CodeAction)>,
 }
 
 impl Default for Refactor {

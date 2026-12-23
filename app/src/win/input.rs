@@ -251,7 +251,18 @@ impl App {
             _ => None,
         };
         self.pressed = h;
+        if let Some(Hit::Assist(i)) = h {
+            self.pressed = None;
+            self.assist_click(i, x, y);
+            return Command::Repaint;
+        }
+        if h == Some(Hit::HoverPopup) && let Some(url) = self.card_link(x, y) {
+            super::update::open_url(&url);
+            return Command::Repaint;
+        }
         self.mouse_hover = None;
+        self.ide.comp = None;
+        self.ide.hover = None;
         if self.tree_edit_press(h, x, y, clicks) { return Command::Repaint; }
         self.ide.signature = None;
         if let Some(Hit::MenuTitle(i)) = h {
@@ -658,8 +669,13 @@ impl App {
     }
 
     pub fn on_wheel(&mut self, x: f32, y: f32, delta: f32, horizontal: bool) {
-        self.mouse_hover = None;
         let lines = -delta / 120.0 * 3.0;
+        if self.menu.is_none() && self.dialog.is_none() && self.assist_wheel(x, y, lines) {
+            return;
+        }
+        self.mouse_hover = None;
+        self.ide.comp = None;
+        self.ide.hover = None;
         if let Some(menu) = self.menu.as_mut() {
             menu.scroll(x,y,lines);
             return;
@@ -801,7 +817,13 @@ impl App {
         let mut m = mods();
         let mut key = VIRTUAL_KEY(vk);
         self.caret_on = true;
-        self.mouse_hover = None;
+        if self.mouse_hover.is_some() && !matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
+            if key == VK_RETURN && m.alt && m.shift && !m.ctrl && self.mouse_hover.as_ref().is_some_and(|h| !h.fixes.is_empty()) {
+                self.apply_hover_fix();
+                return (Command::Repaint, true);
+            }
+            self.mouse_hover = None;
+        }
         if self.console_key_first(vk, &m) || self.debug_key(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
@@ -1084,7 +1106,7 @@ impl App {
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_Q) if self.focus == Focus::Editor => {
-                self.quick_doc();
+                if self.ide.comp.is_some() { self.toggle_completion_docs(); } else { self.quick_doc(); }
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_SPACE) if self.focus == Focus::Editor => {
@@ -1137,6 +1159,9 @@ impl App {
                     self.ide.comp = None;
                     self.ide.signature = None;
                     self.ide.hover = None;
+                } else if self.focus == Focus::Editor && self.ide.assist.snippet.is_some() {
+                    self.ide.assist.snippet = None;
+                    if let Some(od) = self.doc_mut() { od.doc.extra.clear(); od.doc.anchor = od.doc.caret; }
                 } else if self.find.is_some() {
                     self.find = None;
                 } else if !self.docs.is_empty() {
@@ -1147,28 +1172,16 @@ impl App {
             _ => {}
         }
 
-        if self.focus == Focus::Editor && self.ide.comp.is_some() && !m.ctrl && !m.alt {
-            let n = self.ide.comp.as_ref().map(|c| c.shown.len()).unwrap_or(0).max(1);
-            match key {
-                VK_UP | VK_DOWN => {
-                    if let Some(c) = self.ide.comp.as_mut() {
-                        c.sel = if key == VK_DOWN { (c.sel + 1) % n } else { (c.sel + n - 1) % n };
-                    }
-                    return (Command::Repaint, true);
-                }
-                VK_RETURN | VK_TAB if !m.shift => {
-                    self.accept_completion();
-                    return (Command::Repaint, true);
-                }
-                VK_ESCAPE => {
-                    self.ide.comp = None;
-                    return (Command::Repaint, true);
-                }
-                VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT => self.ide.comp = None,
-                _ => {}
+        if self.focus == Focus::Editor && !m.ctrl && !m.alt {
+            let accept = matches!(key, VK_RETURN | VK_TAB);
+            if self.ide.comp.is_some() && !(m.shift && accept) && self.completion_key(key) {
+                return (Command::Repaint, true);
+            }
+            if key == VK_TAB && self.ide.assist.snippet.is_some() && self.snippet_step(m.shift) {
+                return (Command::Repaint, true);
             }
         }
-        if key == VK_ESCAPE {
+        if !matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
             self.ide.hover = None;
         }
         if self.ide.signature.is_some() && matches!(key, VK_ESCAPE | VK_UP | VK_DOWN | VK_RETURN | VK_PRIOR | VK_NEXT) {

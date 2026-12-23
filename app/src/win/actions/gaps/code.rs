@@ -27,29 +27,6 @@ pub fn smart_filter(before: &str, mut items: Vec<Completion>) -> Vec<Completion>
     }
     items
 }
-pub fn word_completion(a: &mut App) {
-    let Some(d) = a.doc() else { return };
-    let d = &d.doc;
-    let prefix = d
-        .rope
-        .slice(..d.caret)
-        .chars()
-        .reversed()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<String>();
-    let text = d.rope.to_string();
-    if let Some(w) = text
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .find(|w| w.len() > prefix.len() && w.starts_with(&prefix) && !prefix.is_empty())
-    {
-        a.doc_mut().unwrap().doc.insert(&w[prefix.len()..], EditKind::Other)
-    } else {
-        a.flash("No matching identifier")
-    }
-}
 pub fn run_artifact(a: &mut App, _: &Path) {
     a.show_tool(Tool::Build);
     a.with_panel(Tool::Build, |p, a| p.action(a, 4));

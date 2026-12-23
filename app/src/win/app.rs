@@ -115,6 +115,8 @@ pub enum Hit {
     ConsoleInput,
     /// The mouse hover popup over the editor (documentation or a debug value).
     HoverPopup,
+    /// The suggestion list and the links of the hover card (`assist.rs`).
+    Assist(u16),
     SplitProject,
     SplitBottom,
     StatusCrumb(usize),

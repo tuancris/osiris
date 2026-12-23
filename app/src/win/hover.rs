@@ -5,13 +5,14 @@
 use std::path::PathBuf;
 
 use super::app::{App, Hit};
-use super::gfx::{Align, Font, R};
+use super::gfx::{Font, R};
+use crate::model::lsp::{self, CodeAction, Diag};
 
 pub const TIMER_HOVER: usize = 3;
 #[cfg_attr(test, allow(dead_code))]
 const DELAY_MS: u32 = 450;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct MouseHover {
     pub path: PathBuf,
     /// Char range of the hovered name in the document.
@@ -23,9 +24,14 @@ pub struct MouseHover {
     /// Pointer position when the hover started; the popup opens below it.
     pub at: (f32, f32),
     /// Documentation from the language server, once it answered.
-    pub lines: Option<Vec<(bool, String)>>,
+    pub md: Option<String>,
+    /// Problems under the pointer and their quick fixes.
+    pub diags: Vec<Diag>,
+    pub fixes: Vec<CodeAction>,
     /// The timer fired and a request went out.
     pub sent: bool,
+    /// The painted card, and how near the pointer has come to it.
+    pub card: Option<(R, f32)>,
 }
 
 fn ident(c: char) -> bool {
@@ -119,9 +125,16 @@ impl App {
 
     /// Pointer moved over the editor text: arm the hover timer for a new name, drop a stale popup.
     pub fn hover_track(&mut self, x: f32, y: f32, over_text: bool) -> bool {
-        let over_popup = self.hit_at(x, y) == Some(Hit::HoverPopup);
-        if over_popup {
+        if matches!(self.hit_at(x, y), Some(Hit::HoverPopup | Hit::Assist(super::assist::FIX | super::assist::MORE))) {
             return false;
+        }
+        // On its way to the card the pointer may cross other names.
+        if let Some((r, near)) = self.mouse_hover.as_mut().and_then(|h| h.card.as_mut()) {
+            let dy = (r.y - y).max(y - r.b()).max(0.0);
+            if x > r.x - 20.0 && x < r.r() + 20.0 && dy < *near {
+                *near = dy;
+                return false;
+            }
         }
         let found = if over_text && self.drag == super::app::Drag::None && self.menu.is_none() && self.popup.is_none() && self.ide.comp.is_none() {
             self.hover_target(x, y)
@@ -133,7 +146,7 @@ impl App {
                 if self.mouse_hover.as_ref().is_some_and(|h| h.path == path && h.range == range) {
                     return false;
                 }
-                self.mouse_hover = Some(MouseHover { path, range, pos, expr, at: (x, y), lines: None, sent: false });
+                self.mouse_hover = Some(MouseHover { path, range, pos, expr, at: (x, y), md: None, diags: Vec::new(), fixes: Vec::new(), sent: false, card: None });
                 #[cfg(not(test))]
                 unsafe {
                     windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, DELAY_MS, None);
@@ -160,8 +173,33 @@ impl App {
         if x > end_x + 2.0 {
             return None;
         }
-        let ((a, b), expr) = name_at(&chars, pos - start)?;
-        Some((path, (start + a, start + b), pos, expr))
+        if let Some(((a, b), expr)) = name_at(&chars, pos - start) {
+            return Some((path, (start + a, start + b), pos, expr));
+        }
+        // Not a name, but a problem may still be marked here.
+        let under = self.problems_at(&path, pos);
+        let d0 = under.first()?;
+        let rope = &d.rope;
+        let range = (lsp::from_lsp(rope, d0.line, d0.col), lsp::from_lsp(rope, d0.end_line, d0.end_col));
+        Some((path, range, pos, String::new()))
+    }
+
+    /// Problems of the language server that cover char `pos`, worst first.
+    fn problems_at(&self, path: &std::path::Path, pos: usize) -> Vec<Diag> {
+        let Some(rope) = self.docs.iter().find(|d| d.doc.path.as_deref() == Some(path)).map(|d| &d.doc.rope) else { return Vec::new() };
+        let mut v: Vec<Diag> = self.ide.diags.get(path).into_iter().flatten().filter(|d| lsp::from_lsp(rope, d.line, d.col) <= pos && pos <= lsp::from_lsp(rope, d.end_line, d.end_col)).cloned().collect();
+        v.sort_by_key(|d| d.severity);
+        v.dedup_by(|a, b| a.message == b.message);
+        v.truncate(5);
+        v
+    }
+
+    /// Quick fixes for the hovered problem.
+    pub fn hover_fixes(&mut self, path: &std::path::Path, pos: usize, mut items: Vec<CodeAction>) {
+        if let Some(h) = self.mouse_hover.as_mut().filter(|h| h.pos == pos && h.path == path) {
+            items.sort_by_key(|a| !a.preferred);
+            h.fixes = items;
+        }
     }
 
     /// The hover timer fired: ask the debugger (paused) or the language server.
@@ -169,7 +207,11 @@ impl App {
         let Some(h) = self.mouse_hover.as_mut().filter(|h| !h.sent) else { return };
         h.sent = true;
         let (path, pos, expr) = (h.path.clone(), h.pos, h.expr.clone());
-        if let Some(d) = self.ide.dap.as_mut().filter(|d| d.state == crate::model::dap::State::Stopped) {
+        let diags = self.problems_at(&path, pos);
+        if let Some(h) = self.mouse_hover.as_mut() {
+            h.diags = diags.clone();
+        }
+        if let Some(d) = self.ide.dap.as_mut().filter(|d| d.state == crate::model::dap::State::Stopped && !expr.is_empty()) {
             d.hover_eval(&expr);
             return;
         }
@@ -179,59 +221,54 @@ impl App {
         let rope = od.doc.rope.clone();
         if let Some(l) = self.ide.lsp.get_mut(lang) {
             l.hover(&path, &rope, pos);
+            l.hover_actions(&path, pos, &diags);
         }
     }
 
     /// A hover answer from the language server: the mouse popup's if it asked, else Quick Documentation's.
-    pub fn hover_answer(&mut self, path: &std::path::Path, pos: usize, lines: Vec<(bool, String)>) {
+    pub fn hover_answer(&mut self, path: &std::path::Path, pos: usize, md: String) {
         if let Some(h) = self.mouse_hover.as_mut().filter(|h| h.sent && h.pos == pos && h.path == path) {
-            h.lines = Some(lines);
+            // A type the server could not work out says nothing next to the problem itself.
+            let unknown = !h.diags.is_empty() && md.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```")).eq(["Unknown"]);
+            h.md = Some(if unknown { String::new() } else { md });
             return;
         }
-        self.ide.hover = (!lines.is_empty()).then_some(lines);
+        if md.trim().is_empty() {
+            self.flash("No documentation found");
+        } else {
+            self.ide.assist.card_scroll = 0.0;
+            self.ide.signature = None;
+            self.ide.hover = Some(md);
+        }
     }
 
-    /// Lines of the mouse hover popup, if it has something to show.
-    fn hover_lines(&self) -> Option<Vec<(bool, String)>> {
+    /// Text of the mouse hover card: the paused debugger's value, or documentation.
+    fn hover_text(&self) -> Option<String> {
         let h = self.mouse_hover.as_ref().filter(|h| h.sent)?;
-        if let Some(d) = self.ide.dap.as_ref().filter(|d| d.state == crate::model::dap::State::Stopped) {
+        if let Some(d) = self.ide.dap.as_ref().filter(|d| d.state == crate::model::dap::State::Stopped && !h.expr.is_empty()) {
             let (expr, v) = d.hover_value.as_ref()?;
             let v = v.as_ref().filter(|_| *expr == h.expr)?;
-            let value: String = v.value.chars().take(400).collect();
-            let head = if v.ty.is_empty() { format!("{expr} = {value}") } else { format!("{expr} = {{{}}} {value}", v.ty) };
-            let mut out = vec![(true, head)];
-            if v.reference > 0 {
-                out.push((false, "Alt+F8 to inspect fields in Evaluate Expression".into()));
-            }
-            return Some(out);
+            let value: String = v.value.chars().take(400).collect::<String>().replace("```", "'''");
+            let ty = if v.ty.is_empty() { String::new() } else { format!("{{{}}} ", v.ty) };
+            let more = if v.reference > 0 { "\n\nAlt+F8 to inspect fields in Evaluate Expression" } else { "" };
+            return Some(format!("```\n{expr} = {ty}{value}\n```{more}"));
         }
-        h.lines.clone().filter(|l| !l.is_empty())
+        h.md.clone().filter(|m| !m.trim().is_empty())
     }
 
     pub fn paint_mouse_hover(&mut self) {
-        let Some(lines) = self.hover_lines() else { return };
-        let Some((mx, my)) = self.mouse_hover.as_ref().map(|h| h.at) else { return };
-        let t = self.theme;
-        let lines: Vec<(bool, String)> = lines.into_iter().take(16).collect();
-        let w = lines
-            .iter()
-            .map(|(c, s)| self.gfx.measure(s, if *c { Font::Code12 } else { Font::Ui12 }))
-            .fold(120.0f32, f32::max)
-            .min(620.0)
-            + 20.0;
-        let h = lines.len() as f32 * 20.0 + 12.0;
+        let text = self.hover_text().unwrap_or_default();
+        let Some(h) = self.mouse_hover.as_ref().filter(|h| h.sent && !(text.is_empty() && h.diags.is_empty())) else { return };
+        let ((mx, my), diags, fixes, near) = (h.at, h.diags.clone(), h.fixes.clone(), h.card.map(|c| c.1));
+        // Under the hovered line, not under the pointer, so the name stays readable.
         let lh = self.gfx.line_h;
-        let x = mx.min(self.width - w - 8.0).max(4.0);
-        let below = my + lh;
-        let y = if below + h < self.height - 30.0 { below } else { (my - lh - h).max(4.0) };
-        let pr = R::new(x, y, w, h);
-        self.gfx.fill_round(R::new(pr.x - 1.0, pr.y - 1.0, pr.w + 2.0, pr.h + 2.0), 6.0, t.border_popup);
-        self.gfx.fill_round(pr, 6.0, t.tooltip);
-        for (k, (code, s)) in lines.iter().enumerate() {
-            let f = if *code { Font::Code12 } else { Font::Ui12 };
-            self.gfx.text(s, R::new(x + 10.0, y + 6.0 + k as f32 * 20.0, w - 20.0, 18.0), f, if k == 0 { t.fg_strong } else { t.fg }, Align::Left);
+        let scroll = self.doc().map_or(0.0, |d| d.doc.scroll_line.fract());
+        let top = self.editor_rect.y + ((my - self.editor_rect.y) / lh + scroll).floor() * lh - scroll * lh;
+        let r = self.paint_card(mx, top, top + lh, &diags, &fixes, &text);
+        if let Some(h) = self.mouse_hover.as_mut() {
+            let dy = (r.y - my).max(my - r.b()).max(0.0) + 1.0;
+            h.card = Some((r, near.unwrap_or(dy)));
         }
-        self.hit(pr, Hit::HoverPopup);
     }
 }
 
@@ -305,7 +342,7 @@ fn mouse_hover_and_parameter_info_paint() {
         a.on_mouse_move(x, y);
         let pos = a.mouse_hover.as_ref().unwrap().pos;
         a.mouse_hover.as_mut().unwrap().sent = true;
-        a.hover_answer(&file, pos, vec![(true, "(variable) user: res.users".into()), (false, "Người dùng hiện tại".into())]);
+        a.hover_answer(&file, pos, "```python\n(variable) user: res.users\n```\nNgười dùng **hiện tại**".into());
         assert!(a.ide.hover.is_none());
         a.paint();
         let pr = a.hit_rect(Hit::HoverPopup);
@@ -316,7 +353,7 @@ fn mouse_hover_and_parameter_info_paint() {
         a.on_mouse_down(pr.x + 5., pr.y + 5.);
         assert!(a.mouse_hover.is_none());
         // An answer nobody hovered for goes to Quick Documentation.
-        a.hover_answer(&file, 0, vec![(false, "doc".into())]);
+        a.hover_answer(&file, 0, "doc".into());
         assert!(a.ide.hover.is_some());
         a.ide.hover = None;
 

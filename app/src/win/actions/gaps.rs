@@ -544,10 +544,6 @@ fn run(a: &mut App, c: &'static str) {
         "code.smartTypeCompletion" => {
             with(|s| s.smart = Some(Instant::now()));
             a.request_completion(None);
-            if !a.doc().and_then(|d| d.doc.path.as_deref()).and_then(crate::model::lsp::language_id).is_some_and(|l| a.ide.lsp.contains_key(l)) {
-                with(|s| s.smart = None);
-                code::word_completion(a);
-            }
         }
         "refactor.safeDelete" if target(a)==Target::Tree => safe_tree(a),
         _ => code::run(a, c),
