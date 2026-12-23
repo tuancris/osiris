@@ -231,7 +231,7 @@ fn diff_worktree(a: &mut App, root: PathBuf, r: Ref) {
     a.save_all();
     a.flash("Comparing…");
     let title = format!("{} — Working Tree", r.name);
-    ops::run(a, move || worktree_diff(&root, &r.full(), &r.name), move |a, res: Res<Vec<DiffRequest>>| {
+    ops::run(a, move || worktree_diff(&root, &r.full(), &r.name, &[]), move |a, res: Res<Vec<DiffRequest>>| {
         a.status = None;
         match res {
             Err(e) => a.notice("Cannot compare", e, 2, vec![]),
@@ -239,6 +239,35 @@ fn diff_worktree(a: &mut App, root: PathBuf, r: Ref) {
             Ok(files) => open_diff(a, DiffSet { title, files, selected: 0 }),
         }
     });
+}
+
+/// Show Diff: the files (or those changed below the folders) against HEAD, at `line` of the first.
+pub fn diff_head(a: &mut App, paths: Vec<PathBuf>, line: Option<usize>) {
+    a.save_all();
+    let roots: Vec<PathBuf> = repo::roots(a).into_iter().map(|r| r.0).collect();
+    a.flash("Comparing…");
+    ops::run(
+        a,
+        move || {
+            let mut files = vec![];
+            // Nested repositories own the files below them.
+            for root in &roots {
+                let own: Vec<PathBuf> = paths.iter().filter(|p| roots.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.components().count()) == Some(root)).cloned().collect();
+                if !own.is_empty() {
+                    files.extend(worktree_diff(root, "HEAD", "HEAD", &own)?);
+                }
+            }
+            Ok(files)
+        },
+        move |a, res: Res<Vec<DiffRequest>>| {
+            a.status = None;
+            match res {
+                Err(e) => a.notice("Cannot compare", e, 2, vec![]),
+                Ok(files) if files.is_empty() => a.notice("No differences", "The selected files are the same as in HEAD.", 0, vec![]),
+                Ok(files) => crate::win::diff::open_diff_at(a, DiffSet { title: "Diff".into(), files, selected: 0 }, line),
+            }
+        },
+    );
 }
 
 /// More files than this are not opened together.
@@ -249,8 +278,10 @@ pub fn text_of(b: Option<Vec<u8>>) -> Option<String> {
     if b.contains(&0) || b.len() > 8 * 1024 * 1024 { None } else { Some(String::from_utf8_lossy(&b).into_owned()) }
 }
 
-fn worktree_diff(root: &Path, rev: &str, name: &str) -> Res<Vec<DiffRequest>> {
-    let s = git::git(root, &["diff", "--name-status", "--no-renames", "-z", rev, "--"])?;
+fn worktree_diff(root: &Path, rev: &str, name: &str, paths: &[PathBuf]) -> Res<Vec<DiffRequest>> {
+    let mut args: Vec<String> = ["--literal-pathspecs", "diff", "--name-status", "--no-renames", "-z", rev, "--"].map(String::from).into();
+    args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    let s = git::git(root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     let parts: Vec<&str> = s.split_terminator('\0').collect();
     let files: Vec<&str> = parts.chunks_exact(2).map(|p| p[1]).take(MAX_DIFF).collect();
     let specs: Vec<String> = files.iter().map(|f| format!("{rev}:{f}")).collect();
@@ -260,7 +291,7 @@ fn worktree_diff(root: &Path, rev: &str, name: &str) -> Res<Vec<DiffRequest>> {
         .zip(old)
         .filter_map(|(f, o)| {
             let right = text_of(std::fs::read(root.join(f)).ok())?;
-            Some(DiffRequest { path: root.join(f), left: DiffSide { title: name.into(), text: text_of(o)? }, right: DiffSide { title: "Your version".into(), text: right }, right_editable: false })
+            Some(DiffRequest { path: root.join(f), left: DiffSide { title: name.into(), text: text_of(o)? }, right: DiffSide { title: "Your version".into(), text: right }, right_editable: true })
         })
         .collect())
 }

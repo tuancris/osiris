@@ -484,7 +484,8 @@ impl App {
                     crate::state::set(&key(&root), &s);
                 }
             }
-            "project.cached" | "project.worktree" | "project.follow" | "project.patches" | "project.log" | "project.diff" | "project.stage" | "project.unstage" | "project.blame" => {
+            "project.diff" => super::super::vcs::cmds::diff_head(self, selected, None),
+            "project.cached" | "project.worktree" | "project.follow" | "project.patches" | "project.log" | "project.stage" | "project.unstage" | "project.blame" => {
                 if self.terminal.is_running() {
                     self.flash("A terminal job is still running");
                     return;
@@ -500,7 +501,6 @@ impl App {
                         "project.worktree"=>vec!["diff"],
                         "project.follow"=>vec!["log","--follow","--oneline","-100"],
                         "project.patches"=>vec!["log","-10","--stat","--oneline"],
-                        "project.diff" => vec!["diff", "HEAD"],
                         "project.blame" => vec!["blame"],
                         _ => vec!["log", "--oneline", "-100"],
                     }

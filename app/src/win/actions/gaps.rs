@@ -103,6 +103,8 @@ pub fn shortcut(a: &mut App, vk: u16, ctrl: bool, shift: bool, alt: bool) -> Opt
         (true, true, false, VK_SPACE) if editor => "code.smartTypeCompletion",
         (false, false, true, VK_INSERT) if editor => "code.generate",
         (false, false, true, VK_DELETE) if editor || a.focus == Focus::Tree => "refactor.safeDelete",
+        (true, true, true, VK_DOWN) if editor => "vcs.nextChange",
+        (true, true, true, VK_UP) if editor => "vcs.prevChange",
         (true, false, false, VK_F11) if editor => "navigate.toggleBookmarkWithMnemonic",
         (false, true, true, VK_INSERT) => "editor.toggleColumnSelection",
         (false, true, true, VK_C) if a.project.is_some() => "localHistory.recentChanges",

@@ -247,6 +247,7 @@ impl App {
         {
             let items = self.target_menu(&t, line);
             self.open_menu(items, x, y);
+        } else if x >= gx - FOLD - BAR - 2.0 && super::diff::hunk::open_at(self, line) {
         } else if x < gx - FOLD - BAR {
             self.breakpoint_click(line, &super::input::mods(), x, y);
         }

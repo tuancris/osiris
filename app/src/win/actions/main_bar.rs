@@ -221,6 +221,8 @@ impl App {
             "github.pullRequests" => (T(Tool::PullRequests), ""),
             "vcs.addToVcs" => (single("project.stage"), ""),
             "vcs.showDiff" => (single("project.diff"), ""),
+            "vcs.nextChange" => (C(c), "Ctrl+Alt+Shift+Down"),
+            "vcs.prevChange" => (C(c), "Ctrl+Alt+Shift+Up"),
             "vcs.annotate" => (C("edit.blame"), ""),
             "vcs.showHistory" => (C("edit.history"), ""),
             "vcs.localHistory" => (single("project.history"), ""),

@@ -134,6 +134,13 @@ pub fn line_edits(old: &str, new: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+impl Refactor {
+    /// The HEAD text of a file, once read.
+    pub fn base(&self, path: &Path) -> Option<Arc<str>> {
+        self.bases.get(path)?.0.clone()
+    }
+}
+
 impl App {
     /// Shift+F6: asks for the new name, then sends `textDocument/rename`.
     pub fn rename_dialog(&mut self) {

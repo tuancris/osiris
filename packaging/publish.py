@@ -1,8 +1,9 @@
 """Publish an Osiris release once its macOS workflow run has finished.
 
-usage: publish.py X.Y.Z [--dispatch] [--wait]
-  --dispatch  start macos.yml for the tag and exit
-  --wait      poll until the macOS run of the tag's commit completes
+usage: publish.py X.Y.Z [--dispatch] [--wait] [--run ID[,ID]]
+  --dispatch  start macos.yml for the tag on ARM and Intel runners and exit
+  --wait      poll until a macOS run of the tag's commit succeeds
+  --run       use these runs of the tag instead (first success wins), e.g. from another runner type
 Needs target/dist/Osiris-X.Y.Z-windows-x64-setup.exe(.sha256).
 """
 import hashlib, io, json, re, subprocess, sys, time, urllib.error, urllib.request, zipfile
@@ -60,24 +61,37 @@ tag = "v" + version
 if "--dispatch" in sys.argv:
     wf = (ROOT / ".github/workflows/macos.yml").read_text("utf-8")
     name = re.search(r"workflow_dispatch:\s*\n\s*inputs:\s*\n\s*(\w+):", wf)
-    call("/actions/workflows/macos.yml/dispatches", "POST",
-         {"ref": "main", "inputs": {name[1]: tag} if name else {}})
+    # GitHub is at times out of ARM runners: both kinds build, the first to finish is published.
+    for runner in ("macos-15", "macos-15-intel"):
+        call("/actions/workflows/macos.yml/dispatches", "POST",
+             {"ref": "main", "inputs": {name[1]: tag, "runner": runner}})
     sys.exit(print("dispatched", tag))
 
 commit = git("rev-list", "-n1", tag).strip()
+ids = sys.argv[sys.argv.index("--run") + 1].split(",") if "--run" in sys.argv else []
 while True:
-    runs = [r for r in call("/actions/runs?per_page=20")["workflow_runs"]
-            if r["head_sha"] == commit and "macos" in r["path"]]
-    if runs and runs[0]["status"] == "completed":
+    if ids:
+        runs = [call(f"/actions/runs/{i}") for i in ids]
+    else:
+        runs = [r for r in call("/actions/runs?per_page=20")["workflow_runs"]
+                if r["head_sha"] == commit and "macos" in r["path"]]
+    good = [r for r in runs if r["conclusion"] == "success"]
+    if good or (runs and all(r["status"] == "completed" for r in runs)):
         break
     if "--wait" not in sys.argv:
         sys.exit("macOS run not finished")
     time.sleep(60)
-if runs[0]["conclusion"] != "success":
+if not good:
     sys.exit(f"macOS run {runs[0]['conclusion']}: {runs[0]['html_url']}")
+for r in runs:
+    if r["status"] != "completed":
+        call(f"/actions/runs/{r['id']}/cancel", "POST")
+runs = good
 
 files = {}
 for a in call(f"/actions/runs/{runs[0]['id']}/artifacts")["artifacts"]:
+    if a["name"].startswith("slice-"):
+        continue
     z = zipfile.ZipFile(io.BytesIO(call(a["archive_download_url"], raw=True)))
     for n in z.namelist():
         if n.endswith((".dmg", ".dmg.sha256")):

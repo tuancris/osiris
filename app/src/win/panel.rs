@@ -105,6 +105,16 @@ pub trait Dialog: Any {
     fn text_cursor(&self, _id: u32) -> bool {
         false
     }
+    /// Left-right resize cursor over this hit id.
+    fn split_cursor(&self, _id: u32) -> bool { false }
+    /// Tab types into the focused text instead of moving to the next control.
+    fn takes_tab(&self) -> bool { false }
+    /// The tooltip of a control: its name and shortcut.
+    fn tip(&self, _id: u32) -> Option<(String, &'static str)> { None }
+    /// Hands unsaved edits to their files: everything is being saved, or the dialog closes.
+    fn flush(&mut self, _app: &mut App) {}
+    /// The title bar's close button; false keeps the dialog open.
+    fn closing(&mut self, _app: &mut App) -> bool { true }
     /// Return true to close the dialog.
     fn done(&self) -> bool;
     fn as_any(&mut self) -> &mut dyn Any;
@@ -181,6 +191,7 @@ impl App {
 
     pub fn close_dialog(&mut self) {
         self.dbg.expr.close();
+        if let Some(mut d) = self.dialog.take() { d.flush(self); }
         self.dialog = None;
         if self.pop_dialog() { return; }
         self.close_dialog_focus();

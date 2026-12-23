@@ -303,7 +303,7 @@ pub(super) fn change_diff(root: &Path, c: &Change, unsaved: Option<String>) -> R
         path: root.join(&c.path),
         left: DiffSide { title: "HEAD".into(), text: left },
         right: DiffSide { title: "Your version".into(), text: right },
-        right_editable: false,
+        right_editable: true,
     })
 }
 

@@ -211,6 +211,7 @@ impl App {
         }
         if self.dialog.is_some() {
             self.paint_dialog();
+            self.paint_tip();
         }
         super::actions::gaps::paint_overlay(self);
         self.paint_menus();
@@ -1106,7 +1107,7 @@ impl App {
     // ----------------------------------------------------------------- popup
 }
 
-fn hit_x(l: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, pos16: u32) -> (f32, f32) {
+pub(super) fn hit_x(l: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, pos16: u32) -> (f32, f32) {
     let mut x = 0.0f32;
     let mut y = 0.0f32;
     let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();

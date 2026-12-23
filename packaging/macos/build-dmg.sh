@@ -24,6 +24,11 @@ version="$(python3 -c 'import json, sys; print(next(p["version"] for p in json.l
 
 bins=()
 for target in "${targets[@]}"; do
+    # The release workflow compiles each architecture in its own job and passes the binaries in.
+    if [[ -n "${OSIRIS_SLICES:-}" ]]; then
+        bins+=("$OSIRIS_SLICES/$target")
+        continue
+    fi
     build_args=(--release --locked -p osiris)
     if [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$target" ]]; then
         cargo build "${build_args[@]}"

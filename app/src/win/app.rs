@@ -868,6 +868,7 @@ impl App {
     }
 
     pub fn save_all(&mut self) {
+        self.with_dialog(|d, a| d.flush(a));
         let mut failed = Vec::new();
         for d in &mut self.docs {
             if !d.doc.dirty(){continue}
@@ -1091,7 +1092,7 @@ impl App {
             if right==rope || right.len_bytes()>512*1024{continue}
             files.push(DiffRequest{path:path.clone(),
                 left:DiffSide{title:stamp.clone(),text:rope.to_string()},
-                right:DiffSide{title:if i==0{"Current".into()}else{history[i-1].0.clone()},text:right.to_string()},right_editable:false});
+                right:DiffSide{title:if i==0{"Current".into()}else{history[i-1].0.clone()},text:right.to_string()},right_editable:i==0});
         }
         if files.is_empty(){self.flash("No local changes (512 KB per snapshot)");return}
         open_diff(self,DiffSet{title:"Local History".into(),files,selected:0});

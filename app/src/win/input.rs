@@ -527,7 +527,7 @@ impl App {
             Some(Hit::PanelAction(t, id)) => {
                 self.with_panel(t, |p, app| p.action(app, id));
             }
-            Some(Hit::DialogClose) => self.close_dialog(),
+            Some(Hit::DialogClose) => if self.with_dialog(|d, a| d.closing(a)) != Some(false) { self.close_dialog() },
             Some(Hit::BalloonClose) => self.balloon = None,
             Some(Hit::Page(id)) => super::whatsnew::click(self, id),
             Some(Hit::BalloonAction(k)) => {
@@ -841,7 +841,8 @@ impl App {
         }
         if self.dialog.is_some() {
             // Tab inserts from an open completion list instead of leaving its field.
-            if !self.dbg.expr.open() && self.dialog_focus_key(vk, &m) {
+            let types = key == VK_TAB && self.dialog.as_ref().is_some_and(|d| d.takes_tab());
+            if !types && !self.dbg.expr.open() && self.dialog_focus_key(vk, &m) {
                 return (Command::Repaint, true);
             }
             let used = self.with_dialog(|d, app| d.key(app, vk, &m)).unwrap_or(false);

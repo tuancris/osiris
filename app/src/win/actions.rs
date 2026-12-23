@@ -783,6 +783,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             });
         }
         "edit.blame"=>{super::with_app(|a|a.annotate());}
+        "vcs.nextChange"|"vcs.prevChange"|"vcs.rollbackLines"=>{super::with_app(|a|super::diff::hunk::command(a,c));}
         "edit.resolve"=>{super::with_app(super::diff::merge::open);}
         "edit.history"=>{super::with_app(|a|a.show_history());}
         c if c.starts_with("tree.") && super::with_app(|a|a.project_view_command(c))==Some(true)=>{}
@@ -808,7 +809,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             let Some(text)=super::sys::clipboard_get(a.hwnd)else{a.flash("No text on clipboard");return};
             let Some(d)=a.doc()else{return};
             let Some(path)=d.doc.path.clone()else{return};
-            let file=DiffRequest{path,left:DiffSide{title:"Clipboard".into(),text},right:DiffSide{title:"Editor".into(),text:d.doc.rope.to_string()},right_editable:false};
+            let file=DiffRequest{path,left:DiffSide{title:"Clipboard".into(),text},right:DiffSide{title:"Editor".into(),text:d.doc.rope.to_string()},right_editable:true};
             open_diff(a,DiffSet{title:"Compare with Clipboard".into(),files:vec![file],selected:0});
         });}
         "update.install" => {

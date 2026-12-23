@@ -777,6 +777,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         else if h && v { if e == FRAME_L | FRAME_T || e == FRAME_R | FRAME_B { IDC_SIZENWSE } else { IDC_SIZENESW } }
                         else if h { IDC_SIZEWE } else { IDC_SIZENS }
                     }
+                    Some(Hit::Dialog(id)) if a.dialog.as_ref().is_some_and(|d| d.split_cursor(id)) => IDC_SIZEWE,
                     Some(Hit::Dialog(id)) => {
                         if a.dialog.as_ref().is_some_and(|d| d.text_cursor(id)) { IDC_IBEAM } else { IDC_ARROW }
                     }

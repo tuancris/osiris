@@ -3,6 +3,14 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.17
+
+- New diff viewer: side by side or unified, changed words highlighted, unchanged code folded, both sides scrolling together. F7 and Shift+F7 step through the differences and on to the next file. Whitespace can be ignored.
+- Edit the current version inside the diff, or put back a single change with the arrow between the two sides.
+- Resolve merge conflicts in a three-pane editor: yours, the result and theirs. Accept or ignore each change, apply all non-conflicting changes at once, and undo any step. The Conflicts dialog lists the files and can take one whole side.
+- Click a change marker in the gutter to see the old text, roll the change back, copy it or open the diff. Ctrl+Alt+Shift+Down and Up move between changes.
+- **Show Diff** in the project tree opens the diff viewer. It used to print the diff in the terminal.
+
 ## 0.2.16
 
 - Code completion in the debugger: the Evaluate field, the Evaluate dialog and the Console prompt suggest variables, attributes and methods of the selected frame while you type, after a dot, or on Ctrl+Space. Enter or Tab inserts. A breakpoint's condition and logged expression complete too, with the language server and without a running program.
