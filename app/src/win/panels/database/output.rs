@@ -132,6 +132,18 @@ pub fn closing(a: &mut App, i: usize) -> bool {
     false
 }
 
+/// Quitting or switching the project: shows the first table with unsubmitted changes and asks
+/// about them. `true` keeps everything open.
+pub fn unsubmitted(a: &mut App) -> bool {
+    if !a.panels.contains_key(&T) {
+        return false;
+    }
+    let ids = a.panel::<Output, _>(T, |o, _| o.pages.iter().filter(|v| v.dirty()).map(|v| v.id).collect::<Vec<_>>()).unwrap_or_default();
+    let Some(i) = a.docs.iter().position(|d| d.page.as_deref().and_then(page_id).is_some_and(|p| ids.contains(&p))) else { return false };
+    a.active = i;
+    !closing(a, i)
+}
+
 /// Opens a table in an editor tab, or shows the tab it is open in.
 pub fn open_table(a: &mut App, source: DataSource, schema: String, table: String) {
     let origin = Origin::Table { schema, table };
@@ -154,7 +166,7 @@ pub fn open_table(a: &mut App, source: DataSource, schema: String, table: String
         let lang = crate::model::highlight::languages().detect(std::path::Path::new("table.txt"), None);
         let hl = crate::model::highlight::Highlights::compute(&lang, &doc.rope, doc.version);
         let page = Some(format!("db:{id}|{}", title.unwrap_or_default()));
-        let od = OpenDoc { pinned: false, secondary: a.tab_group(), blame: None, lang_name: String::new(), comment: String::new(), lang, doc, hl, page };
+        let od = OpenDoc { view: None, pinned: false, secondary: a.tab_group(), blame: None, lang_name: String::new(), comment: String::new(), lang, doc, hl, page };
         let at = if a.docs.is_empty() { 0 } else { a.active + 1 };
         a.docs.insert(at, od);
         a.active = at;

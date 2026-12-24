@@ -36,6 +36,9 @@ for p in procs:
     if p.returncode or not m:
         print(f"exit {p.returncode}: {log}\n" + text[text.find("failures:"):][:5000] if m else text[-3000:])
     else:
-        log.unlink()
+        try:
+            log.unlink()
+        except OSError:
+            pass  # A child of a test still holds it.
 print(f"{passed} passed, {failed} failed of {len(todo)}, {len(ignored)} ignored, {time.time() - t0:.0f} s")
 sys.exit(passed != len(todo))

@@ -3,6 +3,18 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.22
+
+- **Agent chat:** select text in the conversation with the mouse and copy it with Ctrl+C. Code blocks have syntax colors and a copy button. Messages sent while the agent works are listed above the box: send now, edit or remove them. A button brings you back to the newest message.
+- **Test results for Python:** pytest and unittest runs show a live tree of files, classes and tests with status and duration, and the output of the selected test. Rerun, rerun failed tests, stop, hide passed or ignored tests, sort, step through failures, jump to the source, and see the difference of a failed comparison. Test classes and functions have a Run icon in the gutter.
+- **Database tables open in an editor tab** with a real data grid: select and copy cells, sort, filter with WHERE and ORDER BY, page through rows, find, and view long values. Edit cells, add and delete rows, then submit or revert them together. Osiris asks before unsubmitted changes are lost.
+- **Export** a table or result as CSV, TSV, JSON, SQL or Markdown, to a file or the clipboard.
+- SQL consoles are `.sql` files: Ctrl+Enter runs the statement at the caret and shows its result in a tab.
+- **Project tree:** Alt+Insert opens the New popup. Ctrl+C, Ctrl+X, Ctrl+V, F5, F6 and Shift+F6 copy, move and rename through dialogs that handle name conflicts and update Python imports. Delete looks for usages and uses the Recycle Bin. Ctrl+Z in the tree undoes the last copy, move, rename or delete.
+- Drag files within the tree, or drop them from Explorer. Ctrl+click selects several rows.
+- F5 in the project tree now copies, as in IntelliJ IDEA. Ctrl+Alt+Y reloads from disk.
+- Rerun works for tests started from the gutter.
+
 ## 0.2.21
 
 - **Long messages wrap in the agent composer.** The box grows with the text, then scrolls. The arrow keys, Home and End move by visible row, and you can select with the mouse. Before, a long line ran out of the box. The other multi-line fields wrap too.

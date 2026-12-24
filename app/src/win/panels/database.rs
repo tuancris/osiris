@@ -7,7 +7,7 @@ mod export;
 mod exportdlg;
 mod form;
 mod grid;
-mod output;
+pub(in crate::win) mod output;
 mod schema;
 #[allow(dead_code)]
 mod sqltext;

@@ -871,6 +871,7 @@ impl App {
 
     pub(super) fn save_before_leaving(&mut self) -> bool {
         self.save_all();
+        if super::panels::database::output::unsubmitted(self) { return false; }
         !self.docs.iter().any(|d| d.page.is_none() && d.doc.path.is_some() && d.doc.dirty())
     }
 

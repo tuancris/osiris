@@ -298,10 +298,14 @@ fn table_tab_edits_submits_and_reverts() {
         assert!(a.dialog.is_some() && a.docs.len() == 1);
         shot(a, "discard.png");
         a.close_dialog();
+        // So do quitting and switching the project.
+        assert!(!a.save_before_leaving() && a.dialog.is_some() && a.docs.len() == 1);
+        a.close_dialog();
         a.focus = Focus::Editor;
         a.paint();
         key(a, "ctrl+enter");
         wait(a, "submitted", |a| view(a, |v| !v.dirty() && !v.is_busy()));
+        assert!(a.save_before_leaving());
         assert_eq!(cell(a, 0, 1).as_deref(), Some("O'Brien"));
         assert_eq!(cell(a, 0, 2).as_deref(), Some("42"));
         assert!(cell(a, 1, 3).is_none());
