@@ -273,6 +273,7 @@ impl App {
                 }
                 true
             }
+            Some(Hit::Panel(t, id)) => self.with_panel(t, |p, app| p.middle(app, id, x, y)).unwrap_or(false),
             _ => false,
         }
     }

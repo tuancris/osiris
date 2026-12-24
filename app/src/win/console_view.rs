@@ -20,9 +20,9 @@ const MAX_MATCHES: usize = 10_000;
 
 pub const LEVELS: [&str; 5] = ["Error", "Warning", "Info", "Debug", "Trace"];
 
-const CASE: Icon = Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/matchCase.svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/matchCase_dark.svg"))) };
-const WORDS: Icon = Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/exactWords.svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/exactWords_dark.svg"))) };
-const REGEX: Icon = Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/regex.svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/regex_dark.svg"))) };
+pub(super) const CASE: Icon = Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/matchCase.svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/matchCase_dark.svg"))) };
+pub(super) const WORDS: Icon = Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/exactWords.svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/exactWords_dark.svg"))) };
+pub(super) const REGEX: Icon = Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/regex.svg")), dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/inline/regex_dark.svg"))) };
 
 /// One painted row: a byte range of a line. Empty `ConsoleUi::rows` means row = line.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -74,6 +74,9 @@ if [[ $HISTFILE == "$_osiris_dir"/* ]]; then
 fi
 ZDOTDIR=${OSIRIS_USER_ZDOTDIR:-$HOME}
 unset OSIRIS_USER_ZDOTDIR _osiris_dir
+# The project's virtual environment.
+[[ -n ${OSIRIS_ACTIVATE-} ]] && . "$OSIRIS_ACTIVATE"
+unset OSIRIS_ACTIVATE
 "#;
 
 const ZLOGIN: &str = r#"# Osiris shell integration (generated)
@@ -158,6 +161,9 @@ else
   for __osiris_map in emacs vi-insert vi-command; do bind -m "$__osiris_map" '"\e[9999~": kill-whole-line'; done
   unset __osiris_map
 fi
+# The project's virtual environment.
+[ -n "${OSIRIS_ACTIVATE-}" ] && . "$OSIRIS_ACTIVATE"
+unset OSIRIS_ACTIVATE
 "#;
 
 const FISH_INIT: &str = concat!(
@@ -171,7 +177,7 @@ const FISH_INIT: &str = concat!(
 /// Wraps `Clear-Host` (and `cls`) to also clear the scrollback. Read through the function
 /// drive and redefined as a plain function: `Get-Command` and `.GetNewClosure()` made
 /// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
-const POWERSHELL_INIT: &str = r#"$global:__osirisClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__osirisClearHost @args; [Console]::Write([char]27 + ']133;Osiris;ClearScrollback' + [char]7) }"#;
+const POWERSHELL_INIT: &str = r#"$global:__osirisClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__osirisClearHost @args; [Console]::Write([char]27 + ']133;Osiris;ClearScrollback' + [char]7) }; if ($env:OSIRIS_ACTIVATE) { . $env:OSIRIS_ACTIVATE; Remove-Item env:OSIRIS_ACTIVATE }"#;
 
 const POWERSHELL_ARGS: [&str; 5] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT];
 

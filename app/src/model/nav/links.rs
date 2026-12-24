@@ -26,6 +26,33 @@ pub fn find(text: &str, root: Option<&Path>) -> Option<Link> {
     colon(text, root)
 }
 
+/// Every file reference in `text`, resolved against the first of `roots` that has the file:
+/// Python's `File "x", line 3`, `x.ts:3:5` and `x.cs(3,5)`.
+pub fn find_all(text: &str, roots: &[&Path]) -> Vec<Link> {
+    use std::sync::LazyLock;
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"File "([^"]+)", line (\d+)|((?:[A-Za-z]:|~|\.{1,2})?[\\/]?[\p{L}\p{M}\w@+.\-]+(?:[\\/][\p{L}\p{M}\w@+.\-]+)*\.[A-Za-z]\w{0,9})(?::(\d+)(?::\d+)?|\((\d+)(?:[,:]\d+)?\))"#).unwrap()
+    });
+    if text.len() > 16_384 {
+        return Vec::new();
+    }
+    RE.captures_iter(text)
+        .filter_map(|c| {
+            let whole = c.get(0)?;
+            let name = c.get(1).or_else(|| c.get(3))?;
+            // Not the tail of a URL or of a longer word.
+            if c.get(3).is_some() && text[..name.start()].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '/' | '\\' | ':' | '~')) {
+                return None;
+            }
+            let line: usize = c.get(2).or_else(|| c.get(4)).or_else(|| c.get(5))?.as_str().parse().ok()?;
+            let raw = name.as_str();
+            let path = if roots.is_empty() { resolve(raw, None) } else { roots.iter().find_map(|r| resolve(raw, Some(r))) }?;
+            let end = if c.get(1).is_some() { name.end() } else { whole.end() };
+            Some(Link { start: name.start(), end, path, line: line.saturating_sub(1) })
+        })
+        .collect()
+}
+
 fn python(text: &str, root: Option<&Path>) -> Option<Link> {
     let i = text.find("File \"")?;
     let s = i + 6;
@@ -117,6 +144,11 @@ mod tests {
 
         let line = format!("{abs}:3: warning");
         assert_eq!(find(&line, None).unwrap().line, 2);
+
+        let text = format!("addons/sale/models.py:3:1 then File \"{abs}\", line 9 and .\\addons\\sale\\models.py(5,2) http://h/models.py:3");
+        let text = if cfg!(windows) { text } else { text.replace('\\', "/") };
+        let all = find_all(&text, &[Path::new("/none"), &dir]);
+        assert_eq!(all.iter().map(|l| l.line).collect::<Vec<_>>(), [2, 8, 4], "{text}");
 
         // Missing files, URLs and timestamps are not links.
         assert!(find("  File \"/nope/x.py\", line 3", None).is_none());

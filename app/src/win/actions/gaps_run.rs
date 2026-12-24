@@ -27,7 +27,7 @@ pub fn step_targets(a: &mut App, t: Vec<(i64, String)>) {
     })))
 }
 pub fn supports(c: &str) -> bool {
-    matches!(
+    crate::win::terminal::supports(c) || matches!(
         c,
         "vim.toggle"
             | "debug.attachToProcess"
@@ -65,6 +65,7 @@ pub fn execute(h: HWND, c: &'static str) {
         return;
     }
     with_app(|a| {
+        if crate::win::terminal::supports(c) { return crate::win::terminal::run_command(a, c) }
         let loc = a.doc().and_then(|d| Some((d.doc.path.clone()?, d.doc.line_col(d.doc.caret).0)));
         match c {
             "vim.toggle" => crate::win::vim::toggle(a),

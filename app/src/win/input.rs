@@ -504,6 +504,7 @@ impl App {
             self.on_mouse_move(x, y);
         }
         let was = self.pressed.take();
+        if let Drag::Panel(t) = self.drag { self.with_panel(t, |p, app| p.release(app, x, y)); }
         self.drag = Drag::None;
         let h = self.hit_at(x, y);
         if let Some(Hit::Tab(i))=was && (x<0.||y<0.||x>=self.width||y>=self.height)
@@ -978,7 +979,7 @@ impl App {
             return (Command::Repaint,true)
             }
         }
-        if let Focus::Panel(t @ (Tool::Terminal | Tool::DatabaseOutput))=self.focus && key==VK_ESCAPE && self.with_panel(t,|p,a|p.key(a,vk,&m)).unwrap_or(false){
+        if let Focus::Panel(t @ (Tool::Terminal | Tool::DatabaseOutput))=self.focus && (key==VK_ESCAPE || t==Tool::Terminal && super::terminal::claims(vk,&m,self.ide.dap.is_some())) && self.popup.is_none() && self.with_panel(t,|p,a|p.key(a,vk,&m)).unwrap_or(false){
             return (Command::Repaint,true)
         }
         // Global shortcuts.
