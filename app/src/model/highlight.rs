@@ -41,6 +41,20 @@ pub struct Span {
     pub kind: SyntaxHighlightKind,
 }
 
+/// Colours of a short text as (UTF-16 start, length, kind), for text layouts.
+pub fn utf16_spans(lang: &LanguageId, text: &str) -> Vec<(u32, u32, SyntaxHighlightKind)> {
+    let rope = Rope::from_str(text);
+    let mut out = Vec::new();
+    for (i, spans) in Highlights::compute(lang, &rope, 0).lines.iter().enumerate() {
+        let base = rope.line_to_char(i);
+        for s in spans {
+            let (a, z) = (rope.char_to_utf16_cu(base + s.start as usize), rope.char_to_utf16_cu(base + s.end as usize));
+            out.push((a as u32, (z - a) as u32, s.kind));
+        }
+    }
+    out
+}
+
 /// Highlight spans of a whole document, bucketed by line (char columns).
 #[derive(Default)]
 pub struct Highlights {

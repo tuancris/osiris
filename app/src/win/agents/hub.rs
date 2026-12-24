@@ -570,6 +570,23 @@ impl Hub {
         });
     }
 
+    /// Takes a waiting message out of the queue.
+    pub fn unqueue(&self, id: &str, queued: &str) -> Option<ide_agent::AgentPrompt> {
+        self.mgr.unqueue(id, queued).ok().map(|q| q.prompt)
+    }
+
+    /// Sends a waiting message into the running turn.
+    pub fn send_now(self: &Arc<Self>, id: &str, queued: &str) {
+        let me = self.clone();
+        let (id, queued) = (id.to_string(), queued.to_string());
+        self.rt.spawn(async move {
+            if let Err(e) = me.mgr.send_queued_now(&id, &queued).await {
+                me.store.lock().messages.push(e.to_string());
+                me.wake();
+            }
+        });
+    }
+
     pub fn cancel(&self, id: &str) {
         if let Err(e) = self.mgr.cancel(id, None) {
             self.store.lock().messages.push(e.to_string());
