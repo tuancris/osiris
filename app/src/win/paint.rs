@@ -197,6 +197,7 @@ impl App {
             self.paint_bottom(r);
             self.hit(R::new(r.x, r.y - GAP, r.w, GAP), Hit::SplitBottom);
         }
+        super::panels::services::painted(self);
         if self.top_navigation() {self.paint_navigation(TITLE_H,self.width-12.);}
         if self.status_visible() {
             self.paint_status();
@@ -761,6 +762,7 @@ impl App {
 
     fn paint_text(&mut self, body: R, secondary:bool) {
         let Some(body) = super::viewers::paint(self, body, secondary) else { return };
+        let body = super::http::toolbar(self, body, secondary);
         super::vcs::blame::sync(self);
         if !secondary { super::code_vision::sync(self); }
         let t = self.theme;

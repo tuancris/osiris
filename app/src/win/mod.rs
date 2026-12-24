@@ -72,6 +72,7 @@ mod ui;
 mod update;
 mod whatsnew;
 mod viewers;
+mod http;
 mod vcs;
 mod terminal;
 mod web_links;
@@ -784,6 +785,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::View(id)) => viewers::cursor(a, id),
                     Some(Hit::WebLink(_) | Hit::ConsoleLink(_)) | Some(Hit::Page(_)) => IDC_HAND,
                     Some(Hit::Panel(app::Tool::DatabaseOutput, id)) if panels::database::resizing(a, id, x, y) => IDC_SIZEWE,
+                    Some(Hit::Panel(app::Tool::Services | app::Tool::HttpClient, panels::services::SPLIT)) => IDC_SIZEWE,
                     Some(Hit::Panel(t, id)) => {
                         match a.with_panel(t, |p, _| (p.text_cursor(id), p.split_cursor(id))) {
                             Some((true, _)) => IDC_IBEAM,

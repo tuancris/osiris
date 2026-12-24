@@ -189,12 +189,9 @@ fn keymap_roundtrip(){
 pub struct SettingsDialog {
     ssh:Option<super::ssh::Page>,
     servers: servers::Page,
-<<<<<<< HEAD
     tpl: templates::Page,
-=======
     /// Editor › TODO, created when first shown.
     todo: Option<super::navwin::todo_settings::Page>,
->>>>>>> par/nav
     creating:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
     detecting:Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     interpreters:Vec<PathBuf>,
@@ -281,11 +278,7 @@ impl SettingsDialog {
             keymap_scroll: 0.0,
             done: false,
             project,
-<<<<<<< HEAD
-            ssh:None, servers: Default::default(), tpl: templates::Page::new(), agents: None,
-=======
-            ssh:None, servers: Default::default(), todo: None, agents: None,
->>>>>>> par/nav
+            ssh:None, servers: Default::default(), tpl: templates::Page::new(), todo: None, agents: None,
         };
         let start = page.as_deref().and_then(|p| d.find_page(p)).or_else(|| d.roots.first().copied()).unwrap_or(0);
         // A group folder opens on its first page, like OpenIDEA.
@@ -373,8 +366,7 @@ impl SettingsDialog {
     /// Whether the selected page is drawn entirely by native code (no option sections).
     fn ssh_page(&self)->bool{self.spec().is_some_and(|p|p.id=="tools.sshConfigurations")}
     fn full_native(&self) -> bool {
-<<<<<<< HEAD
-        matches!(self.page, 3 | 10 | 11 | 12) || self.servers_page() || self.template_page().is_some()
+        matches!(self.page, 3 | 10 | 11 | 12) || self.servers_page() || self.todo_page() || self.template_page().is_some()
     }
     fn template_page(&self) -> Option<templates::Which> {
         match self.spec()?.id {
@@ -387,12 +379,9 @@ impl SettingsDialog {
     pub(super) fn new_template(&mut self, lang: &str, body: String) {
         self.tpl.add(lang, &body);
         self.search_focus = false;
-=======
-        matches!(self.page, 3 | 10 | 11 | 12) || self.servers_page() || self.todo_page()
     }
     fn todo_page(&self) -> bool {
         self.spec().is_some_and(|p| p.id == "editor.todo")
->>>>>>> par/nav
     }
     fn servers_page(&self) -> bool {
         self.spec().is_some_and(|p| p.id == "languages.servers")
@@ -421,11 +410,8 @@ impl SettingsDialog {
         if let Some(p)=self.ssh.as_mut() && p.dirty{
             match p.values(){Ok(v)=>self.form.stage(ide_workspace::settings::SettingsScope::Global,"ssh.configs",v),Err(e)=>{app.flash(e);return}}
         }
-<<<<<<< HEAD
         self.tpl.apply();
-=======
         if let Some(Err(e))=self.todo.as_mut().map(|p|p.apply()){app.flash(e);return}
->>>>>>> par/nav
         let form_changed = self.form.dirty();
         if self.page==12 && !self.touched && !form_changed{return}
         self.touched=false;
@@ -756,7 +742,6 @@ impl Dialog for SettingsDialog {
             self.servers.click(app, &mut self.form, scope, id);
             return;
         }
-<<<<<<< HEAD
         if let Some(which) = self.template_page() {
             if (templates::BASE..templates::END).contains(&id) {
                 self.search_focus = false;
@@ -764,7 +749,7 @@ impl Dialog for SettingsDialog {
                 return;
             }
             self.tpl.blur();
-=======
+    }
         if let Some(p) = self.todo.as_mut() {
             p.blur();
             if (super::navwin::todo_settings::BASE..super::navwin::todo_settings::END).contains(&id) {
@@ -773,7 +758,6 @@ impl Dialog for SettingsDialog {
                 p.click(app, id, x, y, clicks);
                 return;
             }
->>>>>>> par/nav
         }
         self.capture=None;
         if self.page==3&&id==3892{
@@ -1093,11 +1077,8 @@ impl Dialog for SettingsDialog {
         }
         if self.page==12 {self.plugins.market.scroll(_x,lines);return}
         if self.servers_page() {self.servers.wheel(_x, lines);return}
-<<<<<<< HEAD
         if self.template_page().is_some() { self.tpl.wheel(_app, lines); return }
-=======
         if self.todo_page() && let Some(p) = self.todo.as_mut() {p.wheel(lines);return}
->>>>>>> par/nav
         if !self.full_native() && self.spec().is_some() {
             self.form.wheel(lines);
             return;
@@ -1112,11 +1093,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-<<<<<<< HEAD
-        self.tpl.text_cursor(id) || (90010..90016).contains(&id) || id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
-=======
-        (90010..90016).contains(&id) || id == 610 || id == SEARCH || super::navwin::todo_settings::Page::text_cursor(id) || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
->>>>>>> par/nav
+        self.tpl.text_cursor(id) || (90010..90016).contains(&id) || id == 610 || id == SEARCH || super::navwin::todo_settings::Page::text_cursor(id) || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
     }
 
     fn done(&self) -> bool {

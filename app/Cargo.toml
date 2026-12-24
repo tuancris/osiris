@@ -44,6 +44,8 @@ ed25519-dalek = '3'
 ide-agent.workspace = true
 ide-jsonrpc.workspace = true
 ide-db.workspace = true
+ide-docker = { path = "../crates/ide-docker" }
+ide-http.workspace = true
 ide-ssh.workspace = true
 ide-vcs.workspace = true
 ide-vfs.workspace = true

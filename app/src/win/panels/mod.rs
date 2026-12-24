@@ -10,6 +10,7 @@ pub(super) use nav::Nav;
 mod notifications;
 mod python;
 mod remote;
+pub(super) mod services;
 #[cfg(test)]
 pub(crate) use remote::check_dialogs;
 pub(crate) use remote::open_snapshot;
@@ -27,6 +28,8 @@ pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
         .or_else(|| super::navwin::create(tool))
         .or_else(|| nav::create(tool))
         .or_else(|| python::create(tool))
+        .or_else(|| services::create(tool))
+        .or_else(|| super::http::create(tool))
         .or_else(|| remote::create(tool))
 }
 

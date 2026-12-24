@@ -860,13 +860,12 @@ impl Lsp {
         self.request_raw("textDocument/references", p, Req::Locations(LocKind::References), false);
     }
 
-<<<<<<< HEAD
     /// Counts the references to the symbol at `pos`, its declaration left out.
     pub fn count_references(&mut self, path: &Path, rope: &Rope, pos: usize, version: u64, line: u32) {
         let mut p = Self::pos_params(path, rope, pos);
         p["context"] = json!({ "includeDeclaration": false });
         self.request_raw("textDocument/references", p, Req::Count { path: path.to_path_buf(), version, line }, false);
-=======
+    }
     /// References of the symbol at `pos` for the usage search `token` (its declaration left out).
     pub fn usages(&mut self, path: &Path, rope: &Rope, pos: usize, token: u64) {
         let mut p = Self::pos_params(path, rope, pos);
@@ -882,7 +881,6 @@ impl Lsp {
     /// One level of a hierarchy: `method` is `callHierarchy/…Calls` or `typeHierarchy/…types`.
     pub fn hierarchy_level(&mut self, method: &'static str, item: Value, token: u64) {
         self.request_raw(method, json!({ "item": item }), Req::Calls { token, prepare: false }, false);
->>>>>>> par/nav
     }
 
     pub fn workspace_symbols(&mut self,query:&str){
