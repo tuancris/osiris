@@ -38,10 +38,20 @@ pub struct Comp {
     pub start: usize,
     /// The server cut the list short: typing on asks again.
     pub incomplete: bool,
+    /// The user moved the selection.
+    pub moved: bool,
+    /// Only live templates (Ctrl+J): all of them before a letter is typed.
+    pub templates: bool,
     first: usize,
     width: f32,
     doc_scroll: f32,
     doc_h: f32,
+}
+
+impl Comp {
+    pub fn new(items: Vec<Completion>, start: usize) -> Self {
+        Self { items, shown: Vec::new(), sel: 0, start, incomplete: false, moved: false, templates: false, first: 0, width: 0.0, doc_scroll: 0.0, doc_h: 0.0 }
+    }
 }
 
 /// An auto-import that arrives after its item was inserted.
@@ -58,6 +68,8 @@ pub struct Assist {
     asked: Option<(PathBuf, usize, bool)>,
     late: Option<Late>,
     pub snippet: Option<(PathBuf, Session)>,
+    /// The snippet is a live template (Enter goes on too), and which fields ask for completion.
+    pub template: Option<Vec<bool>>,
     /// The laid-out card, kept while its text and width stay the same.
     card: Option<(String, f32, Rendered)>,
     problems: Vec<(String, f32, Rendered)>,
@@ -85,6 +97,7 @@ pub(super) fn icon(kind: u8) -> Option<Icon> {
         10 => icons::N_PROPERTY,
         11 | 12 | 16 | 20 | 21 => icons::N_CONSTANT,
         13 => icons::N_ENUM,
+        15 => super::templates::TEMPLATE,
         17 => icons::FT_TEXT,
         25 => icons::N_TYPE,
         _ => return None,
@@ -258,10 +271,11 @@ impl App {
             return;
         }
         let prose = path.extension().and_then(|e| e.to_str()).is_none_or(|e| matches!(e, "txt" | "md" | "log"));
-        if trigger.is_some() || (prose && !explicit) {
+        if trigger.is_some_and(|c| c != '.') || (prose && !explicit) || (trigger.is_some() && !self.has_postfix()) {
             return;
         }
-        let items = words(&od.doc, start);
+        // After a dot only the postfix templates fit.
+        let items = if trigger.is_some() { Vec::new() } else { words(&od.doc, start) };
         self.ide.assist.asked = Some((path.clone(), start, explicit));
         self.completion_answer(&path, items, false);
     }
@@ -277,14 +291,16 @@ impl App {
             return;
         }
         let keep = self.ide.comp.as_ref().filter(|c| c.start == start && c.sel > 0).and_then(|c| c.items.get(*c.shown.get(c.sel)?)).map(|i| i.label.clone());
-        self.ide.comp = Some(Comp { items, shown: Vec::new(), sel: 0, start, incomplete, first: 0, width: 0.0, doc_scroll: 0.0, doc_h: 0.0 });
+        let mut items = items;
+        items.extend(self.template_items(start));
+        self.ide.comp = Some(Comp { incomplete, ..Comp::new(items, start) });
         self.refilter_completion();
         match self.ide.comp.as_mut() {
             Some(c) => {
                 if let Some(k) = keep.and_then(|l| c.shown.iter().position(|&i| c.items[i].label == l)) {
                     c.sel = k;
                 }
-                if explicit && c.shown.len() == 1 && crate::state::options().editor.completion.auto_insert_single {
+                if explicit && c.shown.len() == 1 && c.items[c.shown[0]].template.is_empty() && crate::state::options().editor.completion.auto_insert_single {
                     self.accept_completion(false);
                 } else {
                     self.mouse_hover = None;
@@ -308,9 +324,13 @@ impl App {
         }
         let prefix: String = od.doc.rope.slice(c.start..caret).to_string();
         c.shown = lsp::filter_completions(&c.items, &prefix);
-        (c.sel, c.first, c.width) = (0, 0, 0.0);
+        // Before the first letter the abbreviations would only bury the names.
+        if prefix.is_empty() && !c.templates {
+            c.shown.retain(|&i| !c.items[i].template.starts_with("live:"));
+        }
+        (c.sel, c.first, c.width, c.moved) = (0, 0, 0.0, false);
         // Nothing left to suggest: no match, or the only match is what is typed already.
-        let done = matches!(c.shown[..], [i] if c.items[i].insert == prefix && c.items[i].additional.is_empty());
+        let done = matches!(c.shown[..], [i] if c.items[i].template.is_empty() && c.items[i].insert == prefix && c.items[i].additional.is_empty());
         if c.shown.is_empty() || done {
             self.ide.comp = None;
         } else {
@@ -360,6 +380,10 @@ impl App {
         let Some(c) = self.ide.comp.take() else { return };
         let Some(&i) = c.shown.get(c.sel) else { return };
         let item = &c.items[i];
+        if !item.template.is_empty() {
+            self.accept_template(&item.template, c.start);
+            return;
+        }
         let parens = crate::state::options().editor.completion.insert_parentheses;
         let Some(od) = self.docs.get_mut(self.active) else { return };
         let ins = insertion(&od.doc, item, c.start, replace, parens);
@@ -386,6 +410,7 @@ impl App {
         }
         od.doc.end_group(mark, before, extra_before);
         let path = od.doc.path.clone();
+        self.ide.assist.template = None;
         self.ide.assist.snippet = if extra { None } else { path.clone().zip(Session::new(&ins.expanded, ins.at, od.doc.rope.len_chars())) };
         // tsserver and friends only compute the import once asked.
         if item.additional.is_empty() && !item.raw.is_null() && let Some(path) = path {
@@ -426,12 +451,16 @@ impl App {
             od.doc.extra = ranges[1..].iter().map(|&(a, b)| Caret { caret: b, anchor: a, goal: None }).collect();
         }
         self.ensure_caret_visible();
+        self.template_field();
         true
     }
 
     /// Keys of the open list. `false` lets the editor have the key.
     pub fn completion_key(&mut self, key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        if key == VK_TAB && self.completion_tab() {
+            return true;
+        }
         let Some(c) = self.ide.comp.as_mut() else { return false };
         let n = c.shown.len().max(1);
         let sel = match key {
@@ -453,7 +482,7 @@ impl App {
             }
             _ => return false,
         };
-        c.sel = sel;
+        (c.sel, c.moved) = (sel, true);
         c.first = c.first.clamp(sel.saturating_sub(ROWS - 1), sel);
         self.selected_changed();
         true
@@ -493,6 +522,7 @@ impl App {
                 super::actions::gaps::set_global(self, "editor.completion.sortAlphabetically", on.into(), |o| o.editor.completion.sort_alphabetically = on);
                 self.refilter_completion();
             }
+            super::intentions::BULB => self.request_code_actions(),
             FIX => self.apply_hover_fix(),
             MORE => {
                 let Some(h) = self.mouse_hover.take() else { return };
@@ -531,7 +561,9 @@ impl App {
     pub fn paint_assist(&mut self) {
         let body = self.editor_rect;
         let Some((cx, cy)) = self.refactor.caret_xy.filter(|_| body.w > 0.0 && self.popup.is_none() && self.dialog.is_none()) else { return };
-        if self.ide.comp.is_some() {
+        if self.ide.rename.is_some() {
+            self.paint_rename_hint();
+        } else if self.ide.comp.is_some() {
             self.paint_completion(cx, cy);
         } else if let Some(text) = self.ide.hover.clone() {
             self.paint_card(cx, cy, cy + self.gfx.line_h, &[], &[], &text);

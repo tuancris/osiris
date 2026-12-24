@@ -103,6 +103,10 @@ fn cycle(a: &mut App, back: bool) {
     a.rehighlight();
     a.ensure_caret_visible()
 }
+/// Ctrl+Shift+Up / Down.
+pub(crate) fn move_statement(d: &mut Document, down: bool) {
+    transform(d, if down { "code.moveStatementDown" } else { "code.moveStatementUp" })
+}
 fn transform(d: &mut Document, c: &str) {
     let (s, e) = d.selection();
     let first = d.line_col(s).0;

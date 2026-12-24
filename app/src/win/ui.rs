@@ -23,6 +23,8 @@ pub struct TextField {
     pub anchor: usize,
     pub password: bool,
     pub large: bool,
+    /// Shown in the editor's font.
+    pub code: bool,
     pub multiline: bool,
     pub placeholder: String,
     pub search_icon:bool,
@@ -98,6 +100,9 @@ impl TextField {
         self.password = true;
         self
     }
+    fn font(&self) -> Font {
+        if self.code { Font::Code12 } else if self.large { Font::Ui14 } else { Font::Ui13 }
+    }
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
         self
@@ -164,7 +169,7 @@ impl TextField {
     pub fn layout(&mut self, app: &App, width: f32) -> usize {
         let key = (text_hash(&self.text), width);
         if self.rows_for != key || self.rows.is_empty() {
-            let font = if self.large { Font::Ui14 } else { Font::Ui13 };
+            let font = self.font();
             self.rows = wrap_rows(&self.text, width.max(20.0), &|s| app.gfx.measure(s, font));
             self.rows_for = key;
         }
@@ -326,7 +331,7 @@ impl TextField {
 
     /// Places the caret for a click in a field painted at `r`.
     pub fn click(&mut self, app: &App, r: R, x: f32, y: f32, shift: bool, clicks: u32) {
-        let font = if self.large { Font::Ui14 } else { Font::Ui13 };
+        let font = self.font();
         let (ls, le) = if self.multiline {
             let line = (((y - r.y - 4.0 + self.scroll_y) / 20.0).max(0.0)) as usize;
             match self.laid_out() {
@@ -373,7 +378,7 @@ impl App {
             self.gfx.fill_round(r, 4.0, t.input_bg);
             self.gfx.stroke_round(r, 4.0, if focused { t.accent } else { t.tab_border_inactive }, if focused { 2.0 } else { 1.0 });
         }
-        let font = if f.large { Font::Ui14 } else { Font::Ui13 };
+        let font = f.font();
         let pad=if f.search_icon{
             self.gfx.icon(icons::SEARCH,t.dark,r.x+7.,r.y+(r.h-14.)/2.,14.);
             29.

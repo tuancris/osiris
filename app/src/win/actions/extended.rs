@@ -577,48 +577,10 @@ pub(super) fn extra(a: &mut App, c: &str) {
                 })
                 .collect()
         }
-        "code.surroundWith" => {
-            for (name, l, r) in [
-                ("Parentheses", "(", ")"),
-                ("Brackets", "[", "]"),
-                ("Braces", "{", "}"),
-                ("Double quotes", "\"", "\""),
-                ("Single quotes", "'", "'"),
-            ] {
-                items.push(m(name, Action::Insert(format!("{l}{}{r}", d.selected_text()))))
-            }
-        }
-        "code.saveAsLiveTemplate" | "code.insertLiveTemplate" | "code.surroundWithLiveTemplate" => {
-            let mut lib = crate::state::get("editor.live")
-                .and_then(|s| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&s).ok())
-                .unwrap_or_default();
-            let selected = d.selected_text();
-            if c == "code.saveAsLiveTemplate" {
-                if selected.is_empty() {
-                    a.flash("Select template text first");
-                    return;
-                }
-                a.open_dialog(Box::new(InputDialog::new(
-                    "Save as Live Template",
-                    "Abbreviation ($SELECTION$ marks the selection in the template):",
-                    "",
-                    move |a, name| {
-                        if name.trim().is_empty() || lib.contains_key(&name) {
-                            a.flash("Choose a new abbreviation");
-                            return;
-                        }
-                        lib.insert(name, selected);
-                        crate::state::set("editor.live", &serde_json::to_string(&lib).unwrap());
-                    },
-                )));
-                return;
-            }
-            for (name, value) in lib {
-                if c == "code.insertLiveTemplate" || value.contains("$SELECTION$") {
-                    items.push(m(&name, Action::Insert(value.replace("$SELECTION$", &selected))))
-                }
-            }
-        }
+        "code.surroundWith" => return a.surround_with(false),
+        "code.surroundWithLiveTemplate" => return a.surround_with(true),
+        "code.insertLiveTemplate" => return a.insert_live_template(),
+        "code.saveAsLiveTemplate" => return a.save_as_template(),
         "code.collapseDocComments" | "code.expandDocComments" => {
             let d = &mut a.doc_mut().unwrap().doc;
             d.refresh_regions();

@@ -7,15 +7,7 @@ pub fn path_command(a: &mut App, _: &'static str, p: PathBuf) {
     a.open_file(&p)
 }
 pub fn quick_view(a: &mut App, p: &Path, line: usize) {
-    let text = a
-        .docs
-        .iter()
-        .find(|d| d.doc.path.as_deref() == Some(p))
-        .map(|d| d.doc.rope.to_string())
-        .or_else(|| std::fs::read_to_string(p).ok())
-        .unwrap_or_default();
-    let excerpt = text.lines().skip(line).take(15).collect::<Vec<_>>().join("\n");
-    sys::info(a.hwnd, &format!("{}:{}", p.display(), line + 1), &excerpt)
+    crate::win::quickdef::open(a, p, line)
 }
 pub fn source_definition(a: &mut App, p: &Path, line: usize, col: usize) {
     a.goto(p, line, col)
