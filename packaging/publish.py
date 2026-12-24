@@ -1,6 +1,7 @@
-"""Publish an Osiris release once its macOS workflow run has finished.
+"""Publish an Osiris release: Windows only, or with --mac once its macOS workflow run has finished.
 
-usage: publish.py X.Y.Z [--dispatch] [--wait] [--run ID[,ID]]
+usage: publish.py X.Y.Z [--since A.B.C] [--mac] [--dispatch] [--wait] [--run ID[,ID]]
+  --since     release notes also cover the unpublished versions after A.B.C
   --dispatch  start macos.yml for the tag on ARM and Intel runners and exit
   --wait      poll until a macOS run of the tag's commit succeeds
   --run       use these runs of the tag instead (first success wins), e.g. from another runner type
@@ -67,38 +68,47 @@ if "--dispatch" in sys.argv:
              {"ref": "main", "inputs": {name[1]: tag, "runner": runner}})
     sys.exit(print("dispatched", tag))
 
-commit = git("rev-list", "-n1", tag).strip()
-ids = sys.argv[sys.argv.index("--run") + 1].split(",") if "--run" in sys.argv else []
-while True:
-    if ids:
-        runs = [call(f"/actions/runs/{i}") for i in ids]
-    else:
-        runs = [r for r in call("/actions/runs?per_page=20")["workflow_runs"]
-                if r["head_sha"] == commit and "macos" in r["path"]]
-    good = [r for r in runs if r["conclusion"] == "success"]
-    if good or (runs and all(r["status"] == "completed" for r in runs)):
-        break
-    if "--wait" not in sys.argv:
-        sys.exit("macOS run not finished")
-    time.sleep(60)
-if not good:
-    sys.exit(f"macOS run {runs[0]['conclusion']}: {runs[0]['html_url']}")
-for r in runs:
-    if r["status"] != "completed":
-        call(f"/actions/runs/{r['id']}/cancel", "POST")
-runs = good
-
+MAC = "--mac" in sys.argv
+since = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else None
 files = {}
-for a in call(f"/actions/runs/{runs[0]['id']}/artifacts")["artifacts"]:
-    if a["name"].startswith("slice-"):
-        continue
-    z = zipfile.ZipFile(io.BytesIO(call(a["archive_download_url"], raw=True)))
-    for n in z.namelist():
-        if n.endswith((".dmg", ".dmg.sha256")):
-            files[n.split("/")[-1]] = z.read(n)
+
+
+def mac_files():
+    commit = git("rev-list", "-n1", tag).strip()
+    ids = sys.argv[sys.argv.index("--run") + 1].split(",") if "--run" in sys.argv else []
+    while True:
+        if ids:
+            runs = [call(f"/actions/runs/{i}") for i in ids]
+        else:
+            runs = [r for r in call("/actions/runs?per_page=20")["workflow_runs"]
+                    if r["head_sha"] == commit and "macos" in r["path"]]
+        good = [r for r in runs if r["conclusion"] == "success"]
+        if good or (runs and all(r["status"] == "completed" for r in runs)):
+            break
+        if "--wait" not in sys.argv:
+            sys.exit("macOS run not finished")
+        time.sleep(60)
+    if not good:
+        sys.exit(f"macOS run {runs[0]['conclusion']}: {runs[0]['html_url']}")
+    for r in runs:
+        if r["status"] != "completed":
+            call(f"/actions/runs/{r['id']}/cancel", "POST")
+    runs = good
+
+    for a in call(f"/actions/runs/{runs[0]['id']}/artifacts")["artifacts"]:
+        if a["name"].startswith("slice-"):
+            continue
+        z = zipfile.ZipFile(io.BytesIO(call(a["archive_download_url"], raw=True)))
+        for n in z.namelist():
+            if n.endswith((".dmg", ".dmg.sha256")):
+                files[n.split("/")[-1]] = z.read(n)
+
+
+if MAC:
+    mac_files()
 for p in (ROOT / "target/dist").glob(f"Osiris-{version}-windows-x64-setup.exe*"):
     files[p.name] = p.read_bytes()
-want = {f"Osiris-{version}-{s}{x}" for s in ("macos-universal.dmg", "windows-x64-setup.exe") for x in ("", ".sha256")}
+want = {f"Osiris-{version}-{s}{x}" for s in ["windows-x64-setup.exe"] + ["macos-universal.dmg"] * MAC for x in ("", ".sha256")}
 if set(files) != want:
     sys.exit(f"files differ: {sorted(files)}")
 for n in want:
@@ -106,13 +116,18 @@ for n in want:
         sys.exit(f"checksum mismatch: {n}")
 
 notes = (ROOT / "WHATS_NEW.md").read_text("utf-8")
-m = re.search(rf"^#+ [^\n]*{re.escape(version)}[^\n]*\n(.*?)(?=^#+ [^\n]*\d+\.\d+\.\d+|\Z)", notes, re.M | re.S)
-if not m:
+sections = re.findall(r"^## (\d+\.\d+\.\d+)[^\n]*\n(.*?)(?=^## \d|\Z)", notes, re.M | re.S)
+num = lambda v: tuple(map(int, v.split(".")))
+body = [(v, t.strip()) for v, t in sections if v == version or (since and num(since) < num(v) < num(version))]
+if not body or body[0][0] != version:
     sys.exit("no WHATS_NEW section")
+body = "\n\n".join(t if v == version else f"## Also new since {since} ({v})\n\n{t}" for v, t in body)
+if "--dry-run" in sys.argv:
+    sys.exit(print(sorted(files), body, sep="\n"))
 rel = next((r for r in call("/releases?per_page=20") if r["tag_name"] == tag), None)
 if rel and not rel["draft"]:
     sys.exit("already public")
-rel = rel or call("/releases", "POST", {"tag_name": tag, "name": f"Osiris {version}", "body": m[1].strip(), "draft": True})
+rel = rel or call("/releases", "POST", {"tag_name": tag, "name": f"Osiris {version}", "body": body, "draft": True})
 for a in rel["assets"]:
     call(f"/releases/assets/{a['id']}", "DELETE")
 for n, b in files.items():
