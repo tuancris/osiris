@@ -138,11 +138,50 @@ fn long_chat_text_wraps() {
     let table = r.blocks.iter().find(|b| b.kind == md::Kind::Table).unwrap();
     assert!(table.h > 100.0, "the long cell wraps");
     typed(a, LONG);
-    a.panel::<Agents, _>(Tool::Agents, |p, _| p.session("t1").follow = true);
+    // Back to the newest message.
+    let latest = a.panel::<Agents, _>(Tool::Agents, |p, _| p.targets.iter().position(|t| *t == Target::ToLatest).unwrap() as u32 + DYN).unwrap();
+    a.panel::<Agents, _>(Tool::Agents, |p, a| p.click(a, latest, 0.0, 0.0, 1));
     paint(a);
     shot(a, "chat-bottom.png");
     let (field, send) = (rect(a, |t| *t == Target::SessionInput), rect(a, |t| *t == Target::Send));
     assert!(field.h > 60.0 && field.b() <= send.y + 2.0 && send.b() <= a.height);
+    // Select text with the mouse, from the first line of the reply into its list, and copy it.
+    a.panel::<Agents, _>(Tool::Agents, |p, a| {
+        let stream = p.targets.iter().position(|t| *t == Target::Stream).unwrap() as u32 + DYN;
+        let &(i, x, y) = p.sessions["t1"].origins.last().unwrap();
+        assert_eq!(i, 4);
+        p.session("t1").input.take();
+        p.click(a, stream, x, y + 5.0, 1);
+        p.drag(a, x + 5000.0, y + 28.0);
+        let ctrl_c = Mods { ctrl: true, shift: false, alt: false };
+        assert!(p.key(a, VK_C.0, &ctrl_c));
+        assert_eq!(crate::win::sys::clipboard_get(a.hwnd).unwrap(), "Mình đã sửa xong.\nDòng này nằm riêng.");
+        p.click(a, stream, x + 14.0, y + 5.0, 2);
+        assert_eq!(p.selected_text("t1").unwrap(), "Mình");
+        p.click(a, stream, x + 14.0, y + 5.0, 3);
+        p.drag(a, x, y + 2000.0);
+        let code = p.targets.iter().find_map(|t| if let Target::CopyCode(c) = t && c.starts_with("raise") { Some(c.clone()) } else { None }).unwrap();
+        assert!(code.ends_with("\")"));
+        let r = &p.sessions["t1"].layouts[&4].3;
+        assert!(r.blocks.iter().any(|b| !b.syntax.is_empty()), "code has colours");
+        p.click(a, stream, x, y + 5.0, 1);
+        p.drag(a, x + 200.0, y + 200.0);
+    });
+    // Messages waiting for the turn to end are listed with their actions.
+    {
+        let mut st = hub.store.lock();
+        let t = st.tasks.iter_mut().find(|t| t.task.id == "t1").unwrap();
+        for k in 0..2 {
+            t.task.queue.push(ide_agent::AgentQueued { id: format!("q{k}"), prompt: ide_agent::AgentPrompt { text: format!("Tiếp theo {k}: {LONG}"), ..Default::default() }, scheduled: None });
+        }
+    }
+    paint(a);
+    shot(a, "chat-queue.png");
+    a.panel::<Agents, _>(Tool::Agents, |p, _| {
+        for t in [Target::QueueNow("q0".into()), Target::QueueEdit("q1".into()), Target::QueueDrop("q1".into())] {
+            assert!(p.targets.contains(&t), "{t:?}");
+        }
+    });
     hub.mgr.shutdown();
     hub::shutdown();
 }

@@ -36,6 +36,7 @@ impl OpenDoc {
     pub fn tab_title(&self, app: &App) -> String {
         match &self.page {
             Some(p) if super::whatsnew::is_page(p) => super::whatsnew::tab_title(p),
+            Some(p) if super::panels::database::is_page(p) => super::panels::database::page_title(p),
             Some(p) => super::agents::tab_title(app, p),
             None => self.doc.title(),
         }
@@ -90,8 +91,6 @@ pub enum Hit {
     ToolHeader(Tool),
     TreeRow(usize),
     TreeArea,
-    /// The name field of a row being renamed.
-    TreeEdit,
     OtherPane(usize),
     SearchTab(usize),
     /// The Debug window: `debug_view` ids of its toolbar, fields, scroll bars and splitter.
@@ -106,6 +105,8 @@ pub enum Hit {
     EditorHScroll(usize),
     EditorVScroll,
     ConsoleVScroll,
+    /// The test results of a run: `test_view` ids.
+    Test(u32),
     /// The console find bar: 0 field, 1-3 options, 4 previous, 5 next, 6 close.
     ConsoleFind(u8),
     /// Folds or unfolds a long command line.
@@ -199,6 +200,8 @@ pub enum Drag {
     ConsoleThumb { grab: f32 },
     DebugThumb { vars: bool, grab: f32 },
     DebugSplit { x0: f32, w0: f32 },
+    TestSplit { x0: f32, w0: f32 },
+    TestThumb { grab: f32 },
     TreeThumb { grab: f32 },
     TreeMove { x0: f32, y0: f32 },
     ConsoleSelect,
@@ -608,6 +611,7 @@ impl App {
     }
 
     pub fn select_tree_row(&mut self, i: usize, extend: bool) {
+        self.proj.picked = None;
         self.tree_anchor = extend.then_some(self.tree_anchor.unwrap_or(self.tree_sel));
         self.tree_sel = i;
         self.scroll_tree_to_sel();
@@ -796,7 +800,7 @@ impl App {
     }
 
     pub fn close_tab(&mut self, i: usize) {
-        if i >= self.docs.len() {
+        if i >= self.docs.len() || !super::panels::database::closing(self, i) {
             return;
         }
         if self.docs[i].doc.dirty() && self.docs[i].doc.path.is_some() {
@@ -867,6 +871,7 @@ impl App {
 
     pub(super) fn save_before_leaving(&mut self) -> bool {
         self.save_all();
+        if super::panels::database::output::unsubmitted(self) { return false; }
         !self.docs.iter().any(|d| d.page.is_none() && d.doc.path.is_some() && d.doc.dirty())
     }
 
@@ -995,8 +1000,10 @@ impl App {
                 self.runner = Runner::new();
                 if !self.past_runs.is_empty() {
                     let (title, lines) = self.past_runs.remove(0);
+                    let tests = self.con.tests.remove(&(Arc::as_ptr(&lines) as *const u8 as usize));
                     let mut c = self.runner.console.lock();
                     c.title = title;
+                    c.tests = tests;
                     c.lines = Arc::unwrap_or_clone(lines);
                 }
             }
@@ -1028,6 +1035,7 @@ impl App {
         let configs = crate::model::runconfig::load(Some(project));
         let mut matches = configs.iter().enumerate().filter(|(_,c)|c.name==name);
         let config = matches.next().map(|(i,_)|i);
+        if config.is_none() && self.rerun_tests(debug) { return }
         if matches.next().is_some() || (config.is_none() && name != self.run_title()) {
             self.flash("Select the original run configuration first");
             return;
@@ -1050,7 +1058,7 @@ impl App {
             self.sessions.push(std::mem::replace(&mut self.runner,Runner::new()));
             return
         }
-        let c=self.runner.console.lock();
+        let mut c=self.runner.console.lock();
         if c.title.is_empty() || c.lines.is_empty() || c.running{return}
         let mut bytes=0;
         let mut tail:Vec<_>=c.lines.iter().rev().take(1500).take_while(|(_,s)|{bytes+=s.len();bytes<=256*1024}).cloned().collect();
@@ -1062,6 +1070,7 @@ impl App {
             // The saved log takes the tab's place and pin; pinned logs are never dropped.
             for o in self.con.order.iter_mut().filter(|o|**o==old){*o=id;}
             if self.con.pinned.remove(&old){self.con.pinned.insert(id);}
+            if let Some(t)=c.tests.take(){self.con.tests.insert(id,t);}
             drop(c);
             self.past_runs.insert(0,(title,tail));
             let mut n=0;let pinned=&self.con.pinned;

@@ -2,6 +2,7 @@
 //! a menu [`Action`]. Menu contents follow the original workbench.
 
 pub(crate) mod project_menu;
+pub(crate) use project_menu::top as top_paths;
 mod main_bar;
 pub(crate) mod gaps_run;
 mod extended;
@@ -213,6 +214,7 @@ impl App {
             "output.end"=>self.console_follow=true,
             "output.wrap"=>self.console_soft_wrap(),
             "output.find"=>self.console_find_open(),
+            c if c.starts_with("output.test")=>self.test_command(c),
             c if c.starts_with("output.level")=>if let Ok(i)=c[12..].parse::<u8>(){self.con.levels^=1<<i;},
             "output.selectall"=>{self.focus=super::app::Focus::Console;self.console_select_all();}
             "output.closeAll"=>self.close_run_tabs(false,false),
@@ -223,7 +225,8 @@ impl App {
             "output.copy"|"output.clear"=>{
                 let clear=c=="output.clear";
                 let join=|lines:&[(crate::model::run::Stream,String)]|lines.iter().map(|(_,s)|s.as_str()).collect::<Vec<_>>().join("\r\n");
-                let text=if self.bottom_tool==Some(Tool::Run)&&self.run_tab>self.sessions.len(){
+                let text=if !clear&&let Some(o)=self.test_output().filter(|_|self.bottom_tool==Some(Tool::Run)){join(&o.lines)}
+                else if self.bottom_tool==Some(Tool::Run)&&self.run_tab>self.sessions.len(){
                     let Some((_,lines))=self.past_runs.get_mut(self.run_tab-1-self.sessions.len())else{return};
                     if clear{*lines=Default::default();String::new()}else{join(lines)}
                 }else{
@@ -387,7 +390,7 @@ impl App {
 
     /// Right click on a Project view row.
     pub(super) fn selected_paths(&self) -> Vec<std::path::PathBuf> {
-        self.rows.get(self.tree_range()).unwrap_or_default().iter().map(|r|r.path.clone()).collect()
+        self.picked_rows().map(|r|r.path.clone()).collect()
     }
 
     pub fn copy_tree_paths(&self) {
@@ -397,39 +400,8 @@ impl App {
     }
 
     pub fn confirm_tree_delete(&mut self) {
-        let mut paths = self.selected_paths();
-        let Some(root) = self.project.clone() else { return };
-        if paths.is_empty() || paths.iter().any(|p| p == &root || !p.starts_with(&root)) {
-            self.flash("Cannot delete the project root");
-            return;
-        }
-        paths.sort();
-        let mut targets: Vec<std::path::PathBuf> = Vec::new();
-        for path in paths {
-            if targets.last().is_none_or(|p|!path.starts_with(p)) { targets.push(path); }
-        }
-        let name = targets[0].file_name().unwrap_or_default().to_string_lossy();
-        let text = if targets.len()==1 { format!("Permanently delete {name} and its contents?") }
-            else { format!("Permanently delete {} items including {name} and all contents?",targets.len()) };
-        self.open_dialog(Box::new(ConfirmDialog::new("Delete", &text, "Delete", move |app| {
-            if app.project.as_ref()!=Some(&root) { return; }
-            if app.docs.iter().any(|d|d.doc.dirty() && d.doc.path.as_ref().is_some_and(|p|targets.iter().any(|t|p.starts_with(t)))) {
-                app.flash("Save or discard unsaved edits before deleting"); return;
-            }
-            let canonical = root.canonicalize().ok();
-            for p in targets {
-                if !canonical.as_ref().is_some_and(|base|p.parent().and_then(|d|d.canonicalize().ok()).is_some_and(|d|d.starts_with(base))) {
-                    app.flash("Cannot delete outside project"); break;
-                }
-                super::local_history::deleting(&p);
-                let result = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-                if let Err(e)=result { app.notice("Cannot delete",format!("{}: {e}",p.display()),2,vec![]); break; }
-                for i in (0..app.docs.len()).rev() {
-                    if app.docs[i].doc.path.as_ref().is_some_and(|dp|dp.starts_with(&p)) { app.close_tab(i); }
-                }
-            }
-            app.refresh_tree_keep();
-        })));
+        let paths = self.tree_files();
+        self.delete_files(paths, false);
     }
 
     /// Right click on a stripe button.
@@ -484,7 +456,7 @@ impl App {
                 self.open_menu(items, x, y);
             }
             Some(Hit::TreeRow(i)) => {
-                if !self.tree_range().contains(&i) { self.select_tree_row(i,false); }
+                if !self.tree_picked(i) { self.select_tree_row(i,false); }
                 self.focus = Focus::Tree;
                 if let Some(r) = self.rows.get(i) {
                     let (p, d) = (r.path.clone(), r.is_dir);
@@ -524,6 +496,7 @@ impl App {
                 self.select_run_tab(i);
                 let v=self.run_tab_menu();self.open_menu(v,x,y);
             }
+            Some(Hit::Test(id))=>self.test_context(id,x,y),
             Some(Hit::Console|Hit::ConsoleLink(_)) if matches!(self.bottom_tool,Some(Tool::Run|Tool::Debug))=>{
                 self.open_menu(self.output_menu(false),x,y);
             }
@@ -654,10 +627,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
 
     match c {
         "file.new" => {
-            let dir = super::with_app(|app| app.project.clone()).flatten();
-            if let Some(d) = dir {
-                run_path_cmd(hwnd, "tree.newfile", d);
-            }
+            super::with_app(|app| if let Some(d) = app.new_item_dir() { app.new_command("new.file", d) });
         }
         "file.scratch" => {
             super::with_app(|app| app.new_scratch());
@@ -844,6 +814,9 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         "app.whatsNew" => {
             super::with_app(super::whatsnew::open_current);
         }
+        "project.undoFileOp" => {
+            super::with_app(App::undo_file_op);
+        }
         "tree.refresh" => {
             super::with_app(|app| {
                 if let Some(t) = app.tree.as_mut() {
@@ -871,57 +844,14 @@ fn run_path_cmd(_hwnd: HWND, c: &'static str, p: PathBuf) {
         super::with_app(|a| a.project_command(c,p));
         return;
     }
+    if c.starts_with("new.") {
+        super::with_app(|a| a.new_command(c, p));
+        return;
+    }
     match c {
         "template.create"|"workspace.detach"=>main_bar::path_command(c,p),
-        "tree.newfile" | "tree.newpy" | "tree.newdir" | "tree.newpkg" => {
-            let (title, label) = match c {
-                "tree.newdir" => ("New Directory", "Name:"),
-                "tree.newpkg" => ("New Python Package", "Name:"),
-                "tree.newpy" => ("New Python File", "Name:"),
-                _ => ("New File", "Name:"),
-            };
-            super::with_app(|app| {
-                app.open_dialog(Box::new(InputDialog::new(title, label, "", move |app, name| {
-                    let name = name.trim();
-                    if name.is_empty() {
-                        return;
-                    }
-                    if !project_menu::valid_name(name) { app.flash("Invalid name"); return; }
-                    let target = p.join(name);
-                    let r = match c {
-                        "tree.newdir" => std::fs::create_dir_all(&target),
-                        "tree.newpkg" => std::fs::create_dir(&target).and_then(|_| std::fs::File::create_new(target.join("__init__.py")).map(drop)),
-                        _ => {
-                            let target = if c == "tree.newpy" && !name.ends_with(".py") { p.join(format!("{name}.py")) } else { target.clone() };
-                            if target.exists() {
-                                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists"))
-                            } else {
-                                if let Some(parent) = target.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                std::fs::File::create_new(&target).map(|_| {
-                                    app.refresh_tree_keep();
-                                    app.open_file(&target);
-                                })
-                            }
-                        }
-                    };
-                    match r {
-                        Ok(()) => app.refresh_tree_keep(),
-                        Err(e) => app.notice("Cannot create", format!("{}: {e}", p.join(name).display()), 2, vec![]),
-                    }
-                })))
-            });
-        }
         "tree.rename" => {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            super::with_app(|app| {
-                if app.tree_rename_inline(&p) { return; }
-                app.open_dialog(Box::new(InputDialog::new("Rename", "New name:", &name.clone(), move |app, new| {
-                    let new = new.trim();
-                    if !new.is_empty() && new != name { rename_path(app, &p, new); }
-                })))
-            });
+            super::with_app(|app| app.rename_file_dialog(&p));
         }
         "tree.safeDelete" => {
             super::with_app(|app| {
@@ -960,6 +890,7 @@ impl App {
     /// Re-reads the Project view, keeping expanded folders and the selection.
     pub fn refresh_tree_keep(&mut self) {
         let sel = self.rows.get(self.tree_sel).map(|r| r.path.clone());
+        let picked = self.picked_paths();
         if let Some(t) = self.tree.as_mut() {
             t.refresh();
         }
@@ -968,6 +899,7 @@ impl App {
             && let Some(i) = self.rows.iter().position(|r| r.path == s)
         {
             self.tree_sel = i;
+            self.proj.picked = picked.map(|p| (s, p));
         }
     }
 
@@ -1041,24 +973,5 @@ impl App {
         }
         self.refresh_tree_keep();
         self.flash("Reloaded from disk");
-    }
-}
-
-pub(super) fn rename_path(app: &mut App, p: &Path, new: &str) {
-    if !project_menu::valid_name(new) { app.flash("Invalid name"); return; }
-    let target = p.with_file_name(new);
-    if target.exists() { app.flash("Name already exists"); return; }
-    match std::fs::rename(&p, &target) {
-        Ok(()) => {
-            for d in &mut app.docs {
-                if let Some(dp) = d.doc.path.clone()
-                    && let Ok(rest) = dp.strip_prefix(&p)
-                {
-                    d.doc.path = Some(if rest.as_os_str().is_empty() { target.clone() } else { target.join(rest) });
-                }
-            }
-            app.refresh_tree_keep();
-        }
-        Err(e) => app.notice("Cannot rename", format!("{}: {e}", p.display()), 2, vec![]),
     }
 }

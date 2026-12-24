@@ -17,7 +17,7 @@ thread_local! { static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> = cons
 #[cfg(test)]
 pub fn clipboard_get(_: HWND) -> Option<String> { TEST_CLIPBOARD.with(|c| c.borrow().clone()) }
 #[cfg(test)]
-pub fn clipboard_set(_: HWND, text: &str) { TEST_CLIPBOARD.with(|c| *c.borrow_mut()=Some(text.to_owned())); }
+pub fn clipboard_set(_: HWND, text: &str) { TEST_CLIPBOARD.with(|c| *c.borrow_mut()=Some(text.to_owned())); set_test_media(None); }
 
 #[cfg(not(test))]
 pub fn clipboard_get(hwnd: HWND) -> Option<String> {
@@ -191,6 +191,34 @@ pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
             .Read(png.as_mut_ptr().cast(), png.len() as u32, Some(&mut read)).ok().ok()?;
         png.truncate(read as usize);
         png.starts_with(b"\x89PNG").then_some(png)
+    }
+}
+
+/// Files on the clipboard for other programs, and their paths as text.
+#[cfg(test)]
+pub fn clipboard_set_files(h: HWND, paths: &[PathBuf], text: &str) {
+    clipboard_set(h, text);
+    set_test_media(Some(Clip::Files(paths.to_vec())));
+}
+#[cfg(not(test))]
+pub fn clipboard_set_files(hwnd: HWND, paths: &[PathBuf], text: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    clipboard_set(hwnd, text);
+    // DROPFILES: offset of the names, a point and a flag that don't matter here, wide names.
+    let mut data: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    for p in paths { data.extend(p.as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes)) }
+    data.extend([0, 0]);
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() { return }
+        if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+            let p = GlobalLock(h) as *mut u8;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+                let _ = GlobalUnlock(h);
+                let _ = SetClipboardData(15, Some(HANDLE(h.0)));
+            }
+        }
+        let _ = CloseClipboard();
     }
 }
 

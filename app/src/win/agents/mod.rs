@@ -142,6 +142,11 @@ enum Target {
     RemoveImage(String,usize),
     Zoom(u64),
     Stream,
+    CopyCode(String),
+    ToLatest,
+    QueueNow(String),
+    QueueEdit(String),
+    QueueDrop(String),
     Expand(usize),
     Permission(u32, Option<String>),
     Row(String),
@@ -189,6 +194,9 @@ const DYN: u32 = 10_000;
 const LIST: u32 = 30_000;
 const MENU: u32 = 50_000;
 
+/// Entry and place in its text.
+type StreamPos = (usize, md::Pos);
+
 #[derive(Default)]
 struct Session {
     changes:Option<std::sync::mpsc::Receiver<Result<Vec<ide_agent::AgentChange>,String>>>,
@@ -204,6 +212,12 @@ struct Session {
     heights: Vec<(std::sync::Weak<AgentEntry>, bool, f32)>,
     geometry: Option<(f32, bool)>,
     expanded: HashSet<usize>,
+    /// Selected text of the conversation: where the mouse went down and where it is.
+    sel: Option<(StreamPos, StreamPos)>,
+    /// The texts painted last, with their place.
+    origins: Vec<(usize, f32, f32)>,
+    /// The conversation's box.
+    stream_r: R,
     /// Entry rectangles of the last paint (for right-click copy and links).
     rects: Vec<(usize, R, f32)>,
     rollback: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -257,6 +271,8 @@ pub struct Agents {
     field_r: R,
     /// The mouse selects text in the composer.
     selecting: bool,
+    /// …or in the conversation.
+    selecting_stream: bool,
     /// Where the agent page was last painted.
     page_r: R,
     seen: u64,
@@ -308,6 +324,7 @@ impl Default for Agents {
             field: Some(HOME.into()),
             field_r: R::default(),
             selecting: false,
+            selecting_stream: false,
             page_r: R::default(),
             seen: 0,
             comp: None,
@@ -809,9 +826,10 @@ impl Agents {
         } else {
             Vec::new()
         };
+        let queue_h = self.paint_queue(app, &tv, comp.y - 4.0, x, w);
         let banner_h = if others.is_empty() { 0.0 } else { 34.0 };
         if banner_h > 0.0 {
-            let br = R::new(x, comp.y - banner_h - 4.0, w, banner_h - 4.0);
+            let br = R::new(x, comp.y - queue_h - banner_h - 4.0, w, banner_h - 4.0);
             app.gfx.fill_round(br, 6.0, t.elev);
             app.gfx.stroke_round(br, 6.0, t.warning, 1.0);
             let msg = if tv.task.status == AgentStatus::Limited { "Usage limit reached. Continue with:" } else { "Continue with another agent:" };
@@ -824,7 +842,7 @@ impl Agents {
                 lx += 20.0 + self.link(app, lx + 20.0, br.y + (br.h - 20.0) / 2.0, &name, h) + 14.0;
             }
         }
-        let stream = R::new(body.x, head.b(), body.w, comp.y - 8.0 - banner_h - head.b());
+        let stream = R::new(body.x, head.b(), body.w, comp.y - 8.0 - banner_h - queue_h - head.b());
         self.session(id);
         let s=self.sessions.get_mut(id).unwrap();
         if let Some(rx)=&s.changes{
@@ -968,6 +986,8 @@ impl Agents {
             s.scroll = scroll;
             s.content_h = content;
             s.rects.clear();
+            s.origins.clear();
+            s.stream_r = r;
         }
         let mut y = r.y + 16.0 - scroll;
         for (i, e) in tv.entries.iter().enumerate() {
@@ -1003,6 +1023,77 @@ impl Agents {
         }
         app.gfx.unclip();
         app.ui_vscroll(r, content, scroll, None);
+        // Reading further up: the way back to the newest message.
+        if max - scroll > 120.0 {
+            let b = R::new(r.x + (r.w - 32.0) / 2.0, r.b() - 40.0, 32.0, 32.0);
+            let h = self.target(Target::ToLatest);
+            app.gfx.fill_round(b, 16.0, if app.hover_is(h) { t.toolbar_hover } else { t.popup });
+            app.gfx.stroke_round(b, 16.0, t.border_popup, 1.0);
+            app.gfx.icon(icons::CHEVRON_DOWN, dark, b.x + 8.0, b.y + 8.0, 16.0);
+            app.push_hit(b, h);
+        }
+    }
+
+    /// The selection within entry `i`, first position first.
+    fn selected_in(&self, id: &str, i: usize) -> Option<(md::Pos, md::Pos)> {
+        let s = self.sessions.get(id)?;
+        let (a, b) = s.sel?;
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if a == b || i < a.0 || i > b.0 {
+            return None;
+        }
+        let rd = &s.layouts.get(&i)?.3;
+        Some((if i == a.0 { a.1 } else { (0, 0) }, if i == b.0 { b.1 } else { md::end(rd) }))
+    }
+
+    /// The selected text of a conversation.
+    fn selected_text(&self, id: &str) -> Option<String> {
+        let s = self.sessions.get(id)?;
+        let (a, b) = s.sel?;
+        let parts: Vec<String> = (a.0.min(b.0)..=a.0.max(b.0))
+            .filter_map(|i| self.selected_in(id, i).map(|(f, t)| md::text_between(&s.layouts[&i].3, f, t)))
+            .filter(|t| !t.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// The text position nearest to the mouse among what is painted.
+    fn stream_pos(&self, id: &str, x: f32, y: f32) -> Option<StreamPos> {
+        let s = self.sessions.get(id)?;
+        let at = |&(i, ox, oy): &(usize, f32, f32)| s.layouts.get(&i).map(|l| (i, md::position_at(&l.3, ox, oy, x, y)));
+        // The last text that starts above the mouse, else the first one.
+        s.origins.iter().rev().find(|o| o.2 <= y).or(s.origins.first()).and_then(at)
+    }
+
+    /// Messages sent while the agent works wait above the composer. Returns their height.
+    fn paint_queue(&mut self, app: &mut App, tv: &TaskView, bottom: f32, x: f32, w: f32) -> f32 {
+        const ROW: f32 = 28.0;
+        let t = app.theme;
+        let n = tv.task.queue.len().min(4);
+        let top = bottom - n as f32 * ROW;
+        for (k, q) in tv.task.queue.iter().take(n).enumerate() {
+            let r = R::new(x, top + k as f32 * ROW, w, ROW - 4.0);
+            app.gfx.fill_round(r, 6.0, t.elev);
+            let label = if k == 0 && tv.task.queue.len() > n { format!("Queued ({})", tv.task.queue.len()) } else { "Queued".into() };
+            let lw = app.gfx.measure(&label, Font::Ui12);
+            app.gfx.text(&label, R::new(r.x + 10.0, r.y, lw + 6.0, r.h), Font::Ui12, t.fg_muted, Align::Left);
+            let mut rx = r.r() - 26.0;
+            for (ic, tg) in [
+                (icons::CLOSE, Target::QueueDrop(q.id.clone())),
+                (icons::EDIT, Target::QueueEdit(q.id.clone())),
+            ] {
+                let h = self.target(tg);
+                app.ui_icon_button(rx, r.y, ic, h, true);
+                rx -= 26.0;
+            }
+            let nw = app.gfx.measure("Send Now", Font::Ui12);
+            let h = self.target(Target::QueueNow(q.id.clone()));
+            self.link(app, rx + 18.0 - nw, r.y + 2.0, "Send Now", h);
+            let tx = r.x + 20.0 + lw;
+            let text = if q.prompt.text.trim().is_empty() { "Images" } else { first_line(&q.prompt.text) };
+            app.gfx.text(text, R::new(tx, r.y, (rx + 8.0 - nw - tx).max(0.0), r.h), Font::Ui12, t.fg, Align::Left);
+        }
+        if n > 0 { n as f32 * ROW + 4.0 } else { 0.0 }
     }
 
     fn rendered(&mut self, app: &App, id: &str, i: usize, text: &str, width: f32, markdown: bool) -> f32 {
@@ -1016,7 +1107,8 @@ impl Agents {
         {
             return r.h;
         }
-        let r = md::render(&app.gfx, text, width, markdown);
+        let mut r = md::render(&app.gfx, text, width, markdown);
+        highlight(&mut r);
         let h = r.h;
         s.layouts.insert(i, (key, width, dark, r));
         h
@@ -1089,11 +1181,21 @@ impl Agents {
         let t = app.theme;
         let dark = t.dark;
         let expanded = self.sessions.get(id).is_some_and(|s| s.expanded.contains(&i));
+        let mut copies: Vec<(R, Hit)> = Vec::new();
         let lay = |me: &Self, app: &App, x: f32, y: f32, w: f32, fg: u32| {
             if let Some((_, _, _, rd)) = me.sessions.get(id).and_then(|s| s.layouts.get(&i)) {
-                md::paint(&app.gfx, rd, x, y, w, fg, &app.theme);
+                md::paint_selected(&app.gfx, rd, x, y, w, fg, &app.theme, me.selected_in(id, i));
             }
         };
+        if let Some((ox, oy, w)) = text_origin(e, r, self.sessions.get(id).and_then(|s| s.layouts.get(&i)).map_or(0.0, |l| l.1), expanded) {
+            self.session(id).origins.push((i, ox, oy));
+            // A copy button in the corner of each code block.
+            let boxes = self.sessions.get(id).and_then(|s| s.layouts.get(&i)).map(|l| md::code_boxes(&l.3, ox, oy, w)).unwrap_or_default();
+            for (b, text) in boxes {
+                let h = self.target(Target::CopyCode(text));
+                copies.push((R::new(b.r() - 27.0, b.y + 3.0, 24.0, 24.0), h));
+            }
+        }
         match e {
             AgentEntry::User { attachments, images,.. } => {
                 let mut r=r;
@@ -1185,7 +1287,7 @@ impl Agents {
                 if expanded {
                     let mut y = r.y + 28.0;
                     if let Some((_, _, _, rd)) = self.sessions.get(id).and_then(|s| s.layouts.get(&i)) {
-                        md::paint(&app.gfx, rd, r.x + 22.0, y, r.w - 22.0, t.fg, &app.theme);
+                        md::paint_selected(&app.gfx, rd, r.x + 22.0, y, r.w - 22.0, t.fg, &app.theme, self.selected_in(id, i));
                         y += rd.h + 6.0;
                     }
                     for d in diffs {
@@ -1270,6 +1372,10 @@ impl Agents {
                 app.gfx.text(&label, R::new(r.x + 24.0, r.y, r.w - 24.0, 26.0), Font::Ui13, t.fg_muted, Align::Left);
             }
             AgentEntry::Message { .. } => lay(self, app, r.x + 8.0, r.y, r.w - 16.0, t.fg_muted),
+        }
+        for (b, h) in copies {
+            app.gfx.fill_round(b, 4.0, t.elev);
+            app.ui_icon_button(b.x, b.y, icons::COPY, h, true);
         }
     }
 
@@ -1875,6 +1981,45 @@ fn tool_details(command: Option<&str>, output: Option<&str>) -> String {
     parts.join("\n\n")
 }
 
+/// Where the rendered text of an entry is painted in its rectangle `r`, and its width; `lw` is
+/// the width it was laid out for.
+fn text_origin(e: &AgentEntry, r: R, lw: f32, expanded: bool) -> Option<(f32, f32, f32)> {
+    Some(match e {
+        AgentEntry::User { .. } => (r.r() - lw - 12.0, r.y + 10.0, lw),
+        AgentEntry::Agent { .. } => (r.x, r.y, r.w),
+        AgentEntry::Thought { .. } if expanded => (r.x + 22.0, r.y + 26.0, r.w - 22.0),
+        AgentEntry::Tool { .. } if expanded => (r.x + 22.0, r.y + 28.0, r.w - 22.0),
+        AgentEntry::Plan { .. } => (r.x + 4.0, r.y + 28.0, r.w - 4.0),
+        AgentEntry::Permission { .. } | AgentEntry::Question { .. } => (r.x + 12.0, r.y + 10.0, r.w - 24.0),
+        AgentEntry::Error { .. } => (r.x + 22.0, r.y, r.w - 24.0),
+        AgentEntry::Message { .. } => (r.x + 8.0, r.y, r.w - 16.0),
+        _ => return None,
+    })
+}
+
+/// Code blocks that name their language get its colours.
+fn highlight(r: &mut md::Rendered) {
+    for b in r.blocks.iter_mut().filter(|b| b.kind == md::Kind::Code && !b.marker.is_empty() && b.text.len() < 20_000) {
+        let ext = match b.marker.to_ascii_lowercase().as_str() {
+            "python" | "python3" => "py".to_string(),
+            "javascript" => "js".into(),
+            "typescript" => "ts".into(),
+            "rust" => "rs".into(),
+            "bash" | "shell" | "console" | "zsh" => "sh".into(),
+            "powershell" => "ps1".into(),
+            "csharp" | "c#" => "cs".into(),
+            "c++" => "cpp".into(),
+            "kotlin" => "kt".into(),
+            "ruby" => "rb".into(),
+            "markdown" => "md".into(),
+            "golang" => "go".into(),
+            other => other.to_string(),
+        };
+        let lang = crate::model::highlight::languages().detect(std::path::Path::new(&format!("x.{ext}")), None);
+        b.syntax = crate::model::highlight::utf16_spans(&lang, &b.text);
+    }
+}
+
 /// What the agent asks for, with the whole command: the user approves all of it.
 fn permission_text(title: &str, command: Option<&str>) -> String {
     match command.filter(|c| !c.trim().is_empty()) {
@@ -2113,6 +2258,7 @@ impl Panel for Agents {
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         let Some(tg) = self.target_of(id) else { return };
         app.focus = Focus::Panel(Tool::Agents);
+        self.selecting_stream = false;
         self.selecting = clicks == 1 && matches!(tg, Target::HomeInput | Target::SessionInput);
         if !matches!(tg, Target::Complete(_) | Target::CompleteArea) {
             self.comp = None;
@@ -2225,14 +2371,58 @@ impl Panel for Agents {
                 if let Some(t) = task
                     && let Some(s) = self.sessions.get(&t)
                 {
-                    for (i, r, _) in &s.rects {
-                        if r.contains(x, y)
-                            && let Some((_, _, _, rd)) = s.layouts.get(i)
-                            && let Some(url) = md::link_at(rd, r.x, r.y, x, y)
+                    for (i, ox, oy) in &s.origins {
+                        if let Some((_, _, _, rd)) = s.layouts.get(i)
+                            && let Some(url) = md::link_at(rd, *ox, *oy, x, y)
                         {
                             super::update::open_url(&url);
+                            return;
                         }
                     }
+                    // Text is selected as in an editor: drag, double click for a word, triple
+                    // for a paragraph, Shift to extend.
+                    let p = self.stream_pos(&t, x, y);
+                    let extend = super::input::mods().shift;
+                    let s = self.session(&t);
+                    s.sel = match (p, s.sel) {
+                        (Some(p), Some((from, _))) if extend => Some((from, p)),
+                        (Some(p), _) if clicks >= 2 => s.layouts.get(&p.0).map(|l| md::expand(&l.3, p.1, clicks >= 3)).map(|(a, b)| ((p.0, a), (p.0, b))),
+                        (p, _) => p.map(|p| (p, p)),
+                    };
+                    self.selecting_stream = clicks == 1;
+                }
+            }
+            Target::CopyCode(text) => {
+                super::sys::clipboard_set(app.hwnd, &text);
+                app.flash("Copied");
+            }
+            Target::ToLatest => {
+                if let Some(t) = task {
+                    self.session(&t).follow = true;
+                }
+            }
+            Target::QueueNow(q) => {
+                if let (Some(t), Some(h)) = (task, self.hub(app)) {
+                    h.send_now(&t, &q);
+                }
+            }
+            Target::QueueDrop(q) => {
+                if let (Some(t), Some(h)) = (task, self.hub(app)) {
+                    h.unqueue(&t, &q);
+                }
+            }
+            Target::QueueEdit(q) => {
+                if let (Some(t), Some(h)) = (task, self.hub(app))
+                    && let Some(p) = h.unqueue(&t, &q)
+                {
+                    // Back into the composer, before what is being written.
+                    let images = self.pictures.entry(format!("agent:{t}")).or_default();
+                    images.splice(0..0, p.images);
+                    self.attachments.extend(p.files.into_iter().map(|f| f.0));
+                    let f = &mut self.session(&t).input;
+                    let draft = std::mem::take(&mut f.text);
+                    f.set(if draft.trim().is_empty() { p.text } else { format!("{}\n{draft}", p.text) });
+                    self.field = Some(t);
                 }
             }
             Target::Row(t) => open_page(app, format!("agent:{t}")),
@@ -2337,8 +2527,13 @@ impl Panel for Agents {
                         })
                     })
                 });
+                let selected = self.selected_text(&t);
                 if let Some(text) = text {
-                    let items = vec![self.pick("Copy Message", Pick::CopyMessage(text)).icon(icons::COPY)];
+                    let mut items = Vec::new();
+                    if let Some(s) = selected {
+                        items.push(self.pick("Copy", Pick::CopyMessage(s)).icon(icons::COPY).key("Ctrl+C"));
+                    }
+                    items.push(self.pick("Copy Message", Pick::CopyMessage(text)));
                     app.open_menu(items, x, y);
                 }
             }
@@ -2569,6 +2764,25 @@ impl Panel for Agents {
                 _ => {}
             }
         }
+        if m.ctrl && !m.alt && (key == VK_C || key == VK_INSERT)
+            && let Some(t) = &task
+            && { let f = self.field_mut(&task); f.caret == f.anchor }
+            && let Some(text) = self.selected_text(t)
+        {
+            super::sys::clipboard_set(app.hwnd, &text);
+            return true;
+        }
+        // The most recently queued message comes back for editing.
+        if key == VK_UP && m.alt && !m.ctrl
+            && let Some(t) = &task
+            && self.session(t).input.caret == 0
+            && let Some(q) = self.hub.as_ref().and_then(|h| h.store.lock().task(t).and_then(|v| v.task.queue.last().map(|q| q.id.clone())))
+        {
+            self.targets.push(Target::QueueEdit(q));
+            let i = DYN + self.targets.len() as u32 - 1;
+            self.click(app, i, 0.0, 0.0, 1);
+            return true;
+        }
         if key == VK_RETURN && !m.shift && !m.ctrl && !m.alt {
             match &task {
                 Some(t) => self.send(app, t),
@@ -2629,6 +2843,20 @@ impl Panel for Agents {
     }
 
     fn drag(&mut self, app: &mut App, x: f32, y: f32) {
+        if self.selecting_stream && let Some(t) = Self::task_of(app) {
+            let p = self.stream_pos(&t, x, y);
+            let s = self.session(&t);
+            // Past the edge the conversation scrolls along.
+            let (top, bottom) = (s.stream_r.y, s.stream_r.b());
+            if y < top || y > bottom {
+                s.follow = false;
+                s.scroll += if y < top { (y - top).max(-60.0) } else { (y - bottom).min(60.0) };
+            }
+            if let (Some(p), Some(sel)) = (p, s.sel.as_mut()) {
+                sel.1 = p;
+            }
+            return;
+        }
         if !self.selecting || app.agent_page().is_none() {
             return;
         }
@@ -2682,7 +2910,7 @@ impl Panel for Agents {
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-        matches!(self.target_of(id), Some(Target::HomeInput | Target::SessionInput | Target::SwarmInput))
+        matches!(self.target_of(id), Some(Target::Stream | Target::HomeInput | Target::SessionInput | Target::SwarmInput))
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

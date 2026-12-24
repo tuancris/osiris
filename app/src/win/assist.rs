@@ -227,14 +227,7 @@ impl App {
         // Signatures get the colours of the file they come from.
         if let Some(lang) = self.docs.get(self.active).map(|d| d.lang.clone()).filter(|_| markdown) {
             for b in r.blocks.iter_mut().filter(|b| b.kind == Kind::Code && b.text.len() < 20_000) {
-                let rope = ropey::Rope::from_str(&b.text);
-                for (i, spans) in Highlights::compute(&lang, &rope, 0).lines.iter().enumerate() {
-                    let base = rope.line_to_char(i);
-                    for s in spans {
-                        let (a, z) = (rope.char_to_utf16_cu(base + s.start as usize), rope.char_to_utf16_cu(base + s.end as usize));
-                        b.syntax.push((a as u32, (z - a) as u32, s.kind));
-                    }
-                }
+                b.syntax = crate::model::highlight::utf16_spans(&lang, &b.text);
             }
         }
         r

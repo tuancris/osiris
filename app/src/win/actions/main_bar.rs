@@ -185,8 +185,8 @@ impl App {
             "analyze.inspectCode" => (T(Tool::InspectionResults), ""),
             "analyze.locateDuplicates" => (T(Tool::Duplicates), ""),
             "refactor.rename" => (C(c), "Shift+F6"),
-            "refactor.move" => (single("project.move"), ""),
-            "project.copyElement" => (single("project.duplicate"), ""),
+            "refactor.move" => (single("project.move"), "F6"),
+            "project.copyElement" => (single("project.duplicate"), "F5"),
             "build.buildProject" if project => (C(c), "Ctrl+F9"),
             "build.buildModule" if project => (
                 Action::SinglePath(
@@ -255,6 +255,7 @@ impl App {
             "code.collapseBlock" => (C("fold.collapse"), ""),
             _ if c.starts_with("macro.") => (C(c),""),
             "run.runContext"|"run.debugContext" if path.is_some() => (C(c),""),
+            "run.rerunFailed" if self.bottom_tool == Some(Tool::Run) && self.has_tests() => (C("output.testFailed"),""),
             "debug.showExecutionPoint"|"debug.viewBreakpoints"|"debug.toggleBreakpointEnabled"|"find.highlightUsages"|"code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap" => (C(c),""),
             "github.actions.show"=>(T(Tool::GitHubActions),""),
             "run.coverage"|"run.profile" if project => (C(c),""),

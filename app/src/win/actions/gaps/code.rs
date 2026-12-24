@@ -77,7 +77,7 @@ pub fn run(a: &mut App, c: &'static str) {
                 }
             }
         }
-        "refactor.safeDelete" => check_delete(a, false),
+        "refactor.safeDelete" => check_delete(a),
         _ => a.flash("Select a source file"),
     }
 }
@@ -252,21 +252,13 @@ fn references(
     Ok(None)
 }
 
-pub(super) fn check_delete(a: &mut App, tree: bool) {
+fn check_delete(a: &mut App) {
     let Some(root) = a.project.clone() else {
         a.flash("Open a project to check references");
         return;
     };
     let mut editor = None;
-    let (paths, names) = if tree {
-        let paths = tree_paths(a);
-        if paths.is_empty() || paths.iter().any(|p| p == &root || !p.starts_with(&root)) {
-            a.flash("Select files inside the project");
-            return;
-        }
-        let names = paths.iter().filter_map(|p| p.file_stem()?.to_str().map(regex::escape)).collect::<Vec<_>>();
-        (paths, names)
-    } else {
+    let names = {
         let Some(d) = a.doc().map(|d| &d.doc) else { return };
         let Some(p) = d.path.clone() else { return };
         let s = d.selected_text();
@@ -280,7 +272,7 @@ pub(super) fn check_delete(a: &mut App, tree: bool) {
         };
         let name = regex::escape(&cap[1]);
         editor = Some((p, d.selection(), d.rope.clone()));
-        (vec![], vec![name])
+        vec![name]
     };
     if names.is_empty() {
         return;
@@ -305,7 +297,7 @@ pub(super) fn check_delete(a: &mut App, tree: bool) {
         .collect::<Vec<_>>();
     a.flash("Checking project references...");
     spawn(a, move || {
-        let result = references(&root, &paths, &open, &re);
+        let result = references(&root, &[], &open, &re);
         Box::new(move |a| {
             if a.project.as_ref() != Some(&root) {
                 return;
@@ -333,10 +325,6 @@ pub(super) fn check_delete(a: &mut App, tree: bool) {
                                 }
                             },
                         )))
-                    } else if tree_paths(a) == paths {
-                        a.confirm_tree_delete()
-                    } else {
-                        a.flash("Selection changed. Check again")
                     }
                 }
             }

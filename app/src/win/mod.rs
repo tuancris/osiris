@@ -8,6 +8,10 @@ mod assist;
 mod breakpoints;
 mod usages;
 mod local_history;
+mod file_ops;
+mod file_refs;
+mod new_item;
+mod trash;
 mod chrome;
 mod console_sel;
 mod console_view;
@@ -15,6 +19,7 @@ mod debug_view;
 mod debug_dialogs;
 mod expr;
 mod run_view;
+mod test_view;
 mod project_view;
 mod tool_chrome;
 mod hover;
@@ -77,7 +82,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -768,6 +773,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::FindReplace) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
                     Some(Hit::View(id)) => viewers::cursor(a, id),
                     Some(Hit::WebLink(_) | Hit::ConsoleLink(_)) | Some(Hit::Page(_)) => IDC_HAND,
+                    Some(Hit::Panel(app::Tool::DatabaseOutput, id)) if panels::database::resizing(a, id, x, y) => IDC_SIZEWE,
                     Some(Hit::Panel(t, id)) => {
                         if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
                     }
@@ -786,7 +792,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::Dialog(id)) => {
                         if a.dialog.as_ref().is_some_and(|d| d.text_cursor(id)) { IDC_IBEAM } else { IDC_ARROW }
                     }
-                    Some(Hit::SplitProject) | Some(Hit::SplitRight) | Some(Hit::Dbg(debug_view::SPLIT)) => IDC_SIZEWE,
+                    Some(Hit::SplitProject) | Some(Hit::SplitRight) | Some(Hit::Dbg(debug_view::SPLIT)) | Some(Hit::Test(test_view::SPLIT)) => IDC_SIZEWE,
                     Some(Hit::Dbg(debug_view::EVAL | debug_view::EDIT | debug_view::REPL)) => IDC_IBEAM,
                     Some(Hit::SplitBottom) => IDC_SIZENS,
                     _ => IDC_ARROW,
@@ -984,7 +990,14 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     let len = DragQueryFileW(drop, i, Some(&mut buf));
                     paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
                 }
+                let mut at = POINT::default();
+                let inside = DragQueryPoint(drop, &mut at).as_bool();
                 DragFinish(drop);
+                // Over the Project view files are copied into the folder under the pointer.
+                if inside && with_app(|a| { let s = a.gfx.dpi / 96.0; a.drop_on_tree(&paths, at.x as f32 / s, at.y as f32 / s) }) == Some(true) {
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
                 open_paths(hwnd, paths);
                 LRESULT(0)
             }

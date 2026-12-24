@@ -39,7 +39,7 @@ pub struct Block {
     /// Left indent of the text (lists, quotes, code padding).
     pub indent: f32,
     pub h: f32,
-    /// "•" or "3." for list items.
+    /// "•" or "3." for list items, the language of a code block.
     pub marker: String,
     /// Ranges (UTF-16) of inline code, to tint.
     pub code: Vec<(u32, u32)>,
@@ -231,6 +231,7 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
         if t.starts_with("```") || t.starts_with("~~~") {
             flush(&mut para, &mut out);
             let fence = &t[..3];
+            let lang = t.trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or_default().to_string();
             let mut code = String::new();
             for l in lines.by_ref() {
                 if l.trim_start().starts_with(fence) {
@@ -239,7 +240,7 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
                 code.push_str(l);
                 code.push('\n');
             }
-            out.push((Kind::Code, code.trim_end_matches('\n').to_string(), String::new()));
+            out.push((Kind::Code, code.trim_end_matches('\n').to_string(), lang));
             continue;
         }
         if t.starts_with('|') {
@@ -529,10 +530,136 @@ fn tint(gfx: &Gfx, l: &IDWriteTextLayout, code: &[(u32, u32)], links: &[(u32, u3
 
 /// Paints `r` at (`x`, `y`). Returns the height painted.
 pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme: &crate::theme::Theme) -> f32 {
+    paint_selected(gfx, r, x, y, width, fg, theme, None)
+}
+
+/// A place in a rendered text: block and UTF-16 offset. Tables are selected as a whole.
+pub type Pos = (usize, u32);
+
+fn gap(r: &Rendered, i: usize) -> f32 {
+    match i {
+        0 => 0.0,
+        _ if r.blocks[i].kind == Kind::Bullet && r.blocks[i - 1].kind == Kind::Bullet => 2.0,
+        _ => GAP,
+    }
+}
+
+fn pad(b: &Block) -> f32 {
+    if b.kind == Kind::Code { 8.0 } else { 0.0 }
+}
+
+fn len16(s: &str) -> u32 {
+    s.encode_utf16().count() as u32
+}
+
+/// The end of the text.
+pub fn end(r: &Rendered) -> Pos {
+    r.blocks.last().map_or((0, 0), |b| (r.blocks.len() - 1, len16(&b.text)))
+}
+
+/// The position nearest to (`px`, `py`) when `r` is painted at (`x`, `y`).
+pub fn position_at(r: &Rendered, x: f32, y: f32, px: f32, py: f32) -> Pos {
     let mut cy = y;
     for (i, b) in r.blocks.iter().enumerate() {
-        if i > 0 {
-            cy += if b.kind == Kind::Bullet && r.blocks[i - 1].kind == Kind::Bullet { 2.0 } else { GAP };
+        cy += gap(r, i);
+        if py < cy {
+            return (i, 0);
+        }
+        if py < cy + b.h {
+            let Some(l) = &b.layout else { return (i, if py < cy + b.h / 2.0 { 0 } else { len16(&b.text) }) };
+            unsafe {
+                let mut trailing = windows::core::BOOL(0);
+                let mut inside = windows::core::BOOL(0);
+                let mut m = DWRITE_HIT_TEST_METRICS::default();
+                let _ = l.HitTestPoint(px - x - b.indent, py - cy - pad(b), &mut trailing, &mut inside, &mut m);
+                return (i, m.textPosition + if trailing.as_bool() { m.length } else { 0 });
+            }
+        }
+        cy += b.h;
+    }
+    end(r)
+}
+
+/// The word (or, with `block`, the whole block) around `p`.
+pub fn expand(r: &Rendered, p: Pos, block: bool) -> (Pos, Pos) {
+    let Some(b) = r.blocks.get(p.0) else { return (p, p) };
+    let t = wide(&b.text);
+    if block || b.layout.is_none() {
+        return ((p.0, 0), (p.0, t.len() as u32));
+    }
+    let word = |u: u16| char::from_u32(u as u32).is_some_and(|c| c.is_alphanumeric() || c == '_' || ('\u{300}'..='\u{36f}').contains(&c));
+    let (mut s, mut e) = (p.1 as usize, p.1 as usize);
+    while s > 0 && t.get(s - 1).is_some_and(|&u| word(u)) {
+        s -= 1;
+    }
+    while t.get(e).is_some_and(|&u| word(u)) {
+        e += 1;
+    }
+    ((p.0, s as u32), (p.0, e as u32))
+}
+
+/// The selected text, blocks on their own lines.
+pub fn text_between(r: &Rendered, from: Pos, to: Pos) -> String {
+    let mut out = Vec::new();
+    for (i, b) in r.blocks.iter().enumerate().take(to.0 + 1).skip(from.0) {
+        let t = wide(&b.text);
+        let s = if i == from.0 { from.1 as usize } else { 0 }.min(t.len());
+        let e = if i == to.0 { to.1 as usize } else { t.len() }.min(t.len());
+        let part = String::from_utf16_lossy(&t[s..e.max(s)]);
+        out.push(if b.kind == Kind::Bullet && s == 0 && e > 0 { format!("{} {part}", b.marker) } else { part });
+    }
+    out.join("\n")
+}
+
+/// Boxes and texts of the code blocks when `r` is painted at (`x`, `y`).
+pub fn code_boxes(r: &Rendered, x: f32, y: f32, width: f32) -> Vec<(crate::win::gfx::R, String)> {
+    let mut cy = y;
+    let mut out = Vec::new();
+    for (i, b) in r.blocks.iter().enumerate() {
+        cy += gap(r, i);
+        if b.kind == Kind::Code {
+            out.push((crate::win::gfx::R::new(x, cy, width, b.h), b.text.clone()));
+        }
+        cy += b.h;
+    }
+    out
+}
+
+fn paint_selection(gfx: &Gfx, b: &Block, i: usize, x: f32, y: f32, width: f32, (from, to): (Pos, Pos), color: u32) {
+    if i < from.0 || i > to.0 {
+        return;
+    }
+    let Some(l) = &b.layout else {
+        if b.kind == Kind::Table && from != to {
+            gfx.fill(crate::win::gfx::R::new(x, y, width, b.h), color);
+        }
+        return;
+    };
+    let s = if i == from.0 { from.1 } else { 0 };
+    let e = if i == to.0 { to.1 } else { len16(&b.text) };
+    if e <= s {
+        return;
+    }
+    unsafe {
+        let mut n = 0;
+        let _ = l.HitTestTextRange(s, e - s, x + b.indent, y + pad(b), None, &mut n);
+        let mut rects = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+        if n > 0 && l.HitTestTextRange(s, e - s, x + b.indent, y + pad(b), Some(&mut rects), &mut n).is_ok() {
+            for m in rects {
+                gfx.fill(crate::win::gfx::R::new(m.left, m.top, m.width.max(3.0), m.height), color);
+            }
+        }
+    }
+}
+
+/// `paint` with the selection behind the text.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_selected(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme: &crate::theme::Theme, sel: Option<(Pos, Pos)>) -> f32 {
+    let mut cy = y;
+    for (i, b) in r.blocks.iter().enumerate() {
+        cy += gap(r, i);
+        if b.kind != Kind::Code && let Some(s) = sel {
+            paint_selection(gfx, b, i, x, cy, width, s, theme.selection);
         }
         match b.kind {
             Kind::Rule => {
@@ -543,7 +670,7 @@ pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme
                     let w = tb.cols.iter().sum::<f32>();
                     let mut ry = cy;
                     for (k, (h, row)) in tb.rows.iter().enumerate() {
-                        if k == 0 {
+                        if k == 0 && sel.is_none() {
                             gfx.fill(crate::win::gfx::R::new(x, ry, w, *h), theme.elev);
                         }
                         let mut cx = x;
@@ -565,6 +692,9 @@ pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme
             Kind::Code => {
                 gfx.fill_round(crate::win::gfx::R::new(x, cy, width, b.h), 6.0, theme.elev);
                 gfx.stroke_round(crate::win::gfx::R::new(x, cy, width, b.h), 6.0, theme.border, 1.0);
+                if let Some(s) = sel {
+                    paint_selection(gfx, b, i, x, cy, width, s, theme.selection);
+                }
                 if let Some(l) = &b.layout {
                     for &(a, n, k) in &b.syntax {
                         gfx.color_range(l, a, n, theme.syntax(k));
@@ -687,7 +817,7 @@ mod tests {
         );
         assert_eq!(b[1].1, "Some text wrapped.");
         assert_eq!(b[4].2, "1.");
-        assert_eq!(b[5].1, "fn main() {}");
+        assert_eq!((b[5].1.as_str(), b[5].2.as_str()), ("fn main() {}", "rust"));
         let cells: Vec<Vec<String>> = table_cells(&b[8].1).into_iter().map(|r| r.into_iter().map(|c| c.text).collect()).collect();
         assert_eq!(cells, [["a", "b"], ["1", "22"]]);
         assert_eq!(table_cells("| `a\\|b` | |")[0][0].text, "a|b");

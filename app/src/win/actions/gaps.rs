@@ -133,9 +133,9 @@ pub(crate) fn target(a: &App) -> Target {
         _ => Target::None,
     }
 }
-pub(super) fn safe_tree(a:&mut App){code::check_delete(a,true)}
+pub(super) fn safe_tree(a:&mut App){let paths=a.tree_files();a.delete_files(paths,true)}
 fn tree_paths(a: &App) -> Vec<PathBuf> {
-    a.rows.get(a.tree_range()).unwrap_or_default().iter().map(|r| r.path.clone()).collect()
+    a.selected_paths()
 }
 /// The folder a paste goes to: the selected folder, or the selected file's.
 fn tree_dest(a: &App) -> Option<PathBuf> {
@@ -301,6 +301,10 @@ pub(crate) fn spawn(a: &App, work: impl FnOnce() -> Job + Send + 'static) {
         notify();
     });
 }
+#[cfg(test)]
+pub(crate) fn busy() -> bool {
+    with(|s| !s.jobs.is_empty())
+}
 /// Applies finished background work (called from `poll_panels`).
 pub fn poll(a: &mut App) {
     let jobs = with(|s| std::mem::take(&mut s.jobs));
@@ -336,6 +340,37 @@ pub(crate) fn set_global(a: &mut App, key: &str, value: serde_json::Value, apply
 
 // ------------------------------------------------------------------ Edit menu on other widgets
 
+/// Ctrl+V in the Project view when no files were copied: IDEA pastes text as a new file.
+pub(super) fn paste_text(a: &mut App, dest: PathBuf) {
+    if let Some(text) = sys::clipboard_get(a.hwnd).filter(|t| !t.is_empty()) {
+        
+        a.open_dialog(Box::new(InputDialog::new(
+            "Paste as New File",
+            "File name:",
+            "pasted.txt",
+            move |a, name| {
+                let name = name.trim();
+                if !project_menu::valid_name(name) {
+                    a.flash("Invalid name");
+                    return;
+                }
+                let f = dest.join(name);
+                match std::fs::File::create_new(&f).and_then(|mut file| {
+                    use std::io::Write;
+                    file.write_all(text.as_bytes())
+                }) {
+                    Ok(()) => {
+                        a.refresh_tree_keep();
+                        a.open_file(&f)
+                    }
+                    Err(e) => a.flash(e.to_string()),
+                }
+            },
+        )));
+    } else {
+        a.flash("Nothing to paste");
+    }
+}
 /// Cut, Copy, Paste and Select All on the Project view or console. `true` when handled.
 pub fn edit(a: &mut App, op: &str) -> bool {
     match target(a) {
@@ -348,36 +383,7 @@ pub fn edit(a: &mut App, op: &str) -> bool {
                 }
                 "paste" => {
                     let Some(dest) = tree_dest(a) else { return true };
-                    if a.tree_clipboard.is_some() {
-                        a.project_command("project.paste", dest);
-                    } else if let Some(text) = sys::clipboard_get(a.hwnd).filter(|t| !t.is_empty()) {
-                        // IDEA pastes clipboard text into the Project view as a new file.
-                        a.open_dialog(Box::new(InputDialog::new(
-                            "Paste as New File",
-                            "File name:",
-                            "pasted.txt",
-                            move |a, name| {
-                                let name = name.trim();
-                                if !project_menu::valid_name(name) {
-                                    a.flash("Invalid name");
-                                    return;
-                                }
-                                let f = dest.join(name);
-                                match std::fs::File::create_new(&f).and_then(|mut file| {
-                                    use std::io::Write;
-                                    file.write_all(text.as_bytes())
-                                }) {
-                                    Ok(()) => {
-                                        a.refresh_tree_keep();
-                                        a.open_file(&f)
-                                    }
-                                    Err(e) => a.flash(e.to_string()),
-                                }
-                            },
-                        )));
-                    } else {
-                        a.flash("Nothing to paste");
-                    }
+                    a.project_command("project.paste", dest);
                 }
                 "selectAll" if !a.rows.is_empty() => {
                     a.tree_anchor = Some(0);

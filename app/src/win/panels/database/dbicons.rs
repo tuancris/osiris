@@ -84,3 +84,10 @@ pub fn vendor(driver: DbDriver, vendor: &str) -> Icon {
 }
 
 pub const CONSOLES: Icon = icon!("consoles", light_only);
+pub const SORT: Icon = icon!("sort", light_only);
+pub const EXPORT: Icon =
+    Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/export.svg")), dark: None };
+pub const UNDO: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/general/undo.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/general/undo_dark.svg"))),
+};
