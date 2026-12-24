@@ -332,8 +332,9 @@ impl App {
     pub fn project_command(&mut self, c: &'static str, p: PathBuf) {
         self.dispatch_project(c,p,false)
     }
-    pub(super) fn dispatch_project(&mut self,c:&'static str,mut p:PathBuf,single:bool){
-        let Some(root) = self.project.clone() else { return };
+    pub(in crate::win) fn dispatch_project(&mut self,c:&'static str,mut p:PathBuf,single:bool){
+        // Opening a file elsewhere needs no project.
+        let Some(root) = self.project.clone().or_else(|| (c == "project.associated").then(|| p.clone())) else { return };
         let label = if matches!(c, "project.tint" | "project.mark") {
             let s = p.file_name().unwrap().to_string_lossy().into_owned();
             p.pop();
