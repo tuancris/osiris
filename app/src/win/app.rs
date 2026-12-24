@@ -36,6 +36,7 @@ impl OpenDoc {
     pub fn tab_title(&self, app: &App) -> String {
         match &self.page {
             Some(p) if super::whatsnew::is_page(p) => super::whatsnew::tab_title(p),
+            Some(p) if super::panels::database::is_page(p) => super::panels::database::page_title(p),
             Some(p) => super::agents::tab_title(app, p),
             None => self.doc.title(),
         }
@@ -800,7 +801,7 @@ impl App {
     }
 
     pub fn close_tab(&mut self, i: usize) {
-        if i >= self.docs.len() {
+        if i >= self.docs.len() || !super::panels::database::closing(self, i) {
             return;
         }
         if self.docs[i].doc.dirty() && self.docs[i].doc.path.is_some() {

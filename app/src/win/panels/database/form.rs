@@ -1370,20 +1370,28 @@ mod tests {
                 db.execute(&s.id, &sql, 500, &cancel).await.unwrap();
                 let page = || db.table_page(&s.id, schema, &table, None, &[], 0, 10, &cancel);
                 let empty = page().await.unwrap();
-                let insert = insert_row(&empty.result, r#"{"id":42,"note":null}"#).unwrap();
-                db.apply_edits(&s.id, schema, &table, &[insert]).await.unwrap();
+                let edits = |page: ide_db::TablePage, change: &dyn Fn(&mut data::Page)| {
+                    let mut p = data::Page::table(page, 0);
+                    change(&mut p);
+                    p.row_edits().unwrap()
+                };
+                let insert = edits(empty, &|p| {
+                    let row = p.add_row();
+                    p.set(row, 0, Some("42".into()));
+                    p.set(row, 1, None);
+                });
+                db.apply_edits(&s.id, schema, &table, &insert).await.unwrap();
                 let before = page().await.unwrap();
-                let keys = vec!["id".to_owned()];
-                let stale_delete = delete_row(&before.result, &keys, 0).unwrap();
-                let update = cell_update(&before.result, &keys, 0, 1, Some("O'Brien".into())).unwrap();
-                db.apply_edits(&s.id, schema, &table, std::slice::from_ref(&update)).await.unwrap();
+                let stale_delete = edits(before.clone(), &|p| p.delete_rows(&[0]));
+                let update = edits(before, &|p| p.set(0, 1, Some("O'Brien".into())));
+                db.apply_edits(&s.id, schema, &table, &update).await.unwrap();
                 for stale in [update, stale_delete] {
-                    assert!(db.apply_edits(&s.id, schema, &table, &[stale]).await.is_err());
+                    assert!(db.apply_edits(&s.id, schema, &table, &stale).await.is_err());
                 }
                 let after = page().await.unwrap();
                 assert_eq!(after.result.rows[0][1].as_deref(), Some("O'Brien"));
-                let delete = delete_row(&after.result, &keys, 0).unwrap();
-                db.apply_edits(&s.id, schema, &table, &[delete]).await.unwrap();
+                let delete = edits(after, &|p| p.delete_rows(&[0]));
+                db.apply_edits(&s.id, schema, &table, &delete).await.unwrap();
                 assert!(page().await.unwrap().result.rows.is_empty());
                 db.execute(&s.id, &format!("DROP TABLE {table}"), 500, &cancel).await.unwrap();
                 eprintln!("{label} insert/update/stale update/stale delete/delete passed");

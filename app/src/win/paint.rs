@@ -587,6 +587,10 @@ impl App {
             self.gfx.unclip();
         }
         body.y+=TABS_H+1.;body.h-=TABS_H+1.+RADIUS/2.;
+        if let Some(page) = self.agent_page().filter(|p| super::panels::database::is_page(p)) {
+            super::panels::database::paint_page(self, &page, body);
+            return;
+        }
         if let Some(page) = self.agent_page() {
             // Agent pages take the keyboard while their tab is the active one.
             if self.focus == Focus::Editor {
@@ -695,7 +699,7 @@ impl App {
             if i == self.active { shown = Some((tr.x, tr.r())); }
             let selected = i == self.active || group.is_some_and(|g|self.selected_tabs.get(&g)==self.docs[i].doc.path.as_ref());
             if selected {
-                let focused = (self.focus == Focus::Editor || self.docs[i].page.is_some() && self.focus == Focus::Panel(Tool::Agents)) && self.active_window;
+                let focused = (self.focus == Focus::Editor || self.docs[i].page.as_deref().is_some_and(|p| self.focus == Focus::Panel(if super::panels::database::is_page(p) { Tool::DatabaseOutput } else { Tool::Agents }))) && self.active_window;
                 let (bg, edge) = match (focused, t.dark) {
                     (true, false) => (t.tab_selected, 0xa7c5ffff),
                     (true, true) => (t.tab_selected, 0x2e4d89ff),
@@ -713,6 +717,7 @@ impl App {
             if self.docs[i].pinned {self.gfx.ellipse(tr.x+4.,tr.y+5.,2.5,t.accent);}
             let ic = match &self.docs[i].page {
                 Some(p) if super::whatsnew::is_page(p) => icons::INFO,
+                Some(p) if super::panels::database::is_page(p) => super::panels::database::page_icon(),
                 Some(p) => super::agents::tab_icon(p),
                 None => self.docs[i].doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),
             };
