@@ -84,8 +84,7 @@ impl App {
         let excluded = self.excluded_dirs();
         let Some(p) = self.popup.take_if(|p| p.tab == TEXT && !p.query.trim().is_empty()) else { return };
         let q = Query { excluded, ..p.text_query() };
-        self.panel::<super::super::panels::Nav, _>(Tool::Find, |n, _| n.preset(q));
-        self.show_tool(Tool::Find);
+        super::super::navwin::find::show(self, q, None);
     }
 
     pub(crate) fn click_search_option(&mut self, id: u8) {

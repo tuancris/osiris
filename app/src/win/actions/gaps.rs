@@ -47,7 +47,6 @@ const IDS: &[&str] = &[
     "find.structural",
     "find.replaceStructural",
     "editor.toggleColumnSelection",
-    "navigate.toggleBookmarkWithMnemonic",
     "view.toggleCompactMode",
     "view.togglePresentationAssistant",
     "toolbar.customize",
@@ -79,7 +78,6 @@ pub(super) fn key(c: &str) -> Option<&'static str> {
         "code.smartTypeCompletion" => "Ctrl+Shift+Space",
         "code.generate" => "Alt+Insert",
         "refactor.safeDelete" => "Alt+Delete",
-        "navigate.toggleBookmarkWithMnemonic" => "Ctrl+F11",
         "editor.toggleColumnSelection" => "Alt+Shift+Insert",
         "localHistory.recentChanges" => "Alt+Shift+C",
         _ => return None,
@@ -106,7 +104,6 @@ pub fn shortcut(a: &mut App, vk: u16, ctrl: bool, shift: bool, alt: bool) -> Opt
         (false, false, true, VK_DELETE) if editor || a.focus == Focus::Tree => "refactor.safeDelete",
         (true, true, true, VK_DOWN) if editor => "vcs.nextChange",
         (true, true, true, VK_UP) if editor => "vcs.prevChange",
-        (true, false, false, VK_F11) if editor => "navigate.toggleBookmarkWithMnemonic",
         (false, true, true, VK_INSERT) => "editor.toggleColumnSelection",
         (false, true, true, VK_C) if a.project.is_some() => "localHistory.recentChanges",
         _ => return None,
@@ -524,7 +521,6 @@ fn run(a: &mut App, c: &'static str) {
             let x = (a.width - 300.0).max(10.0);
             a.open_menu(items, x, 40.0);
         }
-        "navigate.toggleBookmarkWithMnemonic" => mnemonic_dialog(a),
         "localHistory.recentChanges" => recent_changes(a),
         "localHistory.showSelectionHistory" => super::super::local_history::open_selection(a),
         "editor.copyReference" => {
@@ -600,42 +596,12 @@ pub fn mnemonics(a: &App) -> std::collections::BTreeMap<char, (PathBuf, usize)> 
 pub fn mnemonic_at(a: &App, p: &Path, line: usize) -> Option<char> {
     mnemonics(a).into_iter().find(|(_, (q, l))| q == p && *l == line).map(|(c, _)| c)
 }
-fn save_mnemonics(a: &mut App, map: &std::collections::BTreeMap<char, (PathBuf, usize)>) {
+pub(crate) fn save_mnemonics(a: &mut App, map: &std::collections::BTreeMap<char, (PathBuf, usize)>) {
     if let Some(root) = &a.project
         && let Ok(s) = serde_json::to_string(map)
     {
         crate::state::set(&mnemonic_key(root), &s)
     }
-}
-fn mnemonic_dialog(a: &mut App) {
-    let Some(d) = a.doc() else { return };
-    let Some(p) = d.doc.path.clone() else { return };
-    let line = d.doc.line_col(d.doc.caret).0;
-    let current = mnemonic_at(a, &p, line).map(String::from).unwrap_or_default();
-    a.open_dialog(Box::new(InputDialog::new(
-        "Bookmark Mnemonic",
-        "Digit or letter (empty removes; Ctrl+digit jumps to a numbered one):",
-        &current,
-        move |a, v| {
-            let v = v.trim().to_uppercase();
-            let mut map = mnemonics(a);
-            map.retain(|_, (q, l)| !(*q == p && *l == line));
-            match v.chars().next() {
-                None => a.flash("Mnemonic removed"),
-                Some(ch) if v.chars().count() == 1 && ch.is_ascii_alphanumeric() => {
-                    map.insert(ch, (p.clone(), line));
-                    a.ide.bookmarks.entry(p.clone()).or_default().insert(line);
-                    persist_bookmarks(a);
-                    a.flash(format!("Bookmark {ch} set"));
-                }
-                _ => {
-                    a.flash("Use one digit or letter");
-                    return;
-                }
-            }
-            save_mnemonics(a, &map);
-        },
-    )));
 }
 pub(crate) fn persist_bookmarks(a: &mut App) {
     // The Bookmarks tool window owns the list; its toggle twice saves the current state.
@@ -661,7 +627,7 @@ fn toggle_mnemonic(a: &mut App, ch: char) {
     }
     save_mnemonics(a, &map);
 }
-fn jump_mnemonic(a: &mut App, ch: char) {
+pub(crate) fn jump_mnemonic(a: &mut App, ch: char) {
     if let Some((p, line)) = mnemonics(a).get(&ch).cloned() {
         a.goto(&p, line, 0);
     } else {

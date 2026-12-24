@@ -583,7 +583,7 @@ impl App {
         self.ide.lsp.clear();
         self.ide.lsp_failed.clear();
         self.ide.nav_events.clear();
-        self.panels.retain(|_, p| !p.as_any().is::<super::panels::Nav>());
+        self.panels.retain(|t, p| !super::navwin::owns(*t) && !p.as_any().is::<super::panels::Nav>());
         self.tree_anchor = None; self.tree_sel = 0;
         self.tree_scroll = 0.0;
         self.popup=None;self.closed_tabs.clear();super::local_history::open_store(Some(&dir));self.stop_runs();self.stop_debug_sessions();self.sessions.clear();self.runner=Runner::new();self.past_runs.clear();self.debug_console=false;self.run_tab=0;self.split=None;

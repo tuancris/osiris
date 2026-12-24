@@ -322,6 +322,7 @@ pub struct Preview {
     reveal: bool,
     scroll: f32,
     view: R,
+    grab: f32,
 }
 
 impl Preview {
@@ -387,8 +388,27 @@ impl Preview {
     pub fn line_at(&self, a: &App, y: f32) -> usize {
         ((y - self.view.y + self.scroll) / a.gfx.line_h).max(0.0) as usize
     }
+    fn content_h(&self, lh: f32) -> f32 {
+        self.text().map_or(0.0, |t| t.len_lines() as f32 * lh)
+    }
+    /// Mouse down on the scrollbar: takes the thumb, or brings it under the pointer.
+    pub fn bar_press(&mut self, a: &App, y: f32) {
+        let (h, c) = (self.view.h, self.content_h(a.gfx.line_h));
+        self.grab = bar_grab(self.view, c, self.scroll, y);
+        if c > h {
+            self.bar_drag(a, y);
+        }
+    }
+    pub fn bar_drag(&mut self, a: &App, y: f32) {
+        self.reveal = false;
+        self.scroll = bar_scroll(self.view, self.content_h(a.gfx.line_h), y, self.grab);
+    }
     /// Paints the file; `re` marks matches in green.
     pub fn paint(&mut self, a: &mut App, r: R, re: Option<&regex::Regex>, hit: Hit) {
+        self.paint_marked(a, r, &|_, text| re.map(|re| re.find_iter(text).filter(|m| m.start() < m.end()).map(|m| (m.start(), m.end())).collect()).unwrap_or_default(), hit, None);
+    }
+    /// Paints the file with the byte ranges `marks(line, text)` in green; `bar` makes the scrollbar draggable.
+    pub fn paint_marked(&mut self, a: &mut App, r: R, marks: &dyn Fn(usize, &str) -> Vec<(usize, usize)>, hit: Hit, bar: Option<Hit>) {
         self.poll();
         let t = a.theme;
         self.view = r;
@@ -421,13 +441,26 @@ impl Preview {
             a.gfx.text(&(i + 1).to_string(), R::new(r.x, row.y, num_w - 4.0, lh), Font::Code12, if i == self.line { t.line_number_current } else { t.line_number }, Align::Right);
             let line = l.rope.line(i);
             let text: String = line.chars().take(600).filter(|c| !matches!(c, '\r' | '\n')).collect();
-            let marks: Vec<(usize, usize)> = re.map(|re| re.find_iter(&text).filter(|m| m.start() < m.end()).map(|m| (m.start(), m.end())).collect()).unwrap_or_default();
+            let marks = marks(i, &text);
             code_line(a, &text, l.hl.lines.get(i).map(Vec::as_slice).unwrap_or(&[]), &marks, r.x + num_w + 4.0, row, Font::Code, if t.dark { 0x2d543fff } else { 0xc6ebc6ff }, None);
         }
         a.gfx.fill(R::new(r.x + num_w, r.y, 1.0, r.h), t.border);
         a.gfx.unclip();
-        a.ui_vscroll(r, n as f32 * lh, self.scroll, None);
+        a.ui_vscroll(r, n as f32 * lh, self.scroll, bar);
     }
+}
+
+/// Where in a [`App::ui_vscroll`] thumb (from its top) the pointer took it; its middle when it was outside.
+pub fn bar_grab(r: R, content: f32, scroll: f32, y: f32) -> f32 {
+    let th = (r.h * r.h / content.max(1.0)).max(24.0);
+    let top = r.y + (r.h - th) * (scroll / (content - r.h).max(1.0)).clamp(0.0, 1.0);
+    if (top..=top + th).contains(&y) { y - top } else { th / 2.0 }
+}
+/// The scroll offset that puts the thumb under the pointer.
+pub fn bar_scroll(r: R, content: f32, y: f32, grab: f32) -> f32 {
+    let th = (r.h * r.h / content.max(1.0)).max(24.0);
+    let max = (content - r.h).max(0.0);
+    (max * (y - grab - r.y) / (r.h - th).max(1.0)).clamp(0.0, max)
 }
 
 /// Paints `text` with the characters at `marks` (char indices) highlighted; returns its width.

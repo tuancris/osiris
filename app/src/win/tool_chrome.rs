@@ -101,7 +101,7 @@ impl App {
             // A panel painting its own header is out of the map; asking for it would put an empty
             // one in its place.
             _ if !self.panels.contains_key(&t) => Vec::new(),
-            _ => self.with_panel(t, |p, app| p.actions(app).into_iter().map(|(id, icon, name)| MenuItem::new(name, Action::Panel(t,id)).icon(icon)).collect::<Vec<_>>()).unwrap_or_default(),
+            _ => self.with_panel(t, |p, app| p.actions(app).into_iter().map(|(id, icon, name)| MenuItem::new(name, Action::Panel(t,id)).icon(icon)).chain(p.options(app)).collect::<Vec<_>>()).unwrap_or_default(),
         }
     }
 

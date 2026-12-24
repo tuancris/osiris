@@ -385,6 +385,8 @@ pub struct Completion {
 pub enum LocKind {
     Definition,
     References,
+    /// Find Usages: the answer goes to the search holding this token.
+    Usages(u64),
 }
 
 /// A `textDocument/documentSymbol` entry (flat SymbolInformation results have no children).
@@ -684,6 +686,7 @@ impl Lsp {
                     "references": {},
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "callHierarchy": { "dynamicRegistration": false },
+                    "typeHierarchy": { "dynamicRegistration": false },
                     "rename": { "prepareSupport": false },
                     "formatting": {},
                     "codeAction": { "isPreferredSupport": true, "disabledSupport": true, "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] } } },
@@ -857,11 +860,29 @@ impl Lsp {
         self.request_raw("textDocument/references", p, Req::Locations(LocKind::References), false);
     }
 
+<<<<<<< HEAD
     /// Counts the references to the symbol at `pos`, its declaration left out.
     pub fn count_references(&mut self, path: &Path, rope: &Rope, pos: usize, version: u64, line: u32) {
         let mut p = Self::pos_params(path, rope, pos);
         p["context"] = json!({ "includeDeclaration": false });
         self.request_raw("textDocument/references", p, Req::Count { path: path.to_path_buf(), version, line }, false);
+=======
+    /// References of the symbol at `pos` for the usage search `token` (its declaration left out).
+    pub fn usages(&mut self, path: &Path, rope: &Rope, pos: usize, token: u64) {
+        let mut p = Self::pos_params(path, rope, pos);
+        p["context"] = json!({ "includeDeclaration": false });
+        self.request_raw("textDocument/references", p, Req::Locations(LocKind::Usages(token)), false);
+    }
+
+    /// `textDocument/prepareCallHierarchy` or `prepareTypeHierarchy`, answered as `CallItems` of `token`.
+    pub fn prepare_hierarchy(&mut self, types: bool, path: &Path, rope: &Rope, pos: usize, token: u64) {
+        let method = if types { "textDocument/prepareTypeHierarchy" } else { "textDocument/prepareCallHierarchy" };
+        self.request_raw(method, Self::pos_params(path, rope, pos), Req::Calls { token, prepare: true }, false);
+    }
+    /// One level of a hierarchy: `method` is `callHierarchy/…Calls` or `typeHierarchy/…types`.
+    pub fn hierarchy_level(&mut self, method: &'static str, item: Value, token: u64) {
+        self.request_raw(method, json!({ "item": item }), Req::Calls { token, prepare: false }, false);
+>>>>>>> par/nav
     }
 
     pub fn workspace_symbols(&mut self,query:&str){
@@ -1028,6 +1049,7 @@ impl Lsp {
                                 self.close_snapshot(&copy);
                                 out.push(Event::Snapshot(token, Vec::new()));
                             }
+                            Req::Locations(LocKind::Usages(token)) => out.push(Event::NavError { what: "textDocument/references", token, message }),
                             Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
                             Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
@@ -1291,10 +1313,12 @@ fn parse_call_item(v: &Value) -> Option<CallItem> {
 
 /// `CallHierarchyIncomingCall`: the caller (`from`) and where it calls (`fromRanges`).
 fn parse_incoming_call(v: &Value) -> Option<CallItem> {
-    let mut item = parse_call_item(v.get("from")?)?;
+    // Outgoing calls have `to`; type hierarchy levels are plain items.
+    let mut item = parse_call_item(v.get("from").or_else(|| v.get("to")).unwrap_or(v))?;
     let ranges = v.get("fromRanges").and_then(Value::as_array).cloned().unwrap_or_default();
     item.calls = ranges.len();
-    item.call = ranges.first().and_then(|r| r.get("start")).map(pos_of);
+    // `fromRanges` lie in the caller: for outgoing calls that is not this item.
+    item.call = ranges.first().filter(|_| v.get("from").is_some()).and_then(|r| r.get("start")).map(pos_of);
     Some(item)
 }
 

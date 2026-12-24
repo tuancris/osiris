@@ -320,8 +320,8 @@ pub struct Replacement {
     pub context: u8,
 }
 
-/// The edits (byte ranges of `text`) replacing the matches of `re`, or only those on `line`.
-pub fn replace_edits(path: &Path, text: &str, re: &Regex, r: &Replacement, line: Option<usize>) -> Vec<(usize, usize, String)> {
+/// The edits (byte ranges of `text`) replacing the matches of `re`, or only those on `lines`.
+pub fn replace_edits(path: &Path, text: &str, re: &Regex, r: &Replacement, lines: Option<&std::collections::BTreeSet<usize>>) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     if !re.is_match(text) {
         return out;
@@ -339,7 +339,7 @@ pub fn replace_edits(path: &Path, text: &str, re: &Regex, r: &Replacement, line:
             start = scanned + i + 1;
         }
         scanned = m.start();
-        if line.is_some_and(|l| l != at) || context.as_ref().is_some_and(|x| !x.covers(at, text[start..m.start()].chars().count())) {
+        if lines.is_some_and(|l| !l.contains(&at)) || context.as_ref().is_some_and(|x| !x.covers(at, text[start..m.start()].chars().count())) {
             continue;
         }
         let mut with = String::new();
@@ -690,7 +690,7 @@ mod tests {
         let mut r = Replacement { with: "title".into(), preserve_case: true, ..Default::default() };
         let all = replace_edits(p, text, &re, &r, None);
         assert_eq!(apply_edits(text, &all), "title = 1  # title\r\nTITLE = 'Title'\r\n");
-        assert_eq!(apply_edits(text, &replace_edits(p, text, &re, &r, Some(1))), "name = 1  # name\r\nTITLE = 'Title'\r\n");
+        assert_eq!(apply_edits(text, &replace_edits(p, text, &re, &r, Some(&[1].into()))), "name = 1  # name\r\nTITLE = 'Title'\r\n");
         r.context = 1;
         assert_eq!(apply_edits(text, &replace_edits(p, text, &re, &r, None)), "name = 1  # title\r\nNAME = 'Name'\r\n");
         r = Replacement { with: "a\nb".into(), ..Default::default() };

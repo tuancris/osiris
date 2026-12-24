@@ -731,11 +731,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             super::with_app(|app| app.debug_cmd(|d| d.resume()));
         }
         "bookmark.toggle" => {
-            super::with_app(|app| {
-                app.show_tool(Tool::Bookmarks);
-                app.with_panel(Tool::Bookmarks, |p, app| p.action(app, super::panel::ACTION_TOGGLE_BOOKMARK));
-                app.focus = Focus::Editor;
-            });
+            super::with_app(super::navwin::bookmarks::toggle_at_caret);
         }
         "git.branches" => {
             super::with_app(|app| {
