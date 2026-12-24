@@ -770,7 +770,7 @@ impl App {
         }
     }
 
-    fn slot(&mut self, a: Anchor) -> &mut Option<Tool> {
+    pub(super) fn slot(&mut self, a: Anchor) -> &mut Option<Tool> {
         match a {
             Anchor::Left => &mut self.left_tool,
             Anchor::Right => &mut self.right_tool,
@@ -1226,7 +1226,7 @@ impl App {
             return (Command::Repaint, used || key == VK_ESCAPE);
         }
         if self.focus == Focus::Editor {
-            if m.ctrl && !m.shift && !m.alt && key == VK_RETURN && super::panels::database::run_console(self) {
+            if m.ctrl && !m.shift && !m.alt && key == VK_RETURN && (super::http::run_at_caret(self) || super::panels::database::run_console(self)) {
                 return (Command::Repaint, true);
             }
             // Tool windows may claim editor keys (Ctrl+Enter in a SQL console, F11 bookmarks...).

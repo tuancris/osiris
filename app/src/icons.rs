@@ -300,3 +300,20 @@ pub fn generator(name: &str) -> Icon {
         _ => FOLDER,
     }
 }
+
+/// Docker objects in the Services window.
+pub mod docker {
+    use super::Icon;
+    pub const DOCKER: Icon = icon!("expui/fileTypes/docker");
+    pub const CONNECTED: Icon = icon!("expui/docker/dockerConnected");
+    pub const CONTAINERS: Icon = icon!("expui/docker/containersList");
+    pub const RUNNING: Icon = icon!("expui/docker/singleRunningContainer");
+    pub const STOPPED: Icon = icon!("expui/docker/singleStoppedContainer");
+    pub const COMPOSE_UP: Icon = icon!("expui/docker/dockerComposeServiceUp");
+    pub const COMPOSE_STOPPED: Icon = icon!("expui/docker/dockerComposeServiceStopped");
+    pub const IMAGES: Icon = icon!("expui/docker/imagesList");
+    pub const IMAGE: Icon = icon!("expui/docker/singleImage");
+    pub const NETWORK: Icon = icon!("expui/docker/network");
+    pub const VOLUME: Icon = icon!("expui/docker/volume");
+    pub const PULL: Icon = icon!("expui/docker/pullImage");
+}

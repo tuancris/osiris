@@ -76,7 +76,31 @@ impl Find {
     }
 }
 
+/// The console shown inside another tool window (a service's output, a container's log, a response).
+#[derive(Clone)]
+pub enum ServiceLog {
+    Live(std::sync::Arc<parking_lot::Mutex<crate::model::run::Console>>),
+    Saved(std::sync::Arc<Vec<(Stream, String)>>),
+}
+
+impl ServiceLog {
+    pub fn id(&self) -> usize {
+        match self {
+            ServiceLog::Live(c) => std::sync::Arc::as_ptr(c) as *const u8 as usize,
+            ServiceLog::Saved(l) => std::sync::Arc::as_ptr(l) as *const u8 as usize,
+        }
+    }
+}
+
 pub struct ConsoleUi {
+    /// The Services / HTTP Client console; it takes the console keys while its window is at the bottom.
+    pub service: Option<(Tool, ServiceLog)>,
+    /// The text on screen is not a log: no colours by level.
+    pub plain: bool,
+    /// Scroll and follow of such a console docked at a side.
+    pub side: (f32, bool),
+    /// Services and HTTP Client were painted in this frame.
+    pub drawn: [bool; 2],
     pub find: Option<Find>,
     /// Bit i shows [`LEVELS`]`[i]`; lines without a level always show.
     pub levels: u8,
@@ -95,7 +119,7 @@ pub struct ConsoleUi {
 
 impl Default for ConsoleUi {
     fn default() -> Self {
-        ConsoleUi { find: None, levels: 31, unfolded: HashSet::new(), rows: Vec::new(), order: Vec::new(), pinned: HashSet::new(), icons: HashMap::new(), tests: HashMap::new(), test: Default::default(), key: (0, 0, 0, 0, 31, false) }
+        ConsoleUi { service: None, plain: false, side: (0.0, false), drawn: [false; 2], find: None, levels: 31, unfolded: HashSet::new(), rows: Vec::new(), order: Vec::new(), pinned: HashSet::new(), icons: HashMap::new(), tests: HashMap::new(), test: Default::default(), key: (0, 0, 0, 0, 31, false) }
     }
 }
 
@@ -185,7 +209,12 @@ fn level_color(setting: &str, dark: bool) -> u32 {
 impl App {
     /// Whether the Run or Debug console is on screen.
     pub fn console_shown(&self) -> bool {
-        self.bottom_tool == Some(Tool::Run) || (self.bottom_tool == Some(Tool::Debug) && self.debug_console)
+        self.bottom_tool == Some(Tool::Run) || (self.bottom_tool == Some(Tool::Debug) && self.debug_console) || self.service_log().is_some()
+    }
+
+    /// The console the bottom Services or HTTP Client window shows.
+    pub fn service_log(&self) -> Option<&ServiceLog> {
+        self.con.service.as_ref().filter(|s| self.bottom_tool == Some(s.0)).map(|s| &s.1)
     }
 
     /// The row a (line, byte) position is painted on.
@@ -398,7 +427,7 @@ impl App {
         let n = (body.h / lh) as usize + 2;
         let row_at = |i: usize| rows.get(i).copied().unwrap_or_else(|| Row { line: i, start: 0, end: lines.get(i).map_or(0, |l| l.1.len()), folded: false });
         let mut dx = 0.;
-        if !wrap && self.bottom_tool == Some(Tool::Run) && self.run_horizontal > 0. {
+        if !wrap && (self.bottom_tool == Some(Tool::Run) || self.service_log().is_some()) && self.run_horizontal > 0. {
             let longest = (first..(first + n).min(count)).map(|i| { let r = row_at(i); self.gfx.measure(&lines[r.line].1[r.start..r.end], Font::Code) }).fold(0., f32::max);
             self.run_horizontal = self.run_horizontal.min((longest - body.w + 32.).max(0.));
             dx = self.run_horizontal;
@@ -442,7 +471,7 @@ impl App {
                     }
                 }
                 let lc = &opts.console.log_colors;
-                let level = (lc.enabled && !matches!(s, Stream::System)).then(|| log_level(full)).flatten();
+                let level = (lc.enabled && !self.con.plain && !matches!(s, Stream::System)).then(|| log_level(full)).flatten();
                 let c = match (level, s) {
                     (Some(l), _) => level_color([&lc.error, &lc.warn, &lc.info, &lc.debug, &lc.trace][l], t.dark),
                     (_, Stream::System) => t.fg_muted,

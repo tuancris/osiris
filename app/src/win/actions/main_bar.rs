@@ -105,7 +105,7 @@ impl App {
         let single = |s| path.map(|p| Action::SinglePath(s, p.clone())).unwrap_or(Action::None);
         let (action, key) = match c {
             _ if let Some((on, key)) = crate::win::search::commands::supports(self, c) => (if on { C(c) } else { Action::None }, if key.is_empty() { hint } else { key }),
-            _ if let Some(on) = crate::win::viewers::supports(self, c) => (if on { C(c) } else { Action::None }, ""),
+            _ if let Some(on) = crate::win::viewers::supports(self, c).or_else(|| crate::win::http::supports(self, c)).or_else(|| crate::win::panels::services::supports(self, c)) => (if on { C(c) } else { Action::None }, ""),
             "file.importSettings"
             | "workspace.create"
             | "workspace.open"

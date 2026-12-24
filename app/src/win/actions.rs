@@ -225,7 +225,9 @@ impl App {
             "output.copy"|"output.clear"=>{
                 let clear=c=="output.clear";
                 let join=|lines:&[(crate::model::run::Stream,String)]|lines.iter().map(|(_,s)|s.as_str()).collect::<Vec<_>>().join("\r\n");
-                let text=if !clear&&let Some(o)=self.test_output().filter(|_|self.bottom_tool==Some(Tool::Run)){join(&o.lines)}
+                let text=if let Some(log)=self.service_log().cloned(){
+                    if clear{super::panels::services::clear_console(self,&log);String::new()}else{self.with_console(|_,l|join(l)).unwrap_or_default()}
+                }else if !clear&&let Some(o)=self.test_output().filter(|_|self.bottom_tool==Some(Tool::Run)){join(&o.lines)}
                 else if self.bottom_tool==Some(Tool::Run)&&self.run_tab>self.sessions.len(){
                     let Some((_,lines))=self.past_runs.get_mut(self.run_tab-1-self.sessions.len())else{return};
                     if clear{*lines=Default::default();String::new()}else{join(lines)}
@@ -497,7 +499,7 @@ impl App {
                 let v=self.run_tab_menu();self.open_menu(v,x,y);
             }
             Some(Hit::Test(id))=>self.test_context(id,x,y),
-            Some(Hit::Console|Hit::ConsoleLink(_)) if matches!(self.bottom_tool,Some(Tool::Run|Tool::Debug))=>{
+            Some(Hit::Console|Hit::ConsoleLink(_)) if matches!(self.bottom_tool,Some(Tool::Run|Tool::Debug))||self.service_log().is_some()=>{
                 self.open_menu(self.output_menu(false),x,y);
             }
             _ => {}
@@ -618,7 +620,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         }
         return;
     }
-    if super::with_app(|a| super::viewers::command(a, c)) == Some(true) { return; }
+    if super::with_app(|a| super::viewers::command(a, c) || super::http::command(a, c) || super::panels::services::command(a, c)) == Some(true) { return; }
     if (c.starts_with("vcs.") || c.starts_with("git.")) && super::with_app(|a| super::vcs::forms::command(a,c)) == Some(true) { return; }
     if let Some(tool) = c.strip_prefix("debugger.install:") {
         super::with_app(|app| app.install_debugger(tool));

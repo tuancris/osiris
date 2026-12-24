@@ -65,6 +65,9 @@ pub struct Highlights {
 impl Highlights {
     pub fn compute(lang: &LanguageId, rope: &Rope, version: u64) -> Self {
         let text = rope.to_string();
+        if lang.0 == "http" {
+            return Self { version, lines: super::httplang::spans(&text) };
+        }
         let mut lines: Vec<Vec<Span>> = vec![Vec::new(); rope.len_lines()];
         if let Some(h) = languages().syntax.highlights(lang, &text) {
             let total16 = rope.len_utf16_cu();

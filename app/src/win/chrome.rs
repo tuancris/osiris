@@ -64,6 +64,8 @@ pub enum Target {
     Main,
     /// One test; `args` follow the test runner's own arguments.
     Test { name: String },
+    /// Request `index` of an HTTP file.
+    Http { index: u32, label: String },
 }
 
 fn ident(s: &str) -> String {
@@ -75,6 +77,10 @@ pub fn targets(path: &Path, lines: impl Iterator<Item = String>) -> Vec<(usize, 
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     let file = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let py_tests = ext == "py" && (file.starts_with("test_") || file.ends_with("_test"));
+    if matches!(ext.as_str(), "http" | "rest") {
+        let text: String = lines.collect();
+        return ide_http::parse::requests(&text).into_iter().map(|r| (r.line as usize, Target::Http { index: r.index, label: super::http::label(&r) })).collect();
+    }
     let mut out = Vec::new();
     let (mut class, mut rust_test, mut odoo) = (None::<String>, false, false);
     for (n, line) in lines.enumerate() {
@@ -247,6 +253,7 @@ impl App {
         } else if x >= gx - FOLD - BAR - ICONS
             && let Some(t) = self.target_at(line)
         {
+            if let Target::Http { index, .. } = t { return super::http::run_index(self, index); }
             let items = self.target_menu(&t, line);
             self.open_menu(items, x, y);
         } else if x >= gx - FOLD - BAR - 2.0 && super::diff::hunk::open_at(self, line) {
@@ -286,6 +293,7 @@ impl App {
                     MenuItem::new(format!("Debug '{n}'"), Action::Cmd("run.debugContext")).icon(icons::DEBUG),
                 ]
             }
+            Target::Http { label, .. } => return vec![MenuItem::new(format!("Run '{label}'"), Action::Cmd("http.runRequest")).icon(icons::RUN).key("Ctrl+Enter")],
             Target::Test { name } => {
                 vec![MenuItem::new(format!("Run '{}'", name.replace("::", ".")), Action::RunTest(line)).icon(icons::RUN)]
             }

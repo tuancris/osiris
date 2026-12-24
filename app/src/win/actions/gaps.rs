@@ -127,7 +127,7 @@ pub(crate) enum Target {
 pub(crate) fn target(a: &App) -> Target {
     match a.focus {
         Focus::Tree if !a.rows.is_empty() => Target::Tree,
-        Focus::Console if matches!(a.bottom_tool, Some(Tool::Run | Tool::Debug)) => Target::Console,
+        Focus::Console if matches!(a.bottom_tool, Some(Tool::Run | Tool::Debug)) || a.service_log().is_some() => Target::Console,
         _ if a.doc().is_some() => Target::Editor,
         _ if !a.rows.is_empty() && a.left_tool == Some(Tool::Project) => Target::Tree,
         _ => Target::None,

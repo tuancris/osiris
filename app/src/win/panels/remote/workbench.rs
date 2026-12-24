@@ -12,28 +12,6 @@ pub(super) const TASKS: &[(Tool, &[&str])] = &[
     (Flutter, &["devices", "analyze", "test", "pub deps", "doctor", "build apk"]),
 ];
 pub(super) fn plan(t: Tool, root: &Path, q: &str, b: &str) -> Result<Job, String> {
-    if t == HttpClient {
-        if !q.starts_with("http://") && !q.starts_with("https://") {
-            return Err("Enter an HTTP or HTTPS URL".into());
-        }
-        let mut args = vec![
-            "-q",
-            "--globoff",
-            "--silent",
-            "--show-error",
-            "--include",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "2097152",
-        ];
-        if !b.is_empty() {
-            serde_json::from_str::<serde_json::Value>(b).map_err(|e| e.to_string())?;
-            args.extend(["-H", "Content-Type: application/json", "--data-raw", b]);
-        }
-        args.extend(["--url", q]);
-        return Ok(((if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" }).into(), args.into_iter().map(str::to_owned).collect()));
-    }
     let has = |f: &str| root.join(f).is_file();
     let (t, q) = if t == Dependencies {
         if has("pom.xml") {
@@ -75,23 +53,13 @@ pub(super) fn plan(t: Tool, root: &Path, q: &str, b: &str) -> Result<Job, String
 }
 
 pub(super) fn detail(t: Tool, key: &str, index: u32) -> Option<Job> {
-    // `docker ps` lists linked containers as "name,other/alias": use the container's own name.
-    let key = if t == Services { key.split(',').next().unwrap_or_default().trim() } else { key };
     if key.is_empty()
         || key.starts_with('-')
-        || !key
-            .bytes()
-            .all(|v| if t == Services { v.is_ascii_alphanumeric() || b"._-".contains(&v) } else { v.is_ascii_digit() })
+        || !key.bytes().all(|v| v.is_ascii_digit())
     {
         return None;
     }
     let args = match (t, index) {
-        (Services, 0) => vec!["logs", "--tail", "200", key],
-        (Services, 1) => vec!["stats", "--no-stream", key],
-        (Services, 2) => vec!["top", key],
-        (Services, 3) => vec!["start",key],
-        (Services, 4) => vec!["stop",key],
-        (Services, 5) => vec!["restart",key],
         (PullRequests, 0) => vec!["pr", "view", key, "--comments"],
         (PullRequests, 1) => vec!["pr", "diff", key],
         (PullRequests, 2) => vec!["pr", "checks", key],
@@ -100,15 +68,12 @@ pub(super) fn detail(t: Tool, key: &str, index: u32) -> Option<Job> {
         (GitHubActions, 1) => vec!["run", "view", key, "--log"],
         _ => return None,
     };
-    Some((if t == Services { "docker" } else { "gh" }.into(), args.into_iter().map(str::to_owned).collect()))
+    Some(("gh".into(), args.into_iter().map(str::to_owned).collect()))
 }
 #[test]
 fn details() {
-    assert!(detail(Services, "--help", 0).is_none());
-    assert_eq!(detail(Services,"db-test",5).unwrap().1,["restart","db-test"]);
     assert!(detail(PullRequests, "foo", 1).is_none());
     assert_eq!(detail(GitHubActions, "42", 1).unwrap().1, ["run", "view", "42", "--log"]);
-    assert_eq!(detail(Services, "web-2", 1).unwrap().1, ["stats", "--no-stream", "web-2"]);
 }
 type Rows = Vec<Vec<String>>;
 pub(super) struct Scan {
@@ -206,8 +171,6 @@ fn project_actions() {
     write("mvnw.cmd", "");
     assert_eq!(plan(Dependencies, &root, "", "").unwrap(), (root.join("mvnw.cmd"), vec!["dependency:tree".into()]));
     assert!(plan(Gradle, &root, "build & exit", "").is_err());
-    assert!(plan(HttpClient, &root, "file:///a", "").is_err());
-    assert!(plan(HttpClient, &root, "http://localhost", "@x").is_err());
     write("demo.py", "# @app.get('/ignore')\n@http.route(['/odoo'])\n@app.post('/api')");
     write("App.java", "@GetMapping(path = \"/api\")");
     let rows = endpoints(&root, "api", &AtomicBool::new(false)).unwrap();

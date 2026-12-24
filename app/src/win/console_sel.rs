@@ -92,7 +92,7 @@ impl App {
             }),
             Some(Tool::Debug) if self.debug_console => self.ide.dap.as_ref().map(|d| Arc::as_ptr(&d.console) as *const u8 as usize),
             Some(Tool::Terminal) => Some(Arc::as_ptr(&self.terminal.console) as *const u8 as usize),
-            _ => None,
+            _ => self.service_log().map(|l| l.id()),
         }
     }
 
@@ -120,7 +120,13 @@ impl App {
                 let g = c.lock();
                 Some(f(Arc::as_ptr(&c) as *const u8 as usize, &g.lines))
             }
-            _ => None,
+            _ => {
+                let log = self.service_log()?.clone();
+                Some(match &log {
+                    super::console_view::ServiceLog::Live(c) => f(log.id(), &c.lock().lines),
+                    super::console_view::ServiceLog::Saved(l) => f(log.id(), l),
+                })
+            }
         }
     }
 

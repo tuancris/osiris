@@ -52,10 +52,8 @@ fn spec(t: Tool) -> (&'static str, &'static str, &'static str) {
         Build => ("Build", "Build command", ""),
         Maven | Gradle | Sbt | Flutter => ("Run", "Task name", ""),
         Dependencies => ("Analyze", "Detect project type", ""),
-        HttpClient => ("Send", "URL", "Optional JSON for POST · empty for GET"),
         Notebook => ("Preview", "Notebook path (defaults to active file)", ""),
         Endpoints => ("Scan", "Filter method, route or file", ""),
-        Services => ("Refresh", "Container name filter", ""),
         Coverage => ("Run Coverage", "Python script (defaults to active file)", ""),
         Profiler => ("Profile", "Python script (defaults to active file)", ""),
         Plots => ("Run & Plot", "Python script (defaults to active file)", ""),
@@ -76,9 +74,6 @@ pub fn create(t: Tool) -> Option<Box<dyn Panel>> {
     }
     let (_, a, b) = spec(t);
     let mut second = TextField::default().placeholder(b);
-    if t == HttpClient {
-        second = second.multiline();
-    }
     if t == GraphQL {
         second = second.multiline();
         second.set("{ __typename }")
@@ -140,18 +135,11 @@ type Job = (PathBuf, Vec<String>);
 fn job(t: Tool, root: &Path, file: Option<&Path>, q: &str, b: &str) -> Result<Job, String> {
     let cmd = |exe: &str, args: &[&str]| (PathBuf::from(exe), args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     Ok(match t {
-        Maven | Gradle | Flutter | Sbt | Dependencies | HttpClient => workbench::plan(t, root, q, b)?,
+        Maven | Gradle | Flutter | Sbt | Dependencies => workbench::plan(t, root, q, b)?,
         Build => {
             let mut parts = split_args(q).into_iter();
             let exe = parts.next().filter(|s| !s.is_empty()).ok_or("Enter a build command")?;
             (exe.into(), parts.collect())
-        }
-        Services => {
-            let mut j = cmd("docker", &["ps", "-a", "--format", "{{json .}}"]);
-            if !q.is_empty() {
-                j.1.extend(["--filter".into(), format!("name={q}")])
-            }
-            j
         }
         Coverage | Profiler | Plots | JupyterVariables => {
             // A saved cProfile snapshot (Run › Open Profiler Snapshot) is read, not run.
@@ -269,7 +257,6 @@ fn columns(t: Tool) -> &'static [&'static str] {
         PullRequests => &["#", "Title", "Author", "Branch", "URL"],
         GitHubIssues => &["#", "Title", "Author", "Updated", "URL"],
         GitHubActions => &["Run", "Workflow", "Status", "Result", "Branch", "URL"],
-        Services => &["Container", "Image", "Status", "Ports"],
         _ => &[],
     }
 }
@@ -285,13 +272,11 @@ fn decode(t: Tool, line: &str) -> Option<Vec<Vec<String>>> {
         PullRequests => &["number", "title", "author", "headRefName", "url"],
         GitHubIssues => &["number", "title", "author", "updatedAt", "url"],
         GitHubActions => &["databaseId", "displayTitle", "status", "conclusion", "headBranch", "url"],
-        Services => &["Names", "Image", "Status", "Ports"],
         _ => return None,
     };
     let data: serde_json::Value = serde_json::from_str(line).ok()?;
-    let values = if t == Services { std::slice::from_ref(&data) } else { data.as_array()?.as_slice() };
     Some(
-        values
+        data.as_array()?
             .iter()
             .map(|v| {
                 fields
@@ -322,20 +307,18 @@ fn image(s: &str) -> Option<Image> {
 }
 #[cfg(test)]
 pub(crate) fn check_dialogs(a: &mut App) {
-    for (tool, action) in [(Services, 24), (PullRequests, 23), (GitHubIssues, 21)] {
+    for (tool, action) in [(PullRequests, 23), (GitHubIssues, 21)] {
         let mut p = create(tool).unwrap();
         let v = p.as_any().downcast_mut::<View>().unwrap();
         v.rows = vec![vec!["42".into()]];
         v.grid.sel_row = Some(0);
         v.click(a, action, 0., 0., 1);
         assert!(a.dialog.is_some());
-        if tool != Services {
-            a.with_dialog(|dialog, a| {
-                dialog.char(a, 'x');
-                dialog.key(a, 13, &Mods { ctrl: false, shift: false, alt: false });
-            });
-            assert!(a.dialog.is_some());
-        }
+        a.with_dialog(|dialog, a| {
+            dialog.char(a, 'x');
+            dialog.key(a, 13, &Mods { ctrl: false, shift: false, alt: false });
+        });
+        assert!(a.dialog.is_some());
         a.close_dialog();
         assert!(!v.run.is_running());
     }
@@ -605,7 +588,7 @@ impl Panel for View {
         let label = if running { "Stop" } else { label };
         let bw = a.button_w(label).max(62.);
         let focused = matches!(a.focus,Focus::Panel(x) if x==t);
-        let stacked = b.w < 420. || matches!(t, GraphQL | HttpClient);
+        let stacked = b.w < 420. || t == GraphQL;
         let w = if !second.is_empty() && !stacked { (b.w - bw - 24.) * 0.5 } else { b.w - bw - 18. };
         if t == Dependencies {
             a.ui_label(R::new(b.x + 8., b.y + 5., w, 28.), "Project dependencies");
@@ -627,7 +610,7 @@ impl Panel for View {
         let mut top = 38.;
         if !second.is_empty() {
             let r = if stacked {
-                let h = if matches!(t, GraphQL | HttpClient) { 64. } else { 28. };
+                let h = if t == GraphQL { 64. } else { 28. };
                 top += h + 6.;
                 R::new(b.x + 6., b.y + 38., b.w - 12., h)
             } else {
@@ -673,15 +656,6 @@ impl Panel for View {
                 b.w -= width;
             }
         }
-        if t == Services {
-            let state = {
-                let c = a.runner.console.lock();
-                format!("Run   ·   {}   {}", if c.running { "Running" } else { "Stopped" }, c.title)
-            };
-            a.ui_button(R::new(b.x + 6., b.y, b.w - 12., 26.), &state, false, true, hit(9));
-            b.y += 32.;
-            b.h = (b.h - 32.).max(0.);
-        }
         if t == Profiler {
             a.ui_button(R::new(b.x + 5., b.y, 108., 25.), "Statistics", !self.sample, !running, hit(30));
             a.ui_button(R::new(b.x + 118., b.y, 114., 25.), "Flame Graph", self.sample, !running, hit(31));
@@ -699,8 +673,6 @@ impl Panel for View {
         }
         if !self.started {
             let help = match t {
-                Services => "Refresh to list Docker containers",
-                HttpClient => "Send a GET request or add JSON to POST",
                 Notebook => "Preview saved cells without running code",
                 Endpoints => "Scan Python, Java, Kotlin, JavaScript and TypeScript routes",
                 Dependencies => "Maven, Gradle, sbt, Flutter, Cargo, npm or Python",
@@ -763,7 +735,6 @@ impl Panel for View {
         } else if !self.rows.is_empty() || (t == RemoteHost && !self.fields[1].text.is_empty()) {
             // Remote Host keeps Parent for an empty or unreadable folder: the way back up.
             let labels: &[&str] = match t {
-                Services => &["Logs", "CPU / RAM", "Processes", "Start", "Stop", "Restart"],
                 GitHubActions => &["Jobs", "Log"],
                 PullRequests => &["Comments", "Diff", "Checks", "Add comment"],
                 GitHubIssues => &["Comments", "Add comment"],
@@ -875,26 +846,6 @@ impl Panel for View {
             29 if !self.run.is_running() => {
                 self.show_detail = false;
                 self.scroll = 0.;
-            }
-            23..=25 if self.t == Services && !self.run.is_running() => {
-                if let Some(row) = self.grid.sel_row.and_then(|i| self.rows.get(i))
-                    && let Some(j) = workbench::detail(Services, &row[0], id - 20)
-                {
-                    let action = ["Start", "Stop", "Restart"][id as usize - 23];
-                    a.open_dialog(Box::new(super::super::dialogs::ConfirmDialog::new(
-                        "Docker",
-                        &format!("{action} container {}?", row[0]),
-                        action,
-                        move |a| {
-                            a.panel::<View, _>(Services, move |panel, a| {
-                                if !panel.run.is_running() {
-                                    panel.detail = Some(j);
-                                    panel.launch(a);
-                                }
-                            });
-                        },
-                    )));
-                }
             }
             21 | 23 if matches!((self.t, id), (GitHubIssues, 21) | (PullRequests, 23)) && !self.run.is_running() => {
                 if let Some(row) = self.grid.sel_row.and_then(|i| self.rows.get(i))
@@ -1046,7 +997,7 @@ impl Panel for View {
             self.focus ^= 1;
             return true;
         }
-        if vk == 13 && (m.ctrl || !matches!(self.t, GraphQL | HttpClient) || self.focus == 0) {
+        if vk == 13 && (m.ctrl || self.t != GraphQL || self.focus == 0) {
             self.launch(a);
             return true;
         }
@@ -1096,7 +1047,7 @@ mod tests {
             let q = match t {
                 Build => "cargo build",
                 RemoteHost => "host",
-                GraphQL | HttpClient => "https://example.invalid",
+                GraphQL => "https://example.invalid",
                 Coverage | Profiler | Plots => "src/win/panels/science.py",
                 JupyterVariables => "kernel.json",
                 _ => "",
@@ -1117,7 +1068,6 @@ mod tests {
                 assert_eq!(rows[0][2], "me")
             }
         }
-        assert_eq!(decode(Services, r#"{"Names":"test"}"#).unwrap()[0][0], "test");
         assert!(image("OSIRIS_PLOT 1 1 ffffffff").is_some());
         assert!(image("OSIRIS_PLOT 900 700 ff").is_none());
     }
@@ -1130,17 +1080,6 @@ mod tests {
         let out = std::process::Command::new(exe).arg("-F").arg(root.join("config")).args(args).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).contains("probe.txt"));
-        for name in ["", "osiris", "absent"] {
-            let (exe, args) = job(Services, &root, None, name, "").unwrap();
-            let out = std::process::Command::new(exe).args(args).output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            let rows = String::from_utf8(out.stdout).unwrap();
-            if name == "absent" {
-                assert!(rows.is_empty())
-            } else {
-                assert_eq!(decode(Services, rows.trim()).unwrap()[0][0], "osiris");
-            }
-        }
         for t in [PullRequests, GitHubIssues, GitHubActions] {
             let (exe, args) = job(t, &root, None, "main", "").unwrap();
             let out = std::process::Command::new(exe).args(&args).arg("--help").output().unwrap();
@@ -1150,37 +1089,6 @@ mod tests {
                 assert!(help.contains(key), "{key}");
             }
             assert!(help.contains(args[6].split('=').next().unwrap()));
-        }
-    }
-    #[test]
-    fn http_client_loopback() {
-        use std::io::{Read, Write};
-        for body in ["", r#"{"test":42}"#] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/demo", listener.local_addr().unwrap());
-            let (exe, args) = job(HttpClient, Path::new("."), None, &url, body).unwrap();
-            let server = std::thread::spawn(move || {
-                let (mut s, _) = listener.accept().unwrap();
-                s.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
-                let mut bytes = vec![];
-                let mut buf = [0; 1024];
-                while bytes.len() < 8192 {
-                    let n = s.read(&mut buf).unwrap();
-                    if n == 0 {
-                        break;
-                    }
-                    bytes.extend_from_slice(&buf[..n]);
-                    if bytes.ends_with(format!("\r\n\r\n{body}").as_bytes()) {
-                        break;
-                    }
-                }
-                assert!(bytes.starts_with(if body.is_empty() { b"GET /demo " } else { b"POST /demo " }));
-                s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n42").unwrap();
-            });
-            let out = std::process::Command::new(exe).args(args).env("NO_PROXY", "*").output().unwrap();
-            assert!(out.status.success());
-            server.join().unwrap();
-            assert!(out.stdout.ends_with(b"42"));
         }
     }
     #[test]
