@@ -144,7 +144,7 @@ impl Find {
         Self { tabs: Vec::new(), active: 0, menu_tab: 0, by_dir: opt("find.by_dir", false), rail: Rail::default(), side: Side::new("find", true), colors: LineColors::default(), job: None }
     }
     fn add(&mut self, a: &mut App, query: Query, replace: Option<Replacement>) {
-        let mut tree = Tree { multi: true, ..Default::default() };
+        let mut tree = { let mut t = Tree::default(); t.multi = true; t };
         tree.open_branches = false;
         let tab = Tab { query, replace, session: None, error: None, tree, excluded: HashSet::new(), counts: HashMap::new(), pinned: false };
         use_tool(T);

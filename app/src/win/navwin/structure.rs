@@ -81,7 +81,7 @@ pub struct Structure {
 
 impl Structure {
     pub fn new() -> Self {
-        Self { tree: Tree { open_branches: true, ..Default::default() }, items: Vec::new(), path: None, shown: None, seen: 0, rx: None, status: String::new(), caret: None }
+        Self { tree: { let mut t = Tree::default(); t.open_branches = true; t }, items: Vec::new(), path: None, shown: None, seen: 0, rx: None, status: String::new(), caret: None }
     }
     fn load(&mut self, a: &mut App) {
         self.rx = None;
@@ -95,7 +95,7 @@ impl Structure {
         let path = d.doc.path.clone().unwrap_or_else(|| d.doc.title().into());
         if self.path.as_ref() != Some(&path) {
             self.items.clear();
-            self.tree = Tree { open_branches: true, ..Default::default() };
+            self.tree = { let mut t = Tree::default(); t.open_branches = true; t };
             self.status = "Loading…".into();
             self.caret = None;
         }

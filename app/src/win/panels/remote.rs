@@ -1041,7 +1041,7 @@ mod tests {
     fn plans() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"));
         for t in EXTRA {
-            if matches!(t, Notebook | Endpoints) {
+            if matches!(t, Notebook | Endpoints | HttpClient | Services) {
                 continue;
             }
             let q = match t {

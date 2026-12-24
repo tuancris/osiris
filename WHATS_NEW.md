@@ -3,6 +3,15 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.23
+
+- **Code Vision** shows usage counts and Git authors above declarations. Python, Java and JavaScript syntax colors distinguish more names.
+- **Editor** adds live templates, postfix completion, quick-fix previews and in-place rename. Try Ctrl+J for templates and Alt+Enter for intentions.
+- **Navigation** brings tree views and previews to Find Usages, Structure, Bookmarks, TODO and Hierarchy.
+- **Terminal** gains split panes, search and improved handling of wide characters.
+- **Services** groups run configurations and Docker connections. Run requests from .http and .rest files and inspect responses in the HTTP Client.
+- **Markdown** preview follows the source as you scroll.
+
 ## 0.2.22
 
 - **Agent chat:** select text in the conversation with the mouse and copy it with Ctrl+C. Code blocks have syntax colors and a copy button. Messages sent while the agent works are listed above the box: send now, edit or remove them. A button brings you back to the newest message.

@@ -379,7 +379,10 @@ impl Screen {
         } else {
             self.alt = None;
             if save {
-                self.restore()
+                // The inactive main cursor followed resize/reflow, unlike the saved coordinates.
+                let pos = (self.main.x, self.main.y);
+                self.restore();
+                (self.main.x, self.main.y) = pos;
             }
         }
     }
@@ -982,7 +985,7 @@ impl vte::Perform for Screen {
             n @ (b"10" | b"11") if text(1) == "?" => {
                 let c = if n == b"10" { self.theme.0 } else { self.theme.1 }.to_be_bytes();
                 let end = if bell { "\x07" } else { "\x1b\\" };
-                let _ = write!(self.reply, "\x1b]{};rgb:{:02x}{0:02x}/{:02x}{1:02x}/{:02x}{2:02x}{}", text(0), c[0], c[1], c[2], end);
+                let _ = write!(self.reply, "\x1b]{0};rgb:{1:02x}{1:02x}/{2:02x}{2:02x}/{3:02x}{3:02x}{4}", text(0), c[0], c[1], c[2], end);
             }
             b"52" => {
                 let data = params.get(2).copied().unwrap_or_default();
@@ -1077,7 +1080,7 @@ mod tests {
         s.resize(8, 2);
         s.feed(&mut vte::Parser::new(), b"\x1b[?1000l\x1b[?1l\x1b[?1049l!");
         assert!(!s.is_alt() && s.mouse == 0);
-        assert_eq!(s.lines().iter().map(|l| l.text(0, 8)).collect::<String>().trim_end(), "shell$ vi!m".replace("!m", "!").as_str());
+        assert_eq!(s.lines().iter().map(|l| l.text(0, 8)).collect::<String>().trim_end(), "shell$ vim!");
     }
 
     #[test]

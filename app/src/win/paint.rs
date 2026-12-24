@@ -811,6 +811,7 @@ impl App {
         let last_line = d.row_to_line((first + view_lines.ceil() as usize + 1).min(lines.saturating_sub(1)));
         let vis_b = if last_line + 1 < d.rope.len_lines() { d.rope.line_to_char(last_line + 1) } else { d.rope.len_chars() };
         let find_marks = if secondary { Vec::new() } else { self.find_marks(vis_a, vis_b) };
+        let renaming = self.rename_boxes();
         let usages = self.visible_usages(d, vis_a, vis_b);
         self.gfx.clip(body);
         let hot_commit = if secondary { None } else { super::vcs::blame::hot(self) };

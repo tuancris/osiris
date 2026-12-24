@@ -14,7 +14,7 @@ pub const TIMER_BULB: usize = 7;
 const DELAY_MS: u32 = 500;
 /// `Hit::Assist` of the bulb.
 pub const BULB: u16 = 5;
-pub const QUICKFIX: Icon = icon!("expui/codeInsight/quickfixBulb");
+pub const QUICKFIX: Icon = crate::icons::icon!("expui/codeInsight/quickfixBulb");
 
 /// The place actions were asked for: file, version, caret.
 type Place = (PathBuf, u64, usize);

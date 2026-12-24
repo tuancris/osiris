@@ -71,7 +71,7 @@ mod tools;
 mod ui;
 mod update;
 mod whatsnew;
-mod viewers;
+pub(crate) mod viewers;
 mod http;
 mod vcs;
 mod terminal;

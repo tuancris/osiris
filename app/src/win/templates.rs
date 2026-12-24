@@ -10,9 +10,9 @@ use crate::model::editor::{Caret, Document};
 use crate::model::lsp::Completion;
 use crate::model::snippet::Session;
 use crate::model::templates::{self as model, Candidate, Env, LiveTemplate, Postfix, Surrounder, Variable};
-use ide_language::syntax::SyntaxHighlightKind as K;
+use ide_language::SyntaxHighlightKind as K;
 
-pub const TEMPLATE: Icon = icon!("expui/nodes/template");
+pub const TEMPLATE: Icon = crate::icons::icon!("expui/nodes/template");
 pub const PAGE: &str = "Live Templates";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -502,4 +502,3 @@ fn closed(od: &super::app::OpenDoc, line: usize, start: u32, col: u32) -> bool {
         _ => true,
     }
 }
-

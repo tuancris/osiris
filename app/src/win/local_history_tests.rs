@@ -89,7 +89,7 @@ fn shown(a: &App) -> bool {
 }
 
 fn row_y(a: &App, line: usize) -> f32 {
-    a.editor_rect.y + (line as f32 - a.doc().unwrap().doc.scroll_line + 0.5) * a.gfx.line_h
+    a.editor_rect.y + (a.doc().unwrap().doc.line_to_row(line) as f32 - a.doc().unwrap().doc.scroll_line + 0.5) * a.gfx.line_h
 }
 
 fn press(a: &mut App, x: f32, y: f32) {

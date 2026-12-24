@@ -66,13 +66,11 @@ impl Node {
     /// Takes `group` out; its neighbour gets the room. Returns a group of that neighbour.
     pub fn remove(&mut self, group: u32) -> Option<u32> {
         let Node::Split { a, b, .. } = self else { return None };
-        for (gone, stays) in [(&**a, &**b), (&**b, &**a)] {
-            if *gone == Node::Group(group) {
-                let stays = stays.clone();
-                let next = stays.groups()[0];
-                *self = stays;
-                return Some(next);
-            }
+        if **a == Node::Group(group) || **b == Node::Group(group) {
+            let stays = if **a == Node::Group(group) { &**b } else { &**a };
+            let next = stays.groups()[0];
+            *self = stays.clone();
+            return Some(next);
         }
         a.remove(group).or_else(|| b.remove(group))
     }

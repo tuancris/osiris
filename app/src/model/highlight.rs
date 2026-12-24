@@ -77,7 +77,7 @@ impl Highlights {
         }
         let text = rope.to_string();
         if lang.0 == "http" {
-            return Self { version, lines: super::httplang::spans(&text) };
+            return Self { version, lines: super::httplang::spans(&text), fences: Vec::new(), fonts: Default::default() };
         }
         let mut lines: Vec<Vec<Span>> = vec![Vec::new(); rope.len_lines()];
         if let Some(h) = languages().syntax.highlights(lang, &text) {

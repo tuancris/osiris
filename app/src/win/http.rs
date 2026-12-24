@@ -592,7 +592,7 @@ impl HttpClient {
         let area = R::new(r.x, y, r.w, (r.b() - y).max(0.0));
         self.area = area;
         match self.log(a) {
-            Some(log) if area.h > 24.0 => console_in(a, T, area, Some(&log), true),
+            Some(log) if area.h > 24.0 => console_in(a, T, area, &log, true),
             _ => {}
         }
     }

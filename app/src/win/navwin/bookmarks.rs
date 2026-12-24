@@ -185,7 +185,7 @@ pub fn open_line(a: &App, p: &Path, line: usize) -> Option<String> {
 
 impl Bookmarks {
     pub fn new() -> Self {
-        Self { tree: Tree { multi: true, ..Default::default() }, loaded: false, stale: true, shown: HashMap::new(), texts: HashMap::new(), rx: None, side: Side::new("bookmarks", false) }
+        Self { tree: { let mut t = Tree::default(); t.multi = true; t }, loaded: false, stale: true, shown: HashMap::new(), texts: HashMap::new(), rx: None, side: Side::new("bookmarks", false) }
     }
     fn load(&mut self, a: &mut App) {
         if self.loaded {

@@ -283,6 +283,8 @@ impl App {
                 | "file.lineSeparators.crLf" | "file.lineSeparators.lf" | "file.lineSeparators.cr"
                 | "project.copyElement" | "run.runContext" | "run.debugContext" | "vcs.addToVcs"
                 | "vcs.showDiff" | "vcs.localHistory" | "localHistory.putLabel"
+                | "find.usages" | "find.showUsages" | "navigate.toggleBookmark" | "navigate.toggleBookmarkWithMnemonic"
+                | "navigate.typeHierarchy" | "navigate.callHierarchy" | "navigate.methodHierarchy"
                 | "editor.contextInfo" | "find.structural" | "find.replaceStructural" | "editor.toggleSoftWrap" | "editor.toggleRenderedDocs"))
             && !matches!(c,"refactor.safeDelete" | "code.pasteFromHistory" | "code.pasteAsPlainText") {
             (Action::ChooseSource(c), true)

@@ -264,6 +264,7 @@ mod ui {
         send(&mut a, VK_C, true, false, false);
         assert_eq!(sys::clipboard_get(a.hwnd).as_deref(), Some("beta"));
         assert_eq!(term(&mut a, |t| t.selection()), None, "Ctrl+C again interrupts");
+        a.last_click.0 = Instant::now() - Duration::from_secs(5);
         // A double click takes the word, a triple click the line.
         for _ in 0..2 {
             a.on_mouse_down(from.0, from.1);
@@ -278,7 +279,7 @@ mod ui {
         term(&mut a, |t| t.find.as_mut().unwrap().field.set(""));
         typed(&mut a, "việt");
         assert_eq!(term(&mut a, |t| t.find.as_ref().unwrap().counter()), "1/1");
-        click(&mut a, find::OPTIONS);
+        click(&mut a, crate::win::terminal::find::OPTIONS);
         assert_eq!(term(&mut a, |t| t.find.as_ref().unwrap().counter()), "0 results");
         send(&mut a, VK_ESCAPE, false, false, false);
         assert!(term(&mut a, |t| t.find.is_none()));
@@ -399,11 +400,13 @@ mod ui {
         a.with_panel(T, |p, a| p.action(a, A_CLOSE));
         assert_eq!(a.dialog.as_ref().map(|d| d.title()).as_deref(), Some("Process 'Local' Is Running"));
         a.close_dialog();
+        assert!(term(&mut a, |t| t.selection()).is_none());
+        assert_eq!(super::keys::encode(VK_C.0, &Mods { ctrl:true, alt:false, shift:false }, false).as_deref(), Some("\x03"));
         // Ctrl+C reaches the program.
         send(&mut a, VK_C, true, false, false);
         let since = Instant::now();
         while term(&mut a, |t| { let s = t.session().unwrap(); s.manager.is_busy(s.info.id).unwrap_or(true) }) {
-            assert!(since.elapsed() < Duration::from_secs(10), "still running");
+            assert!(since.elapsed() < Duration::from_secs(10), "still running: {}", term(&mut a, |t| text(t.session().unwrap())));
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(Duration::from_millis(2000));

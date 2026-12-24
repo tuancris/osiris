@@ -107,6 +107,18 @@ fn activate(shell: &str, venv: &Path) -> (Vec<String>, Option<PathBuf>) {
 /// anything. The reply is written from the output thread itself, so the shell
 /// never waits for the UI thread to wake up.
 fn spawn(key: &Key, (cols, rows): (usize, usize), env: std::collections::BTreeMap<String, String>, notify: Notify) -> Result<Session, String> {
+    // A launcher can pass its ignore-Ctrl+C flag to the IDE and every shell it starts.
+    // Reset that inherited flag before creating the first ConPTY child.
+    #[cfg(windows)]
+    {
+        static RESET: std::sync::Once = std::sync::Once::new();
+        RESET.call_once(|| {
+            #[link(name = "kernel32")]
+            unsafe extern "system" { fn SetConsoleCtrlHandler(handler: usize, ignore: i32) -> i32; }
+            // SAFETY: a null handler with FALSE restores normal Ctrl+C processing.
+            unsafe { SetConsoleCtrlHandler(0, 0); }
+        });
+    }
     let manager = Arc::new(TerminalManager::new());
     let screen = Arc::new(Mutex::new(Screen::new(cols, rows)));
     let link: Link = Default::default();

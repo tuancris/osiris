@@ -16,6 +16,8 @@ macro_rules! icon {
     };
 }
 
+pub(crate) use icon;
+
 pub const MAIN_MENU: Icon = icon!("osiris/general/mainMenu", light_only);
 pub const WIN_MIN: Icon = icon!("osiris/general/windowMinimize", light_only);
 pub const WIN_MAX: Icon = icon!("osiris/general/windowMaximize", light_only);

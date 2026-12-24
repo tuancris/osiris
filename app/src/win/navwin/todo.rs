@@ -73,7 +73,7 @@ impl Todo {
             scan: None,
             next: None,
             live: HashMap::new(),
-            tree: Tree { open_branches: true, ..Default::default() },
+            tree: { let mut t = Tree::default(); t.open_branches = true; t },
             tab: crate::state::get("todo.tab").and_then(|v| v.parse().ok()).unwrap_or(0usize).min(2),
             stale: true,
             current: None,

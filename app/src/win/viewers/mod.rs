@@ -135,7 +135,7 @@ pub fn of_text(path: Option<&Path>) -> Option<Box<View>> {
         (last("viewers.svg.mode"), Pane::Svg(image::Image::svg()))
     } else if markdown::is_markdown(Some(path)) {
         let mode = LAYOUTS.with_borrow(|l| l.get(path).copied()).unwrap_or_else(|| last("viewers.markdown.mode"));
-        (mode, Pane::Md(Box::new(markdown::Preview { focus: mode == Mode::Preview, ..Default::default() })))
+        (mode, Pane::Md(Box::new({ let mut p = markdown::Preview::default(); p.focus = mode == Mode::Preview; p })))
     } else if csv::is_csv(path) {
         return Some(Box::new(View::Csv(Box::new(csv::Csv::new()))));
     } else {
