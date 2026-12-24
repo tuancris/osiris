@@ -254,7 +254,7 @@ impl App {
             od.doc.caret = p;
             od.doc.anchor = p;
             od.doc.extra.clear();
-            od.doc.scroll_line = (line as f32 - 10.0).max(0.0);
+            od.doc.scroll_line = (od.doc.line_to_row(line) as f32 - 10.0).max(0.0);
             if let Some(point) = origin && (point.path != path || point.pos != p) {
                 self.nav.push(point);
             }
@@ -316,6 +316,7 @@ impl App {
                 }
                 lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
                 lsp::Event::CodeActions(items) => self.show_code_actions(items),
+                lsp::Event::Count { path, version, line, n } => super::code_vision::answer(&path, version, line, n),
                 lsp::Event::Highlights { path, version, items } => self.usages_answer(path, version, items),
                 lsp::Event::Signature { path, sig } => {
                     if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&path) {

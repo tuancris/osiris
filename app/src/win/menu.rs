@@ -67,6 +67,8 @@ pub enum Action {
     RunTest(usize),
     /// The menu of the Git annotations (`vcs/blame.rs`).
     Blame(u32),
+    /// The menu of a Code Vision hint.
+    Vision(u32),
     /// Indentation of the active file: spaces, or 0 for tabs.
     SetIndent(u8),
     RestartLsp(&'static str),

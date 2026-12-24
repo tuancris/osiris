@@ -93,8 +93,9 @@ impl App {
         let (line, col) = d.line_col(d.caret);
         let view = (body.h / line_h).max(1.0);
         let l = d.line_to_row(line) as f32;
+        // Coming from below, a declaration shows with the row above it.
         if l < d.scroll_line {
-            d.scroll_line = l;
+            d.scroll_line = l - d.lens_above(line) as u8 as f32;
         } else if l + 1.0 > d.scroll_line + view {
             d.scroll_line = l + 1.0 - view;
         }
@@ -380,6 +381,7 @@ impl App {
                 self.click_problem(i);
             }
             Some(Hit::ProblemAct(i)) => self.problem_action(i),
+            Some(Hit::Vision(kind, line)) => super::code_vision::click(self, kind, line),
             Some(Hit::InlineBlame) => super::vcs::blame::press_inline(self),
             Some(Hit::Gutter) if super::vcs::blame::press(self, x, y) => {}
             Some(Hit::Gutter) => {

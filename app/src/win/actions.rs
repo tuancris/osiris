@@ -437,6 +437,7 @@ impl App {
                 self.with_panel(t, |p, app| p.context(app, id, x, y));
             }
             Some(Hit::View(_)) => super::viewers::context(self, x, y),
+            Some(Hit::Vision(kind, _)) => super::code_vision::context(self, kind, x, y),
             Some(Hit::EditorText | Hit::Gutter | Hit::InlineBlame) => {
                 self.focus = Focus::Editor;
                 if super::vcs::blame::context(self, x, y) { return; }
@@ -573,6 +574,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 app.git_stream(&refs);
             });
         }
+        Action::Vision(id) => {super::with_app(|a| super::code_vision::action(a, id));}
         Action::Blame(id) => {super::with_app(|a| super::vcs::blame::action(a, id));}
         Action::RunTest(line) => {super::with_app(|a| a.run_test_at(line));}
         Action::SetIndent(n) => {super::with_app(|a| a.set_indent(n));}
@@ -770,6 +772,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
                 app.bottom_h = 280.0;
             });
         }
+        "editor.toggleCodeVision"=>{super::with_app(super::code_vision::toggle);}
         "edit.blame"=>{super::with_app(|a|super::vcs::blame::toggle(a));}
         "vcs.nextChange"|"vcs.prevChange"|"vcs.rollbackLines"=>{super::with_app(|a|super::diff::hunk::command(a,c));}
         "edit.resolve"=>{super::with_app(super::diff::merge::open);}

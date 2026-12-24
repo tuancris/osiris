@@ -191,6 +191,14 @@ pub struct Form {
     view_h: f32,
 }
 
+/// Changes one global setting outside the dialog.
+pub fn set_global(project: Option<&Path>, key: &'static str, v: Value) -> Result<(), String> {
+    let mut store = SettingsStore::load(&config_dir(), project);
+    store.set(SettingsScope::Global, key, v).map_err(|e| e.to_string())?;
+    state::install_options(store.effective());
+    Ok(())
+}
+
 impl Form {
     pub fn new(project: Option<&Path>) -> Self {
         Self::with_dir(&config_dir(), project)

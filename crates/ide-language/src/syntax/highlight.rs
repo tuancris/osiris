@@ -180,7 +180,8 @@ const CAPTURES: &[(&str, Paint)] = {
         ("character", Kind(K::String)),
         ("number", Kind(K::Number)),
         ("float", Kind(K::Number)),
-        ("constant.builtin", Kind(K::Constant)),
+        // `true`, `null`, `None`: keywords in IDEA's schemes.
+        ("constant.builtin", Kind(K::Keyword)),
         ("constant.macro", Kind(K::Macro)),
         ("constant", Kind(K::Constant)),
         // nvim greys out unused bindings (`_acc`); IDEA shows them as variables.
@@ -346,10 +347,10 @@ fn lua_pattern_to_regex(pat: &str) -> String {
 }
 
 /// Byte value for "no colour" in the paint buffer; kinds are `1 + index`.
-const NONE: u8 = 0;
+pub(super) const NONE: u8 = 0;
 
 /// Colours `out[start..end]`, one byte per byte of the text.
-fn fill(out: &mut [u8], start: usize, end: usize, kind: SyntaxHighlightKind) {
+pub(super) fn fill(out: &mut [u8], start: usize, end: usize, kind: SyntaxHighlightKind) {
     out[start..end].fill(1 + kind as u8);
 }
 
@@ -389,17 +390,52 @@ fn paint_embedded(syntax: &Syntax, lang: &str, text: &str, out: &mut [u8], depth
 fn paint(syntax: &Syntax, g: &Grammar, tree: &Tree, text: &str, out: &mut [u8], depth: u8) -> bool {
     let Some(q) = g.highlight_query() else { return false };
     paint_query(q, tree, text, out);
-    if g.spec.name == "html" {
-        paint_html_blocks(syntax, tree, text, out, depth);
-    } else if g.spec.name == "python" {
-        super::web::walk(tree.root_node(), &mut |n| {
-            if n.kind() == "keyword_argument" && let Some(key) = n.child_by_field_name("name") {
-                fill(out,key.start_byte(),key.end_byte(),SyntaxHighlightKind::KeywordArgument);
+    match g.spec.name {
+        "html" => paint_html_blocks(syntax, tree, text, out, depth),
+        "python" => super::python_colors::paint(tree, text, out),
+        "json" => super::web::walk(tree.root_node(), &mut |n| {
+            if n.kind() == "pair" && let Some(key) = n.child_by_field_name("key") {
+                fill(out, key.start_byte(), key.end_byte(), SyntaxHighlightKind::Property);
             }
             true
-        });
+        }),
+        _ => paint_declarations(tree, out),
     }
     true
+}
+
+/// Names of declared functions and methods, which most grammars' queries capture like calls.
+fn paint_declarations(tree: &Tree, out: &mut [u8]) {
+    super::web::walk(tree.root_node(), &mut |n| {
+        let name = match n.kind() {
+            "function_declaration" | "generator_function_declaration" | "function_definition" | "function_item"
+            | "function_signature_item" | "function_signature" | "method_declaration" | "method_definition" | "method_signature"
+            | "abstract_method_signature" | "constructor_declaration" | "local_function_statement" | "method"
+            | "singleton_method" => match (n.child_by_field_name("name"), n.child_by_field_name("declarator")) {
+                (Some(name), _) => Some(name),
+                (None, declarator) => declarator.and_then(declared_name),
+            },
+            _ => None,
+        };
+        if let Some(name) = name.filter(|n| n.child_count() == 0) {
+            fill(out, name.start_byte(), name.end_byte(), SyntaxHighlightKind::Function);
+        }
+        true
+    });
+}
+
+/// The name in a C or C++ declarator: `*f(int)`, `A::f()`.
+fn declared_name(mut n: Node<'_>) -> Option<Node<'_>> {
+    let mut called = false;
+    loop {
+        called |= n.kind() == "function_declarator";
+        match n.child_by_field_name("declarator").or_else(|| n.child_by_field_name("name")) {
+            Some(inner) => n = inner,
+            // `int &f()`: the reference has no field for what it declares.
+            None if n.kind() == "reference_declarator" => n = n.named_child(0)?,
+            None => return called.then_some(n),
+        }
+    }
 }
 
 /// `<script>` and `<style>` bodies in their own language.
@@ -447,7 +483,16 @@ fn paint_query(q: &HighlightQuery, tree: &Tree, text: &str, painted: &mut [u8]) 
             if let Some(paint) = q.paints[c.index as usize] {
                 let r = c.node.byte_range();
                 if r.start < r.end {
-                    let rank = if q.first_wins { usize::MAX - m.pattern_index } else { m.pattern_index };
+                    // A grammar's catch-alls (`(identifier) @variable`) only fill what no other pattern
+                    // names, wherever its query lists them.
+                    let rank = match () {
+                        _ if !q.first_wins => m.pattern_index,
+                        _ => match q.query.capture_names()[c.index as usize] {
+                            "variable" => 0,
+                            "property" => 1,
+                            _ => usize::MAX - m.pattern_index,
+                        },
+                    };
                     captures.push((r.end - r.start, rank, r.start, r.end, paint));
                 }
             }

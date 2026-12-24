@@ -287,13 +287,60 @@ impl Document {
         n
     }
 
-    /// Visual row of a (visible) line.
+    /// Visual row of a (visible) line, below its Code Vision row.
     pub fn line_to_row(&self, line: usize) -> usize {
+        let above = if self.folds.is_empty() {
+            self.lens_rows.partition_point(|&l| l <= line)
+        } else {
+            self.lens_rows.iter().take_while(|&&l| l <= line).filter(|&&l| !self.hidden(l)).count()
+        };
+        self.fold_row(line) + above
+    }
+
+    /// Whether a Code Vision row stands above `line`.
+    pub fn lens_above(&self, line: usize) -> bool {
+        self.lens_rows.binary_search(&line).is_ok()
+    }
+
+    fn fold_row(&self, line: usize) -> usize {
         if self.folds.is_empty() { line } else { line - self.hidden_before(line) }
     }
 
-    /// Document line shown at visual row `row`.
+    /// Document line shown at visual row `row`; for a Code Vision row, the line below it.
     pub fn row_to_line(&self, row: usize) -> usize {
+        self.row_at(row).0
+    }
+
+    /// The line of a visual row and whether the row is its Code Vision row.
+    pub fn row_at(&self, row: usize) -> (usize, bool) {
+        let mut above = 0;
+        if self.folds.is_empty() {
+            // Row of the i-th Code Vision row: its line plus those before it.
+            let (mut a, mut b) = (0, self.lens_rows.len());
+            while a < b {
+                let m = (a + b) / 2;
+                if self.lens_rows[m] + m < row { a = m + 1 } else { b = m }
+            }
+            above = a;
+            if self.lens_rows.get(a).is_some_and(|l| l + a == row) {
+                return (self.lens_rows[a], true);
+            }
+        } else {
+            for &l in self.lens_rows.iter().filter(|&&l| !self.hidden(l)) {
+                let r = self.fold_row(l) + above;
+                if r == row {
+                    return (l, true);
+                }
+                if r > row {
+                    break;
+                }
+                above += 1;
+            }
+        }
+        (self.fold_line(row - above), false)
+    }
+
+    fn fold_line(&self, row: usize) -> usize {
         if self.folds.is_empty() {
             return row.min(self.rope.len_lines().saturating_sub(1));
         }
@@ -312,7 +359,8 @@ impl Document {
 
     pub fn row_count(&self) -> usize {
         let n = self.rope.len_lines();
-        if self.folds.is_empty() { n } else { n - self.hidden_before(n) }
+        let lenses = if self.folds.is_empty() { self.lens_rows.len() } else { self.lens_rows.iter().filter(|&&l| !self.hidden(l)).count() };
+        lenses + if self.folds.is_empty() { n } else { n - self.hidden_before(n) }
     }
 
     /// Region (computed or collapsed) whose header is `line`.
@@ -468,6 +516,37 @@ mod tests {
         let text = "d = {\n    'a': 1,\n}\ns = \"\"\"\n{\n\"\"\"\n";
         let r = compute_regions(&Rope::from_str(text), true);
         assert_eq!(r, vec![FoldRegion { start: 0, end: 2, open_col: Some(4) }]);
+    }
+
+    #[test]
+    fn code_vision_rows_take_part_in_the_mapping() {
+        let mut d = Document::from_text(None, "a {\n b\n}\nc {\n d\n}\ne\n");
+        d.lens_rows = vec![0, 3, 6];
+        d.refresh_regions();
+        let check = |d: &Document| {
+            let mut rows = 0;
+            for l in (0..d.line_count()).filter(|&l| !d.hidden(l)) {
+                let r = d.line_to_row(l);
+                assert_eq!(d.row_at(r), (l, false));
+                if d.lens_above(l) {
+                    assert_eq!(d.row_at(r - 1), (l, true));
+                    rows += 1;
+                }
+                rows += 1;
+            }
+            assert_eq!(d.row_count(), rows);
+        };
+        check(&d);
+        assert_eq!(d.line_to_row(3), 5);
+        d.toggle_fold(0);
+        check(&d);
+        d.expand_all();
+        // A new line in front of a declaration moves its row along.
+        let p = d.pos(3, 0);
+        (d.caret, d.anchor) = (p, p);
+        d.insert("\n", super::super::EditKind::Other);
+        assert_eq!(d.lens_rows, [0, 4, 7]);
+        check(&d);
     }
 
     #[test]

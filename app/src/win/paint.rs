@@ -759,6 +759,7 @@ impl App {
     fn paint_text(&mut self, body: R, secondary:bool) {
         let Some(body) = super::viewers::paint(self, body, secondary) else { return };
         super::vcs::blame::sync(self);
+        if !secondary { super::code_vision::sync(self); }
         let t = self.theme;
         let line_h = self.gfx.line_h;
         let gutter = self.gutter_width();
@@ -827,11 +828,16 @@ impl App {
         use super::actions::gaps;
         let wrap=d_path.is_some_and(gaps::soft_wrap);
         let docs=d_path.filter(|p|gaps::rendered_docs(p)).map(|_|gaps::doc_comment_lines(d));
+        /// A Code Vision row, above its line.
+        const LENS: usize = usize::MAX;
+        let mut vision = Vec::new();
         let mut rows=Vec::new();
         let count=view_lines.ceil() as usize+1;
         for row in first..lines.min(first+count){
-            let line=d.row_to_line(row);
-            if wrap{
+            let (line,lens)=d.row_at(row);
+            if lens{
+                rows.push((line,LENS,0));
+            }else if wrap{
                 let cols=((body.x+body.w-text_x-14.)/self.gfx.char_w) as usize;
                 rows.extend(gaps::wrap_segments(&d.line_text(line),cols).into_iter().map(|(b,e)|(line,b,e)));
             }else{rows.push((line,0,usize::MAX));}
@@ -839,6 +845,19 @@ impl App {
         }
         for (i,&(line,offset,end)) in rows.iter().take(count).enumerate(){
             let y = body.y + i as f32 * line_h - y_off;
+            let area = R::new(text_x, body.y, body.r() - text_x, body.h);
+            if offset == LENS {
+                if let Some(p) = d_path {
+                    let text = d.line_text(line);
+                    let lead = text.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+                    let tab = e.tab_size.clamp(1, 16) as usize;
+                    let x = text_x - d.scroll_x + crate::model::editor::carets::cells_for_col(&text, lead, tab) as f32 * self.gfx.char_w;
+                    self.gfx.clip(area);
+                    vision.extend(super::code_vision::paint(self, p, line, false, x, y, area));
+                    self.gfx.unclip();
+                }
+                continue;
+            }
             let mut text = d.line_text(line);
             if docs.as_ref().is_some_and(|v|v.get(line)==Some(&true))&&line!=caret_line{text=gaps::render_doc_line(&text);}
             if wrap{text=text.chars().skip(offset).take(end-offset).collect();}
@@ -1002,6 +1021,12 @@ impl App {
                     tail = self.gfx.char_w * 3.0 + self.gfx.measure(&s, Font::Code);
                 }
             }
+            if !secondary && let Some(p) = d_path && end >= text.chars().count() {
+                let x = x0 + tail + hit_x(&layout, text.encode_utf16().count() as u32).0 + 12.0;
+                let hits = super::code_vision::paint(self, p, line, true, x, y, area);
+                if let Some((r, _)) = hits.last() { tail += r.r() - x + 12.0; }
+                vision.extend(hits);
+            }
             if let Some(s) = inline_blame.as_ref().filter(|_| line == caret_line && end >= d.line_text(line).chars().count()) {
                 let blank = text.trim().is_empty();
                 let x = x0 + tail + if blank { 0. } else { hit_x(&layout, text.encode_utf16().count() as u32).0 + self.gfx.char_w * 3.0 };
@@ -1035,6 +1060,7 @@ impl App {
         if let Some(r) = inline_blame_r && r.x >= text_x && self.doc().is_some_and(super::vcs::blame::inline_clickable) {
             self.hit(r, Hit::InlineBlame);
         }
+        for (r, h) in vision { self.hit(r, h); }
         // A file that fits has no scrollbar.
         if lines as f32 > view_lines || scroll > 0.0 {
             self.vscroll(body, content, scroll * line_h, Some(Hit::EditorVScroll));
