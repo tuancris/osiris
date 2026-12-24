@@ -787,11 +787,11 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::Panel(app::Tool::DatabaseOutput, id)) if panels::database::resizing(a, id, x, y) => IDC_SIZEWE,
                     Some(Hit::Panel(app::Tool::Services | app::Tool::HttpClient, panels::services::SPLIT)) => IDC_SIZEWE,
                     Some(Hit::Panel(t, id)) => {
-                        match a.with_panel(t, |p, _| (p.text_cursor(id), p.split_cursor(id))) {
-                            Some((true, _)) => IDC_IBEAM,
-                            Some((_, Some(rows))) => if rows { IDC_SIZENS } else { IDC_SIZEWE },
-                            _ => IDC_ARROW,
-                        }
+                        a.with_panel(t, |p, _| match p.split_cursor(id) {
+                            Some(down) => if down { IDC_SIZENS } else { IDC_SIZEWE },
+                            _ if p.link_cursor(id) => IDC_HAND,
+                            _ => if p.text_cursor(id) { IDC_IBEAM } else { IDC_ARROW },
+                        }).unwrap_or(IDC_ARROW)
                     }
                     Some(Hit::Dialog(runconfigs::SPLIT | runconfigs::RIGHT)) => IDC_SIZEWE,
                     Some(Hit::Dialog(runconfigs::BOTTOM)) => IDC_SIZENS,

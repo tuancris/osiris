@@ -634,6 +634,7 @@ impl App {
             Hit::RunBar(B_WRAP) => s("Soft-Wrap", ""),
             Hit::Panel(Tool::Services, id) => super::panels::services::tip(id),
             Hit::Panel(Tool::HttpClient, id) => super::http::tip(id),
+            Hit::Panel(Tool::Terminal, id) => super::terminal::tip(id),
             Hit::Panel(Tool::DatabaseOutput, id) => super::panels::database::tip(id),
             Hit::Panel(tool, id) => self.panels.get(&tool)?.tip(id),
             _ => None,

@@ -56,6 +56,7 @@ encoding_rs.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 vte = "0.15"
+unicode-width = "0.2"
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [target.'cfg(windows)'.dependencies]

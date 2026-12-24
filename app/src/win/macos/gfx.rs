@@ -53,6 +53,10 @@ pub enum Font {
     Ui18Bold,
     Code,
     Code12,
+    /// The Terminal's own font, see [`Gfx::set_term_font`].
+    Term,
+    TermBold,
+    TermItalic,
 }
 
 pub enum Align {
@@ -88,6 +92,10 @@ pub struct Gfx {
     pub code_size: f32,
     pub line_h: f32,
     pub char_w: f32,
+    /// Cell of the terminal font.
+    pub term_w: f32,
+    pub term_h: f32,
+    term_font: (String, f32),
     ui_family: String,
     code_family: String,
     ctx: Cell<CGContextRef>,
@@ -153,6 +161,9 @@ impl Gfx {
             code_size: 13.0,
             line_h: 22.0,
             char_w: 7.8,
+            term_w: 7.8,
+            term_h: 17.0,
+            term_font: Default::default(),
             ui_family: ui.into(),
             code_family: code.into(),
             ctx: Cell::new(std::ptr::null_mut()),
@@ -218,6 +229,27 @@ impl Gfx {
 
     fn c(&self) -> CGContextRef {
         self.ctx.get()
+    }
+
+    /// The terminal's font: `family` (`None` = the editor's) at `size`; sets `term_w` and `term_h`.
+    pub fn set_term_font(&mut self, family: Option<&str>, size: f32) {
+        let family = family.filter(|f| family_installed(f)).map_or_else(|| self.code_family.clone(), str::to_owned);
+        if self.term_font == (family.clone(), size) {
+            return;
+        }
+        for (f, weight, italic) in [(Font::Term, DWRITE_FONT_WEIGHT_NORMAL.0, false), (Font::TermBold, 700, false), (Font::TermItalic, DWRITE_FONT_WEIGHT_NORMAL.0, true)] {
+            let format = IDWriteTextFormat::new(&family, size, weight, italic);
+            unsafe {
+                let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+            if f == Font::Term {
+                self.term_w = format.measure("MMMMMMMMMM") / 10.0;
+            }
+            self.formats.insert(f, format);
+        }
+        self.term_h = (size * 1.32).ceil();
+        self.term_font = (family, size);
     }
 
     /// Wrapped multi-line text in any installed (or bundled) family, with a fixed line height.

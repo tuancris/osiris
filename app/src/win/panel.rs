@@ -40,6 +40,12 @@ pub trait Panel: Any {
     fn action(&mut self, _app: &mut App, _id: u32) {}
     /// Mouse moved with the button down after a click on one of this panel's hits.
     fn drag(&mut self, _app: &mut App, _x: f32, _y: f32) {}
+    /// The button went up after a click on one of this panel's hits.
+    fn release(&mut self, _app: &mut App, _x: f32, _y: f32) {}
+    /// Middle click on one of this panel's hits. Return true when used.
+    fn middle(&mut self, _app: &mut App, _id: u32, _x: f32, _y: f32) -> bool {
+        false
+    }
     /// Keys while the panel has focus. Return true when consumed.
     fn key(&mut self, _app: &mut App, _vk: u16, _m: &Mods) -> bool {
         false
@@ -72,6 +78,10 @@ pub trait Panel: Any {
     /// Own entries of the ⋮ menu, after the header buttons.
     fn options(&self, _app: &App) -> Vec<super::menu::MenuItem> {
         Vec::new()
+    }
+    /// Hand cursor over this hit id (a link).
+    fn link_cursor(&self, _id: u32) -> bool {
+        false
     }
     fn as_any(&mut self) -> &mut dyn Any;
 }
