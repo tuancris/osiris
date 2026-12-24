@@ -16,9 +16,6 @@ use super::tools::Tool;
 use crate::icons::Icon;
 use std::any::Any;
 
-/// `Panel::action` id the Bookmarks tool window treats as "toggle a bookmark at the caret" (F11).
-pub const ACTION_TOGGLE_BOOKMARK: u32 = 0xB00C;
-
 pub trait Panel: Any {
     /// Header buttons left of "Hide": (id, icon, tooltip). Clicking one calls `action`.
     fn actions(&self, _app: &App) -> Vec<(u32, Icon, &'static str)> {
@@ -63,6 +60,18 @@ pub trait Panel: Any {
     /// I-beam cursor over this hit id.
     fn text_cursor(&self, _id: u32) -> bool {
         false
+    }
+    /// Resize cursor over a splitter: `Some(true)` between rows, `Some(false)` between columns.
+    fn split_cursor(&self, _id: u32) -> Option<bool> {
+        None
+    }
+    /// The tooltip of a control: its name and shortcut.
+    fn tip(&self, _id: u32) -> Option<(String, &'static str)> {
+        None
+    }
+    /// Own entries of the ⋮ menu, after the header buttons.
+    fn options(&self, _app: &App) -> Vec<super::menu::MenuItem> {
+        Vec::new()
     }
     fn as_any(&mut self) -> &mut dyn Any;
 }

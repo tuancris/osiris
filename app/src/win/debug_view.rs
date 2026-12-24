@@ -633,6 +633,7 @@ impl App {
             Hit::RunBar(B_LEVELS) => s("Log Levels", ""),
             Hit::RunBar(B_WRAP) => s("Soft-Wrap", ""),
             Hit::Panel(Tool::DatabaseOutput, id) => super::panels::database::tip(id),
+            Hit::Panel(tool, id) => self.panels.get(&tool)?.tip(id),
             _ => None,
         }
     }

@@ -139,6 +139,7 @@ impl App {
                 if let Some(set) = self.ide.bookmarks.get(&path) {
                     let map = map_lines(&old, &new, set);
                     if map.iter().any(|(a, b)| Some(*a) != *b) {
+                        super::navwin::bookmarks::remap(self, &path, &map);
                         let set: BTreeSet<usize> = map.iter().filter_map(|m| m.1).collect();
                         if set.is_empty() { self.ide.bookmarks.remove(&path); } else { self.ide.bookmarks.insert(path.clone(), set); }
                         self.ide.lines_moved = true;

@@ -880,6 +880,7 @@ impl App {
         key=VIRTUAL_KEY(vk);
         if super::viewers::key(self, vk, &m) { return (Command::Repaint, true); }
         if self.popup.is_none() && super::settings::extra_action(vk,&m).is_none() && let Some(c)=super::search::commands::key(self,vk,&m){return (Command::Action(Action::Cmd(c)),true)}
+        if !(m.ctrl&&m.alt&&unsafe{GetKeyState(VK_RMENU.0 as i32)}<0) && super::settings::extra_action(vk,&m).is_none() && let Some(c)=super::navwin::key(self,vk,&m){return (Command::Action(Action::Cmd(c)),true)}
         if self.popup.is_none() && let Some(c)=super::actions::gaps::shortcut(self,vk,m.ctrl,m.shift,m.alt){return (if c.is_empty(){Command::Repaint}else{Command::Action(Action::Cmd(c))},true)}
         if let Some(r) = super::vim::key(self, vk) { return r; }
         if let Some(r)=self.tree_file_key(key,&m){return r}
@@ -1003,10 +1004,6 @@ impl App {
             }
             (false, false, true, VK_0) => {
                 self.toggle_tool(Tool::Commit);
-                return (Command::Repaint, true);
-            }
-            (false, false, false, VK_F11) if self.focus == Focus::Editor => {
-                self.with_panel(Tool::Bookmarks, |p, app| p.action(app, super::panel::ACTION_TOGGLE_BOOKMARK));
                 return (Command::Repaint, true);
             }
             (true, true, false, VK_O) => return (Command::OpenProject, true),

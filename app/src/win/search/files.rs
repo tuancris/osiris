@@ -8,7 +8,6 @@ use super::super::gfx::{Align, Font, R};
 use super::super::input::Mods;
 use super::super::menu::{Action, MenuItem};
 use super::super::panel::Dialog;
-use super::super::panels::Nav;
 use super::super::tools::Tool;
 use super::super::ui::TextField;
 use super::{Inline, LineColors, List, Preview, Shell, alt_only, code_line, field_h, inline_button, mnemonic, no_mods, search_field};
@@ -414,9 +413,9 @@ impl FindInFiles {
         }
         self.remember();
         let q = self.build(a);
-        a.panel::<Nav, _>(Tool::Find, |n, _| n.preset(q));
+        let with = self.replacement().map(|r| r.1);
         self.closed = true;
-        a.show_tool(Tool::Find);
+        super::super::navwin::find::show(a, q, with);
     }
 
     // -------------------------------------------------------------- replace
@@ -440,7 +439,7 @@ impl FindInFiles {
         let Some((re, r)) = self.replacement() else { return };
         let Some((path, line)) = self.selected().map(|(f, l)| (f.path.clone(), l.line)) else { return };
         self.remember();
-        match replace_file(a, &path, &re, &r, Some(line)) {
+        match replace_file(a, &path, &re, &r, Some(&[line].into())) {
             Ok(0) => a.flash("The file has changed: search again"),
             Ok(_) => {}
             Err(e) => {
@@ -882,7 +881,7 @@ fn diff_rows(text: &str, edits: &[(usize, usize, String)]) -> Vec<(u8, usize, St
 }
 
 /// Replaces in an open editor (one undo step) or in the file. Returns the number of replacements.
-fn replace_file(a: &mut App, path: &Path, re: &regex::Regex, r: &Replacement, line: Option<usize>) -> Result<usize, String> {
+pub(crate) fn replace_file(a: &mut App, path: &Path, re: &regex::Regex, r: &Replacement, line: Option<&std::collections::BTreeSet<usize>>) -> Result<usize, String> {
     let Some(i) = a.docs.iter().position(|d| d.page.is_none() && d.doc.path.as_deref() == Some(path)) else { return rewrite(&local_history::store(), path, re, r, line) };
     let d = &mut a.docs[i];
     let text = d.doc.rope.to_string();
@@ -898,7 +897,7 @@ fn replace_file(a: &mut App, path: &Path, re: &regex::Regex, r: &Replacement, li
 }
 
 /// Rewrites a closed UTF-8 file, keeping its BOM and line ends and its old text in Local History.
-fn rewrite(history: &local_history::Store, path: &Path, re: &regex::Regex, r: &Replacement, line: Option<usize>) -> Result<usize, String> {
+pub(crate) fn rewrite(history: &local_history::Store, path: &Path, re: &regex::Regex, r: &Replacement, line: Option<&std::collections::BTreeSet<usize>>) -> Result<usize, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(0);

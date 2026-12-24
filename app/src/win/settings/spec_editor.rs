@@ -1452,7 +1452,7 @@ pub static PAGES: &[Page] = &[
         40,
         &["todo", "fixme", "hack", "pattern"],
         false,
-        "TODO patterns and filters are edited in the editor window."
+        ""
     ),
     note_page!(
         "editor.vim",

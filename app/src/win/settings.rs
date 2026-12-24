@@ -188,6 +188,8 @@ fn keymap_roundtrip(){
 pub struct SettingsDialog {
     ssh:Option<super::ssh::Page>,
     servers: servers::Page,
+    /// Editor › TODO, created when first shown.
+    todo: Option<super::navwin::todo_settings::Page>,
     creating:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
     detecting:Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     interpreters:Vec<PathBuf>,
@@ -274,7 +276,7 @@ impl SettingsDialog {
             keymap_scroll: 0.0,
             done: false,
             project,
-            ssh:None, servers: Default::default(), agents: None,
+            ssh:None, servers: Default::default(), todo: None, agents: None,
         };
         let start = page.as_deref().and_then(|p| d.find_page(p)).or_else(|| d.roots.first().copied()).unwrap_or(0);
         // A group folder opens on its first page, like OpenIDEA.
@@ -362,7 +364,10 @@ impl SettingsDialog {
     /// Whether the selected page is drawn entirely by native code (no option sections).
     fn ssh_page(&self)->bool{self.spec().is_some_and(|p|p.id=="tools.sshConfigurations")}
     fn full_native(&self) -> bool {
-        matches!(self.page, 3 | 10 | 11 | 12) || self.servers_page()
+        matches!(self.page, 3 | 10 | 11 | 12) || self.servers_page() || self.todo_page()
+    }
+    fn todo_page(&self) -> bool {
+        self.spec().is_some_and(|p| p.id == "editor.todo")
     }
     fn servers_page(&self) -> bool {
         self.spec().is_some_and(|p| p.id == "languages.servers")
@@ -391,6 +396,7 @@ impl SettingsDialog {
         if let Some(p)=self.ssh.as_mut() && p.dirty{
             match p.values(){Ok(v)=>self.form.stage(ide_workspace::settings::SettingsScope::Global,"ssh.configs",v),Err(e)=>{app.flash(e);return}}
         }
+        if let Some(Err(e))=self.todo.as_mut().map(|p|p.apply()){app.flash(e);return}
         let form_changed = self.form.dirty();
         if self.page==12 && !self.touched && !form_changed{return}
         self.touched=false;
@@ -520,6 +526,10 @@ impl Dialog for SettingsDialog {
         if let Some(which) = self.agents_page() {
             let page = self.agents.get_or_insert_with(|| super::agents::settings::Page::new(app));
             page.paint(app, which, R::new(px, top, pw, body.b() - 60.0 - top));
+        }
+        if self.todo_page() {
+            let r = R::new(px, top + 4.0, pw, body.b() - 84.0 - top);
+            self.todo.get_or_insert_with(super::navwin::todo_settings::Page::new).paint(app, r);
         }
         if self.servers_page() && let Some(spec) = spec {
             let scope = self.form.scope(spec);
@@ -714,6 +724,15 @@ impl Dialog for SettingsDialog {
             self.servers.click(app, &mut self.form, scope, id);
             return;
         }
+        if let Some(p) = self.todo.as_mut() {
+            p.blur();
+            if (super::navwin::todo_settings::BASE..super::navwin::todo_settings::END).contains(&id) {
+                self.search_focus = false;
+                self.focus = None;
+                p.click(app, id, x, y, clicks);
+                return;
+            }
+        }
         self.capture=None;
         if self.page==3&&id==3892{
             self.by_key=!self.by_key;self.filtering=false;self.capture=None;self.search_focus=false;
@@ -798,7 +817,7 @@ impl Dialog for SettingsDialog {
         match id {
             OK => {
                 self.apply(app);
-                self.done = !self.form.dirty() && !self.ssh.as_ref().is_some_and(|p|p.dirty);
+                self.done = !self.form.dirty() && !self.todo.as_ref().is_some_and(|p|p.dirty()) && !self.ssh.as_ref().is_some_and(|p|p.dirty);
             }
             CANCEL => self.done = true,
             APPLY => self.apply(app),
@@ -882,6 +901,10 @@ impl Dialog for SettingsDialog {
     }
     fn action(&mut self, _app: &mut App, id: u32) {
         if self.ssh_page() && id>=90000 && let Some(p)=self.ssh.as_mut(){p.click(_app,id,0.,0.,1);return}
+        if self.todo_page() && let Some(p) = self.todo.as_mut() {
+            p.action(id);
+            return;
+        }
         if id >= form::PICK {
             if let Some(spec) = self.spec() {
                 self.form.action(spec, id);
@@ -941,6 +964,7 @@ impl Dialog for SettingsDialog {
             }
             self.touched=true;self.capture=None;return true
         }
+        if let Some(p) = self.todo.as_mut().filter(|p| p.has_focus()) && !matches!(VIRTUAL_KEY(vk), VK_RETURN | VK_TAB) {return p.key(app, vk, m)}
         if self.page==12 && !self.search_focus{return self.plugins.market.key(app,vk,m)}
         if !self.search_focus
             && self.form.focus.is_some()
@@ -994,6 +1018,7 @@ impl Dialog for SettingsDialog {
         if self.page==3&&self.by_key{return true}
         if self.page==3&&self.filtering{self.keymap_scroll=0.;return self.key_filter.char(ch)}
         if self.ssh_page() && !self.search_focus && let Some(p)=self.ssh.as_mut(){return p.input(ch)}
+        if let Some(p) = self.todo.as_mut().filter(|p| p.has_focus()) {return p.char(ch)}
         if self.page==12 && !self.search_focus{return self.plugins.market.input(ch)}
         if !self.search_focus
             && self.form.focus.is_some()
@@ -1020,6 +1045,7 @@ impl Dialog for SettingsDialog {
         }
         if self.page==12 {self.plugins.market.scroll(_x,lines);return}
         if self.servers_page() {self.servers.wheel(_x, lines);return}
+        if self.todo_page() && let Some(p) = self.todo.as_mut() {p.wheel(lines);return}
         if !self.full_native() && self.spec().is_some() {
             self.form.wheel(lines);
             return;
@@ -1034,7 +1060,7 @@ impl Dialog for SettingsDialog {
     }
 
     fn text_cursor(&self, id: u32) -> bool {
-        (90010..90016).contains(&id) || id == 610 || id == SEARCH || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
+        (90010..90016).contains(&id) || id == 610 || id == SEARCH || super::navwin::todo_settings::Page::text_cursor(id) || (FIELD..FIELD + 100).contains(&id) || ((form::OPT..form::NODE).contains(&id) && self.form.is_text(self.spec(), id)) || self.agents.as_ref().is_some_and(|p| p.text_cursor(id))
     }
 
     fn done(&self) -> bool {

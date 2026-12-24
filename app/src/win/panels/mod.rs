@@ -24,6 +24,7 @@ pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
     }
     super::vcs::create(tool).or_else(||notifications::create(tool))
         .or_else(|| database::create(tool))
+        .or_else(|| super::navwin::create(tool))
         .or_else(|| nav::create(tool))
         .or_else(|| python::create(tool))
         .or_else(|| remote::create(tool))

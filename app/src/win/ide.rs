@@ -122,10 +122,33 @@ impl App {
     }
 
     pub fn find_usages(&mut self) -> bool {
-        let mut sent=false;
-        self.with_lsp(|l, p, r, c| {l.references(p, r, c);sent=true;});
-        if !sent {self.flash("No language server for this file");}
+        super::navwin::usages::start(self)
+    }
+    /// Asks the server of the active file for usages; false without one.
+    pub fn lsp_usages(&mut self, token: u64) -> bool {
+        let mut sent = false;
+        self.with_lsp(|l, p, r, c| {
+            if l.supports("referencesProvider") != Some(false) {
+                l.usages(p, r, c, token);
+                sent = true;
+            }
+        });
         sent
+    }
+    pub fn lsp_prepare_hierarchy(&mut self, types: bool, token: u64) -> bool {
+        let mut sent = false;
+        self.with_lsp(|l, p, r, c| {
+            if l.supports(if types { "typeHierarchyProvider" } else { "callHierarchyProvider" }) != Some(false) {
+                l.prepare_hierarchy(types, p, r, c, token);
+                sent = true;
+            }
+        });
+        sent
+    }
+    pub fn lsp_hierarchy_level(&mut self, path: &Path, method: &'static str, item: serde_json::Value, token: u64) -> bool {
+        let Some(l) = lsp::language_id(path).and_then(|lang| self.ide.lsp.get_mut(lang)) else { return false };
+        l.hierarchy_level(method, item, token);
+        true
     }
 
     /// Parameter Info (Ctrl+P), or a refresh while it is shown.
@@ -162,28 +185,6 @@ impl App {
             sent = true;
         });
         sent
-    }
-
-    /// `textDocument/prepareCallHierarchy` at the caret; Err explains why it can't run.
-    pub fn lsp_prepare_call_hierarchy(&mut self) -> Result<&'static str, String> {
-        let Some(path) = self.doc().and_then(|d| d.doc.path.clone()) else { return Err("Open a file and place the caret on a function".into()) };
-        let Some((lang, _)) = self.active_lsp() else {
-            return Err(format!("No language server for {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-        };
-        let Some(od) = self.docs.get(self.active) else { return Err(String::new()) };
-        let Some(l) = self.ide.lsp.get_mut(lang) else { return Err(String::new()) };
-        if l.supports("callHierarchyProvider") == Some(false) {
-            return Err(format!("{} doesn't support the call hierarchy", l.name));
-        }
-        l.prepare_call_hierarchy(&path, &od.doc.rope, od.doc.caret);
-        Ok(l.name)
-    }
-
-    /// `callHierarchy/incomingCalls` for an item a server of `path`'s language returned.
-    pub fn lsp_incoming_calls(&mut self, path: &Path, item: serde_json::Value, token: u64) -> bool {
-        let Some(l) = lsp::language_id(path).and_then(|lang| self.ide.lsp.get_mut(lang)) else { return false };
-        l.incoming_calls(item, token);
-        true
     }
 
     pub fn lsp_saved(&mut self) {
@@ -287,11 +288,8 @@ impl App {
                         self.refilter_popup_keeping_selection();
                     }
                 }
-                lsp::Event::Symbols { .. } | lsp::Event::HoverDoc { .. } | lsp::Event::CallItems { .. } | lsp::Event::NavError { .. } => self.ide.nav_events.push(e),
-                lsp::Event::Locations { kind: lsp::LocKind::References, items } => {
-                    self.ide.nav_events.push(lsp::Event::Locations { kind: lsp::LocKind::References, items });
-                    self.show_tool(Tool::FindUsages);
-                }
+                lsp::Event::Symbols { .. } | lsp::Event::HoverDoc { .. } | lsp::Event::CallItems { .. } | lsp::Event::NavError { .. } | lsp::Event::Locations { kind: lsp::LocKind::Usages(_), .. } => self.ide.nav_events.push(e),
+                lsp::Event::Locations { kind: lsp::LocKind::References, items } => super::navwin::usages::show_locations(self, items),
                 lsp::Event::Diagnostics { path, items } => {
                     self.ide.diags.insert(path, items);
                 }
@@ -305,6 +303,7 @@ impl App {
                 lsp::Event::Hover { path, pos, md } => self.hover_answer(&path, pos, md),
                 lsp::Event::Locations { kind:lsp::LocKind::Definition, items } => {
                     if super::actions::gaps::on_definition(self,&items){continue}
+                    if super::navwin::usages_popup::on_definition(self,&items){continue}
                     if let Some(l)=items.first(){
                         self.goto(&l.path,l.line as usize,0);
                         if let Some(od)=self.doc_mut().filter(|d|d.doc.path.as_ref()==Some(&l.path)){

@@ -105,6 +105,7 @@ impl App {
         let single = |s| path.map(|p| Action::SinglePath(s, p.clone())).unwrap_or(Action::None);
         let (action, key) = match c {
             _ if let Some((on, key)) = crate::win::search::commands::supports(self, c) => (if on { C(c) } else { Action::None }, if key.is_empty() { hint } else { key }),
+            _ if let Some((on, key)) = crate::win::navwin::supports(self, c) => (if on { C(c) } else { Action::None }, key),
             _ if let Some(on) = crate::win::viewers::supports(self, c) => (if on { C(c) } else { Action::None }, ""),
             "file.importSettings"
             | "workspace.create"
@@ -366,7 +367,7 @@ impl App {
 }
 pub(super) fn execute(hwnd: HWND, c: &'static str) {
     use crate::win::runchooser::Mode;
-    if crate::win::search::commands::execute(hwnd, c) { return }
+    if crate::win::search::commands::execute(hwnd, c) || crate::win::navwin::execute(c) { return }
     if c.starts_with("macro."){with_app(|a|crate::win::macros::run(a,c,None));return}
     if c.starts_with("deployment."){with_app(|a|crate::win::deploy::menu(a,c,None));return}
     if gaps_run::supports(c){return gaps_run::execute(hwnd,c)}
