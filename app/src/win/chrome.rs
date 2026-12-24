@@ -471,6 +471,7 @@ impl App {
     }
 
     pub(super) fn paint_tab_buttons(&mut self, strip: R) {
+        super::viewers::paint_tab_buttons(self, strip.r() - TAB_BUTTONS, strip.y + 9.0);
         for (id, ic, x) in [(SPLIT, SPLIT_ICON, strip.r() - 51.0), (TAB_MORE, icons::MORE_V, strip.r() - 28.5)] {
             let b = R::new(x, strip.y + 9.0, 22.0, 22.0);
             self.button_bg(b, Hit::Chrome(id), 4.0);
@@ -486,7 +487,7 @@ impl App {
         let t = self.theme;
         let mut rx = self.width - 14.0;
         let Some(d) = self.doc() else { return rx };
-        if d.page.is_some() {
+        if d.page.is_some() || d.doc.locked {
             return rx;
         }
         let (line, col) = d.doc.line_col(d.doc.caret);

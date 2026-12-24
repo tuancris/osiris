@@ -27,6 +27,8 @@ pub struct OpenDoc {
     pub hl: Highlights,
     /// A page that isn't a file (`agent:home`, `agent:<task id>`), painted by its tool.
     pub page: Option<String>,
+    /// Image, hex or SVG preview shown instead of, or beside, the text (`viewers`).
+    pub view: Option<Box<super::viewers::View>>,
 }
 
 impl OpenDoc {
@@ -168,6 +170,8 @@ pub enum Hit {
     Balloon,
     /// A clickable area of a non-agent editor page (What's New).
     Page(u32),
+    /// A control of a file viewer (`viewers`): image, hex, SVG preview.
+    View(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -190,6 +194,7 @@ pub enum Drag {
     SplitRight { x0: f32, w0: f32 },
     Panel(Tool),
     Dialog,
+    View,
     DialogFrame { edges: u8, x0: f32, y0: f32, r0: R },
     ConsoleThumb { grab: f32 },
     DebugThumb { vars: bool, grab: f32 },
@@ -743,6 +748,7 @@ impl App {
         d.hl=Highlights::compute(&lang,&d.doc.rope,d.doc.version);
         d.lang=lang;
         d.blame=None;
+        if !d.doc.locked { d.view=super::viewers::of_text(d.doc.path.as_deref()); }
     }
 
     pub fn open_file(&mut self, path: &Path) {
@@ -759,11 +765,9 @@ impl App {
         if let Some(i) = self.docs.iter().position(|d| d.doc.path.as_deref() == Some(path)) {
             self.active = i;
         } else {
-            if std::fs::metadata(path).map(|m| m.len() > 64 * 1024 * 1024).unwrap_or(false) {
-                super::sys::warn(self.hwnd, "Osiris", "The file is larger than 64 MB and can't be opened in the editor.");
-                return;
-            }
-            let doc = match Document::open(path) {
+            // Images, binaries and files too large for the editor open in a viewer.
+            let view = super::viewers::of_file(path);
+            let doc = match if view.as_ref().is_some_and(|v| v.replaces_text()) { Document::locked(path) } else { Document::open(path) } {
                 Ok(d) => d,
                 Err(e) => {
                     super::sys::warn(self.hwnd, "Osiris", &format!("Cannot open {}:\n{e}", path.display()));
@@ -774,7 +778,7 @@ impl App {
             let lang = languages().detect(path, Some(&first));
             let hl = Highlights::compute(&lang, &doc.rope, doc.version);
             self.closed_tabs.retain(|p|Some(p)!=doc.path.as_ref());
-            let od = OpenDoc { pinned:false,secondary:self.tab_group(),blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
+            let od = OpenDoc { pinned:false,secondary:self.tab_group(),blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None, view };
             // IDEA opens a new tab right after the current one.
             let tabs = &crate::state::options().editor.tabs;
             let at = if tabs.sort_alphabetically {
@@ -823,17 +827,17 @@ impl App {
     pub fn reload_tree_files(&mut self){
         self.manual_reload=true; self.disk_updates=None;
         let files: Vec<_> = self.docs.iter().filter(|d| !d.doc.dirty()).filter_map(|d|
-            Some((d.doc.path.clone()?,d.doc.version,d.doc.disk_stamp))
+            Some((d.doc.path.clone()?,d.doc.version,d.doc.disk_stamp,d.doc.locked))
         ).collect();
         if files.is_empty(){return;}
         let notify = self.notify();
         let (tx,rx) = std::sync::mpsc::sync_channel(1);
         self.disk_updates = Some(rx);
         std::thread::spawn(move || {
-            for (path,version,stamp) in files {
+            for (path,version,stamp,locked) in files {
                 if let Some(current) = Document::stamp(&path)
-                    && Some(current) != stamp && current.1 <= 64*1024*1024
-                    && let Ok(doc) = Document::open(&path)
+                    && Some(current) != stamp && (locked || current.1 <= 64*1024*1024)
+                    && let Ok(doc) = if locked { Document::locked(&path) } else { Document::open(&path) }
                 {
                     if tx.send((version,stamp,doc)).is_err(){return;}
                     notify();
@@ -850,6 +854,7 @@ impl App {
                 && d.doc.version==version && d.doc.disk_stamp==stamp && !d.doc.dirty()
             {
                 fresh.indent = d.doc.indent.clone();
+                if let Some(v) = &mut d.view { v.disk_changed(); }
                 if fresh.rope != d.doc.rope { super::local_history::external(&d.doc); }
                 if d.doc.sync_disk(fresh) {
                     d.hl = Highlights::compute(&d.lang,&d.doc.rope,d.doc.version);

@@ -667,7 +667,7 @@ impl App {
         let t = self.theme;
         let buttons = group.is_none_or(|g| self.doc().is_some_and(|d| d.secondary == g)) && strip.w > 200.0 && self.docs.get(self.active).is_some_and(|d| d.page.is_none());
         let full = strip;
-        let strip = R::new(strip.x, strip.y, strip.w - if buttons { super::chrome::TAB_BUTTONS } else { 0.0 }, strip.h);
+        let strip = R::new(strip.x, strip.y, strip.w - if buttons { super::chrome::TAB_BUTTONS + super::viewers::tab_buttons_w(self) } else { 0.0 }, strip.h);
         let hits = self.hits.len();
         let mut shown = None;
         let mut x = strip.x + 4.0 - self.tab_scroll;
@@ -750,6 +750,7 @@ impl App {
     }
 
     fn paint_text(&mut self, body: R, secondary:bool) {
+        let Some(body) = super::viewers::paint(self, body, secondary) else { return };
         super::vcs::blame::sync(self);
         let t = self.theme;
         let line_h = self.gfx.line_h;

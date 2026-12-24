@@ -161,6 +161,10 @@ impl App {
                 self.with_panel(t, |p, app| p.drag(app, x, y));
                 return true;
             }
+            Drag::View => {
+                super::viewers::drag(self, x, y);
+                return true;
+            }
             Drag::Dialog => {
                 self.with_dialog(|d, app| d.drag(app, x, y));
                 return true;
@@ -453,11 +457,12 @@ impl App {
                     self.active=i;self.focus=Focus::Editor;
                     self.editor_rect=self.other_rect;
                     self.text_x=self.editor_rect.x+self.gutter_width()+5.;
-                    let pos=self.pos_at(x,y);
+                    let pos=if super::viewers::over_view(self,x){None}else{self.pos_at(x,y)};
                     if let Some(p)=pos && let Some(d)=self.doc_mut(){d.doc.caret=p;d.doc.anchor=p;d.doc.goal_col=None;self.drag=Drag::Select;}
                     self.refresh_title();
                 }
             }
+            Some(Hit::View(id)) => super::viewers::press(self, id, x, y),
             Some(Hit::SearchOpt(i)) => self.click_search_option(i),
             Some(Hit::PopupInput) => self.click_search_input(x, y, clicks),
             Some(Hit::SearchTab(i))=>{if let Some(p)=&mut self.popup{p.tab=i;}self.filter_popup();}
@@ -532,6 +537,7 @@ impl App {
             Some(Hit::DialogClose) => if self.with_dialog(|d, a| d.closing(a)) != Some(false) { self.close_dialog() },
             Some(Hit::BalloonClose) => self.balloon = None,
             Some(Hit::Page(id)) => super::whatsnew::click(self, id),
+            Some(Hit::View(id)) => super::viewers::click(self, id),
             Some(Hit::BalloonAction(k)) => {
                 let a = self.balloon.and_then(|(i, _)| self.notices.get(i)).and_then(|n| n.actions.get(k as usize)).map(|(_, a)| a.clone());
                 self.balloon = None;
@@ -714,6 +720,7 @@ impl App {
             self.with_panel(Tool::Agents, |p, app| p.wheel(app, x, y, lines));
             return;
         }
+        if super::viewers::wheel(self, x, y, lines, horizontal) { return; }
         if self.popup.is_some() {
             if let Some(p) = self.popup.as_mut() {
                 let max = p.results.len().saturating_sub(super::search::everywhere::ROWS);
@@ -859,6 +866,7 @@ impl App {
             super::keymap::remap(vk,&mut m)
         }else{vk};
         key=VIRTUAL_KEY(vk);
+        if super::viewers::key(self, vk, &m) { return (Command::Repaint, true); }
         if self.popup.is_none() && super::settings::extra_action(vk,&m).is_none() && let Some(c)=super::search::commands::key(self,vk,&m){return (Command::Action(Action::Cmd(c)),true)}
         if self.popup.is_none() && let Some(c)=super::actions::gaps::shortcut(self,vk,m.ctrl,m.shift,m.alt){return (if c.is_empty(){Command::Repaint}else{Command::Action(Action::Cmd(c))},true)}
         if let Some(r) = super::vim::key(self, vk) { return r; }
@@ -1459,6 +1467,7 @@ impl App {
             self.caret_on = true;
             return r;
         }
+        if super::viewers::char(self) { return true; }
         if super::vim::char(self, ch) { return true; }
         match self.focus {
             Focus::Panel(Tool::Agents) if super::whatsnew::active(self).is_some() => return false,

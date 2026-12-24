@@ -68,6 +68,7 @@ pub struct Snapshot {
     wic: windows::Win32::Graphics::Imaging::IWICImagingFactory,
     bmp: windows::Win32::Graphics::Imaging::IWICBitmap,
     size: (u32, u32),
+    target_id: u64,
     saved: (Option<ID2D1RenderTarget>, Option<ID2D1HwndRenderTarget>, Option<ID2D1DeviceContext5>),
     caches: (HashMap<u32, ID2D1SolidColorBrush>, HashMap<usize, Option<(ID2D1SvgDocument, f32)>>, HashMap<blake3::Hash, ID2D1SvgDocument>, HashMap<u64, ID2D1Bitmap>),
 }
@@ -86,6 +87,8 @@ const MAX_PICTURES: usize = 32;
 
 pub struct Gfx {
     hwnd: HWND,
+    /// Tells bitmaps of a lost or off-screen target from those of the current one.
+    target_id: u64,
     factory: ID2D1Factory,
     pub dwrite: IDWriteFactory,
     target: Option<ID2D1RenderTarget>,
@@ -194,6 +197,7 @@ impl Gfx {
             let code = ["JetBrains Mono", "Cascadia Mono", "Consolas"].into_iter().find(|f| family_installed(&dwrite, f)).unwrap_or("Consolas");
             let mut g = Self {
                 hwnd,
+                target_id: 0,
                 factory,
                 dwrite,
                 target: None,
@@ -294,6 +298,7 @@ impl Gfx {
             // The window is opaque, so ClearType works (IDEA's Windows default, Subpixel).
             t.SetTextAntialiasMode(aa_mode(&crate::state::options().appearance.ide_antialiasing));
             self.dc5 = t.cast::<ID2D1DeviceContext5>().ok();
+            self.target_id = next_target();
             self.target = Some(t.cast()?);
             self.hwnd_target = Some(t);
             self.brushes.borrow_mut().clear();
@@ -390,7 +395,7 @@ impl Gfx {
             let rt = self.factory.CreateWicBitmapRenderTarget(&bmp, &props)?;
             // Brushes and SVG documents belong to the target that made them.
             let snap = Snapshot {
-                wic, bmp, size: (pw, ph),
+                wic, bmp, size: (pw, ph), target_id: std::mem::replace(&mut self.target_id, next_target()),
                 saved: (self.target.take(), self.hwnd_target.take(), self.dc5.take()),
                 caches: (self.brushes.take(), self.svgs.take(), self.catalog_icons.take(), self.bitmaps.take()),
             };
@@ -405,7 +410,8 @@ impl Gfx {
     /// Finishes a [`Gfx::begin_snapshot`] frame, restores the window target and writes the PNG.
     pub fn end_snapshot(&mut self, snap: Snapshot, path: &std::path::Path) -> windows::core::Result<()> {
         use windows::Win32::Graphics::Imaging::*;
-        let Snapshot { wic, bmp, size: (pw, ph), saved, caches } = snap;
+        let Snapshot { wic, bmp, size: (pw, ph), target_id, saved, caches } = snap;
+        self.target_id = target_id;
         unsafe {
             let drawn = match self.target.take() { Some(rt) => rt.EndDraw(None, None), None => Ok(()) };
             (self.target, self.hwnd_target, self.dc5) = saved;
@@ -683,7 +689,161 @@ impl Gfx {
     }
 }
 
+fn next_target() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// An encoded image decoded for a viewer; made on any thread, drawn by [`Gfx::draw_picture`].
+pub struct Picture {
+    /// Premultiplied BGRA rows of the decoded size.
+    pub pixels: Vec<u8>,
+    decoded: (u32, u32),
+    /// The image's own size (`pixels` may be scaled down).
+    pub size: (u32, u32),
+    /// Its bitmap on the target with this id; released with the picture.
+    bitmap: RefCell<Option<(u64, ID2D1Bitmap)>>,
+}
+
+// Decoded on a worker; the bitmap is only made and used on the UI thread afterwards.
+unsafe impl Send for Picture {}
+
+impl Picture {
+    /// The first frame (the largest one of an icon), scaled to `max` on its longest side.
+    pub fn decode(bytes: &[u8], max: u32) -> Option<Self> {
+        use windows::Win32::Graphics::Imaging::*;
+        use windows::Win32::System::Com::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+            let dims = |f: &IWICBitmapFrameDecode| {
+                let (mut w, mut h) = (0, 0);
+                f.GetSize(&mut w, &mut h).ok().filter(|_| w > 0 && h > 0).map(|_| (w, h))
+            };
+            let mut frame = decoder.GetFrame(0).ok()?;
+            if bytes.starts_with(&[0, 0, 1, 0]) {
+                for i in 1..decoder.GetFrameCount().unwrap_or(1) {
+                    if let Ok(f) = decoder.GetFrame(i) && dims(&f).map(|s| s.0) > dims(&frame).map(|s| s.0) { frame = f; }
+                }
+            }
+            let size = dims(&frame)?;
+            let (mut w, mut h) = size;
+            let mut src: IWICBitmapSource = frame.cast().ok()?;
+            if w.max(h) > max {
+                let s = max as f32 / w.max(h) as f32;
+                (w, h) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
+                let scaler = wic.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&src, w, h, WICBitmapInterpolationModeFant).ok()?;
+                src = scaler.cast().ok()?;
+            }
+            let conv = wic.CreateFormatConverter().ok()?;
+            conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels).ok()?;
+            let p = Self { pixels, decoded: (w, h), size, bitmap: RefCell::default() };
+            Some(p.turned(exif_orientation(bytes)))
+        }
+    }
+
+    /// Applies a JPEG's EXIF orientation (1 = as stored), as browsers do.
+    fn turned(self, o: u16) -> Self {
+        if !(2..=8).contains(&o) { return self; }
+        let (w, h) = (self.decoded.0 as usize, self.decoded.1 as usize);
+        let swap = o >= 5;
+        let (nw, nh) = if swap { (h, w) } else { (w, h) };
+        let mut out = Vec::with_capacity(self.pixels.len());
+        for y in 0..nh {
+            for x in 0..nw {
+                let (sx, sy) = match o {
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, h - 1 - x),
+                    7 => (w - 1 - y, h - 1 - x),
+                    _ => (w - 1 - y, x),
+                };
+                let i = (sy * w + sx) * 4;
+                out.extend_from_slice(&self.pixels[i..i + 4]);
+            }
+        }
+        let size = if swap { (self.size.1, self.size.0) } else { self.size };
+        Self { pixels: out, decoded: (nw as u32, nh as u32), size, bitmap: RefCell::default() }
+    }
+}
+
+/// The orientation tag of a JPEG's EXIF block, or 1.
+fn exif_orientation(b: &[u8]) -> u16 {
+    let find = || -> Option<u16> {
+        if !b.starts_with(&[0xff, 0xd8]) { return None; }
+        let mut i = 2;
+        while b.get(i) == Some(&0xff) {
+            let (kind, len) = (*b.get(i + 1)?, u16::from_be_bytes([*b.get(i + 2)?, *b.get(i + 3)?]) as usize);
+            if kind == 0xda { return None; }
+            if kind == 0xe1 && b.get(i + 4..i + 10)? == b"Exif\0\0" {
+                let t = b.get(i + 10..i + 2 + len)?;
+                let le = t.starts_with(b"II");
+                let u16_at = |p: usize| t.get(p..p + 2).map(|v| if le { u16::from_le_bytes([v[0], v[1]]) } else { u16::from_be_bytes([v[0], v[1]]) });
+                let lo = |p: usize| Some(if le { u16_at(p)? as usize | (u16_at(p + 2)? as usize) << 16 } else { (u16_at(p)? as usize) << 16 | u16_at(p + 2)? as usize });
+                let ifd = lo(4)?;
+                return (0..u16_at(ifd)? as usize).map(|n| ifd + 2 + n * 12).find(|&p| u16_at(p) == Some(0x112)).and_then(|p| u16_at(p + 8));
+            }
+            i += 2 + len;
+        }
+        None
+    };
+    find().unwrap_or(1)
+}
+
 impl Gfx {
+    /// Draws `p` stretched into `dst`, uploading its bitmap the first time.
+    pub fn draw_picture(&self, p: &Picture, dst: R) {
+        let Some(dc) = &self.dc5 else { return };
+        let mut cache = p.bitmap.borrow_mut();
+        let bitmap = match cache.as_ref() {
+            Some((id, b)) if *id == self.target_id => b.clone(),
+            _ => {
+                let (w, h) = p.decoded;
+                let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96., dpiY: 96. };
+                let Ok(b) = (unsafe { self.t().CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(p.pixels.as_ptr().cast()), w * 4, &props) }) else { return };
+                *cache = Some((self.target_id, b.clone()));
+                b
+            }
+        };
+        // Pixels stay sharp when zoomed in; a shrunken image is filtered.
+        let z = dst.w / p.decoded.0 as f32 * self.dpi / 96.0;
+        let mode = if z >= 3.0 { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else if z < 1.0 { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC } else { D2D1_INTERPOLATION_MODE_LINEAR };
+        unsafe { dc.DrawBitmap(&bitmap, Some(&dst.d2d()), 1.0, mode, None, None) };
+    }
+
+    /// Draws an SVG document of `size` (its viewport) stretched into `dst`; false when it is not valid.
+    pub fn svg(&self, src: &str, size: (f32, f32), dst: R) -> bool {
+        let Some(dc) = &self.dc5 else { return false };
+        let key = blake3::hash(src.as_bytes());
+        let mut cache = self.catalog_icons.borrow_mut();
+        if !cache.contains_key(&key) {
+            if cache.len() >= 32 { cache.clear(); }
+            let Some(stream) = (unsafe { SHCreateMemStream(Some(src.as_bytes())) }) else { return false };
+            let Ok(doc) = (unsafe { dc.CreateSvgDocument(&stream, D2D_SIZE_F { width: size.0, height: size.1 }) }) else { return false };
+            cache.insert(key, doc);
+        }
+        let doc = &cache[&key];
+        self.clip(dst);
+        unsafe {
+            let mut old = Matrix3x2::default();
+            dc.GetTransform(&mut old);
+            let m = Matrix3x2 { M11: dst.w / size.0, M12: 0.0, M21: 0.0, M22: dst.h / size.1, M31: dst.x, M32: dst.y };
+            dc.SetTransform(&(m * old));
+            dc.DrawSvgDocument(doc);
+            dc.SetTransform(&old);
+        }
+        self.unclip();
+        true
+    }
+
     /// The pixel size of picture `key`, decoding `bytes()` (PNG, JPEG, GIF, WebP, BMP…) the first
     /// time. `None` when the bytes are not a picture WIC can read.
     pub fn picture_size(&self, key: u64, bytes: &dyn Fn() -> Option<Vec<u8>>) -> Option<(u32, u32)> {

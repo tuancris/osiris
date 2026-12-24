@@ -464,6 +464,7 @@ impl App {
                 self.focus = Focus::Panel(t);
                 self.with_panel(t, |p, app| p.context(app, id, x, y));
             }
+            Some(Hit::View(_)) => super::viewers::context(self, x, y),
             Some(Hit::EditorText | Hit::Gutter | Hit::InlineBlame) => {
                 self.focus = Focus::Editor;
                 if super::vcs::blame::context(self, x, y) { return; }
@@ -644,6 +645,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         }
         return;
     }
+    if super::with_app(|a| super::viewers::command(a, c)) == Some(true) { return; }
     if (c.starts_with("vcs.") || c.starts_with("git.")) && super::with_app(|a| super::vcs::forms::command(a,c)) == Some(true) { return; }
     if let Some(tool) = c.strip_prefix("debugger.install:") {
         super::with_app(|app| app.install_debugger(tool));
@@ -1025,8 +1027,9 @@ impl App {
 
     pub fn reload_all(&mut self) {
         for d in &mut self.docs {
+            if let Some(v) = &mut d.view { v.disk_changed(); }
             if let Some(p) = d.doc.path.clone()
-                && !d.doc.dirty()
+                && !d.doc.dirty() && !d.doc.locked
                 && let Ok(nd) = crate::model::editor::Document::open(&p)
             {
                 let (caret, scroll) = (d.doc.caret, d.doc.scroll_line);

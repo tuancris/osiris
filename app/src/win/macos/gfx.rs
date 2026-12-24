@@ -578,7 +578,43 @@ impl Gfx {
     }
 }
 
+/// An encoded image decoded for a viewer; made on any thread, drawn by [`Gfx::draw_picture`].
+pub struct Picture {
+    image: Cf,
+    pub size: (u32, u32),
+}
+
+// CGImage is immutable and its reference count is atomic.
+unsafe impl Send for Picture {}
+
+impl Picture {
+    pub fn decode(bytes: &[u8], _max: u32) -> Option<Self> {
+        decode_picture(bytes).map(|(image, size)| Self { image, size })
+    }
+}
+
 impl Gfx {
+    /// Draws `p` stretched into `dst`.
+    pub fn draw_picture(&self, p: &Picture, dst: R) {
+        let ctx = self.c();
+        if ctx.is_null() {
+            return;
+        }
+        unsafe {
+            CGContextSaveGState(ctx);
+            CGContextSetInterpolationQuality(ctx, if dst.w >= 3.0 * p.size.0 as f32 { 1 } else { 3 });
+            CGContextTranslateCTM(ctx, dst.x as f64, (dst.y + dst.h) as f64);
+            CGContextScaleCTM(ctx, 1.0, -1.0);
+            CGContextDrawImage(ctx, CGRect::new(0.0, 0.0, dst.w as f64, dst.h as f64), p.image.get());
+            CGContextRestoreGState(ctx);
+        }
+    }
+
+    /// Draws an SVG document stretched into `dst`; false when it is not valid.
+    pub fn svg(&self, src: &str, _size: (f32, f32), dst: R) -> bool {
+        self.catalog_svg(src, dst.x, dst.y, dst.w.max(dst.h))
+    }
+
     /// The pixel size of picture `key`, decoding `bytes()` (PNG, JPEG, GIF, WebP, TIFF…) the first
     /// time. `None` when ImageIO can't read them.
     pub fn picture_size(&self, key: u64, bytes: &dyn Fn() -> Option<Vec<u8>>) -> Option<(u32, u32)> {

@@ -89,6 +89,8 @@ pub struct Document {
     pub regions_version: u64,
     group_seq: u64,
     open_group: Option<u64>,
+    /// The file is shown by a viewer (image, hex): the text stays empty, is never edited or written.
+    pub locked: bool,
 }
 
 impl Document {
@@ -142,7 +144,17 @@ impl Document {
             regions_version: 0,
             group_seq: 0,
             open_group: None,
+            locked: false,
         }
+    }
+
+    /// Stands for a file that is not text (see [`Self::locked`]).
+    pub fn locked(path: &Path) -> std::io::Result<Self> {
+        std::fs::metadata(path)?;
+        let mut d = Self::from_text(Some(path.to_path_buf()), "");
+        d.disk_stamp = Self::stamp(path);
+        d.locked = true;
+        Ok(d)
     }
 
     pub fn title(&self) -> String {
@@ -231,12 +243,14 @@ impl Document {
         self.replace_ranges(&[(self.pos(start,0),self.pos(last,self.line_len(last)),lines.join("\n"))]);
     }
     pub fn write_copy(&self,path:&Path)->std::io::Result<()> {
+        if self.locked { return match &self.path { Some(p) if p != path => std::fs::copy(p, path).map(|_| ()), _ => Ok(()) }; }
         let mut text=self.rope.to_string();
         if self.bom{text.insert(0,'\u{feff}');}
         if self.crlf{text=text.replace('\n',"\r\n");}else if self.cr{text=text.replace('\n',"\r");}
         std::fs::write(path,text)
     }
     pub fn save(&mut self) -> std::io::Result<()> {
+        if self.locked { return Ok(()); }
         let Some(path) = self.path.clone() else { return Ok(()) };
         self.clean_on_save();
         self.write_copy(&path)?;
@@ -349,6 +363,7 @@ impl Document {
     }
 
     fn apply(&mut self, at: usize, remove_len: usize, insert: &str, kind: EditKind) {
+        if self.locked { return; }
         let caret_before = (self.caret, self.anchor);
         let removed = self.raw_replace(at, remove_len, insert);
         let end = at + insert.chars().count();

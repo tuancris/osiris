@@ -615,6 +615,7 @@ impl App {
         let s = |a: &str, k: &'static str| Some((a.to_owned(), k));
         match h {
             Hit::Dialog(id) => self.dialog.as_ref()?.tip(id),
+            Hit::View(id) => super::viewers::tip(id),
             Hit::Dbg(B_MUTE) if crate::model::bp::muted() => s("Unmute Breakpoints", ""),
             Hit::Dbg(id) if (id as usize) < BUTTONS.len() => s(BUTTONS[id as usize].3, BUTTONS[id as usize].4),
             Hit::Dbg(ADD_WATCH) => s("Add to Watches", "Ctrl+Shift+Enter"),
