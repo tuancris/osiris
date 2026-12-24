@@ -1,12 +1,10 @@
 //! The Project tool window: its views (Project, Open Files, All Changed Files), options, excluded
-//! and ignored colours, renaming in place, and moving files by dragging (OpenIDEA's project-tree).
+//! and ignored colours, selecting rows, and moving files by dragging (OpenIDEA's project-tree).
 
 use super::app::{App, Drag, Focus, Hit, OpenDoc, Tool};
 use super::gfx::{Align, Font, R};
-use super::input::Mods;
 use super::menu::{Action, MenuItem};
 use super::paint::HEADER_H;
-use super::ui::TextField;
 use crate::icons;
 use crate::model::tree::{self, Node};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -32,9 +30,14 @@ pub struct ProjectUi {
     /// `.gitignore` matcher per folder (none: no such file), and what they said per path.
     rules: HashMap<PathBuf, Option<Gitignore>>,
     ignored: HashMap<PathBuf, bool>,
-    pub rename: Option<(PathBuf, TextField)>,
-    /// Files being dragged and the folder row under the pointer.
-    pub drop: Option<(Vec<PathBuf>, Option<usize>)>,
+    /// Files being dragged and the folder under the pointer.
+    pub drop: Option<(Vec<PathBuf>, Option<PathBuf>)>,
+    /// Rows selected one by one, valid while the first path is the current row's.
+    pub picked: Option<(PathBuf, HashSet<PathBuf>)>,
+    /// A press on one of several selected rows: releasing selects it alone, dragging takes all.
+    press: Option<PathBuf>,
+    /// What Ctrl+Z takes back, latest last.
+    pub undo: Vec<super::file_ops::Undo>,
 }
 
 impl ProjectUi {
@@ -171,6 +174,7 @@ impl App {
         if let Some(i) = self.rows.iter().position(|r| Some(r.path.as_path()) == p) {
             self.tree_sel = i;
             self.tree_anchor = None;
+            self.proj.picked = None;
         }
     }
 
@@ -258,7 +262,7 @@ impl App {
     /// Expand Selected: the selected folders with everything below, leaving excluded ones closed.
     pub fn tree_expand_selected(&mut self) {
         let mut left = 3000usize;
-        let picked: Vec<_> = self.rows.get(self.tree_range()).unwrap_or_default().iter().filter(|r| r.is_dir).map(|r| r.index.clone()).collect();
+        let picked: Vec<_> = self.picked_rows().filter(|r| r.is_dir).map(|r| r.index.clone()).collect();
         let Some(mut t) = self.tree.take() else { return };
         fn open(a: &mut App, n: &mut Node, left: &mut usize) {
             if !n.is_dir || *left == 0 { return }
@@ -278,71 +282,67 @@ impl App {
         self.select_tree_path(sel.as_deref());
     }
 
-    // ---------------------------------------------------------------- rename
+    // ------------------------------------------------------------- selection
 
-    /// Shift+F6 in the tree: the name becomes a field in its row. False when the row isn't shown.
-    pub fn tree_rename_inline(&mut self, p: &Path) -> bool {
-        if self.left_tool != Some(Tool::Project) { return false }
-        let Some(i) = self.rows.iter().position(|r| r.path == p && r.depth > 0) else { return false };
-        self.select_tree_row(i, false);
-        self.focus = Focus::Tree;
-        let mut f = TextField::new(self.rows[i].name.clone());
-        // The name without its extension is selected, as in IDEA.
-        f.anchor = 0;
-        f.caret = if self.rows[i].is_dir { f.text.len() } else { f.text.rfind('.').filter(|i| *i > 0).unwrap_or(f.text.len()) };
-        self.proj.rename = Some((p.into(), f));
-        true
+    fn picked(&self) -> Option<&HashSet<PathBuf>> {
+        let (lead, set) = self.proj.picked.as_ref()?;
+        (self.tree_anchor.is_none() && self.rows.get(self.tree_sel)?.path == *lead).then_some(set)
     }
 
-    fn tree_rename_finish(&mut self, commit: bool) {
-        let Some((p, f)) = self.proj.rename.take() else { return };
-        let new = f.text.trim().to_string();
-        if commit && !new.is_empty() && p.file_name().is_some_and(|n| n.to_string_lossy() != new.as_str()) {
-            super::actions::rename_path(self, &p, &new);
-            self.select_tree_path(Some(&p.with_file_name(&new)));
-        }
+    /// Whether row `i` is selected: in the Shift range, or added with Ctrl+click.
+    pub fn tree_picked(&self, i: usize) -> bool {
+        self.tree_range().contains(&i) || self.picked().is_some_and(|s| self.rows.get(i).is_some_and(|r| r.member.is_none() && s.contains(&r.path)))
     }
 
-    /// Keys while a row is being renamed.
-    pub fn tree_edit_key(&mut self, vk: u16, m: &Mods) -> bool {
-        if self.menu.is_some() || self.dialog.is_some() || self.popup.is_some() { return false }
-        if self.drag_files_key(vk) { return true }
-        if self.focus != Focus::Tree && self.proj.rename.is_some() {
-            self.tree_rename_finish(true);
-            return false;
-        }
-        match VIRTUAL_KEY(vk) {
-            _ if self.proj.rename.is_none() => return false,
-            VK_RETURN => self.tree_rename_finish(true),
-            VK_ESCAPE => self.tree_rename_finish(false),
-            _ => {
-                let hwnd = self.hwnd;
-                if let Some((_, f)) = self.proj.rename.as_mut() { f.key(vk, m, hwnd); }
-                // Nothing typed into the field may reach the tree's shortcuts (Delete, Ctrl+C…).
-                return !matches!(VIRTUAL_KEY(vk), VK_SHIFT | VK_CONTROL | VK_MENU);
+    pub fn picked_rows(&self) -> impl Iterator<Item = &tree::Row> {
+        self.rows.iter().enumerate().filter(|(i, _)| self.tree_picked(*i)).map(|(_, r)| r)
+    }
+
+    /// The selection when it has several rows, to find it again in a new listing.
+    pub fn picked_paths(&self) -> Option<HashSet<PathBuf>> {
+        let v: HashSet<PathBuf> = self.picked_rows().map(|r| r.path.clone()).collect();
+        (v.len() > 1).then_some(v)
+    }
+
+    /// The selected files and folders for a file operation: no class or function rows, and
+    /// nothing twice.
+    pub fn tree_files(&self) -> Vec<PathBuf> {
+        super::actions::top_paths(self.picked_rows().filter(|r| r.member.is_none()).map(|r| r.path.clone()).collect())
+    }
+
+    /// Ctrl+click adds or removes a row; a press on one of several selected rows waits for the
+    /// release. True when the press is dealt with.
+    pub fn tree_press(&mut self, i: usize, x: f32, y: f32, clicks: u32) -> bool {
+        let m = super::input::mods();
+        self.proj.press = None;
+        let Some(row) = self.rows.get(i) else { return true };
+        let path = row.path.clone();
+        if m.ctrl && !m.shift {
+            let mut set: HashSet<PathBuf> = self.picked_rows().map(|r| r.path.clone()).collect();
+            if !self.tree_picked(i) {
+                set.insert(path.clone());
+                self.select_tree_row(i, false);
+                self.proj.picked = Some((path, set));
+            } else if set.len() > 1 {
+                set.remove(&path);
+                // The current row must be a selected one.
+                let near = (0..self.rows.len()).filter(|j| set.contains(&self.rows[*j].path)).min_by_key(|j| j.abs_diff(i));
+                if let Some(j) = near {
+                    self.select_tree_row(j, false);
+                    self.proj.picked = Some((self.rows[j].path.clone(), set));
+                }
             }
-        }
-        true
-    }
-
-    pub fn tree_edit_char(&mut self, ch: char) -> bool {
-        let Some((_, f)) = self.proj.rename.as_mut() else { return false };
-        f.char(ch);
-        true
-    }
-
-    /// A press anywhere outside the field commits, like leaving it in OpenIDEA.
-    pub fn tree_edit_press(&mut self, h: Option<Hit>, x: f32, y: f32, clicks: u32) -> bool {
-        if self.proj.rename.is_none() { return false }
-        if h == Some(Hit::TreeEdit) {
-            let r = self.hit_rect(Hit::TreeEdit);
-            let (p, mut f) = self.proj.rename.take().unwrap();
-            f.click(self, r, x, y, super::input::mods().shift, clicks);
-            self.proj.rename = Some((p, f));
             return true;
         }
-        self.tree_rename_finish(true);
-        false
+        let arrow = self.hit_rect(Hit::TreeRow(i)).x + 22.0 + row.depth as f32 * 18.0;
+        if m.shift || clicks != 1 || x < arrow || !self.tree_picked(i) || self.picked_paths().is_none() { return false }
+        self.proj.press = Some(path);
+        self.drag = Drag::TreeMove { x0: x, y0: y };
+        true
+    }
+
+    pub fn tree_release(&mut self) {
+        if let Some(p) = self.proj.press.take() && self.proj.drop.is_none() { self.select_tree_path(Some(&p)) }
     }
 
     // ---------------------------------------------------------- drag and drop
@@ -353,8 +353,8 @@ impl App {
         if self.proj.drop.is_none() {
             if (x - x0).hypot(y - y0) < 5.0 { return }
             let root = self.project.clone().unwrap_or_default();
-            let files: Vec<PathBuf> = self.selected_paths().into_iter().filter(|p| *p != root).collect();
-            if files.is_empty() { self.drag = Drag::None; return }
+            let files = self.tree_files();
+            if files.is_empty() || files.contains(&root) { self.drag = Drag::None; return }
             self.proj.drop = Some((files, None));
         }
         // Near the edges the tree scrolls under the pointer.
@@ -369,37 +369,26 @@ impl App {
             _ => None,
         };
         // A file row stands for its folder.
-        let over = over.and_then(|i| if self.rows[i].is_dir { Some(i) } else { let d = self.rows[i].path.parent()?.to_path_buf(); self.rows.iter().position(|r| r.path == d) });
+        let over = over.and_then(|i| self.rows.get(i)).and_then(|r| if r.is_dir { Some(r.path.clone()) } else { r.path.parent().map(Path::to_path_buf) });
         if let Some((files, at)) = self.proj.drop.as_mut() {
-            *at = over.filter(|i| {
-                let d = &self.rows[*i].path;
-                files.iter().all(|f| !d.starts_with(f)) && files.iter().any(|f| f.parent() != Some(d.as_path()))
-            });
+            *at = over.filter(|d| files.iter().all(|f| !d.starts_with(f)) && files.iter().any(|f| f.parent() != Some(d)));
         }
     }
 
-    fn drag_files_key(&mut self, vk: u16) -> bool {
+    /// Escape gives up a drag.
+    pub fn drag_files_key(&mut self, vk: u16) -> bool {
         if VIRTUAL_KEY(vk) != VK_ESCAPE || self.proj.drop.is_none() { return false }
         self.proj.drop = None;
         self.drag = Drag::None;
         true
     }
 
-    /// Releasing over a folder asks before moving, or copying with Ctrl.
+    /// Releasing over a folder opens the Move dialog, or the Copy dialog with Ctrl.
     pub fn tree_drop(&mut self, copy: bool) {
-        let Some((files, at)) = self.proj.drop.take() else { return };
-        let Some(dest) = at.and_then(|i| self.rows.get(i)).map(|r| r.path.clone()) else { return };
-        let what = match files.as_slice() {
-            [f] => format!("'{}'", f.file_name().unwrap_or_default().to_string_lossy()),
-            v => format!("{} files", v.len()),
-        };
-        let verb = if copy { "Copy" } else { "Move" };
-        let shown = self.project.as_ref().and_then(|r| dest.strip_prefix(r.parent().unwrap_or(r)).ok()).unwrap_or(&dest).display().to_string();
-        self.open_dialog(Box::new(super::dialogs::ConfirmDialog::new(verb, &format!("{verb} {what} to '{shown}'?"), verb, move |a| {
-            let old = a.tree_clipboard.replace((files, !copy));
-            a.project_command("project.paste", dest);
-            a.tree_clipboard = old;
-        })));
+        let Some((mut files, Some(dest))) = self.proj.drop.take() else { return };
+        if copy { return self.copy_dialog(files, &dest) }
+        files.retain(|f| f.parent() != Some(&dest));
+        self.move_dialog(files, &dest, |_| {});
     }
 
     // ----------------------------------------------------------------- paint
@@ -427,8 +416,8 @@ impl App {
         let first = (self.tree_scroll / row_height) as usize;
         let visible = (body.h / row_height) as usize + 2;
         let ignored_c = ignored_color(t.dark);
-        let drop = self.proj.drop.as_ref().and_then(|d| d.1);
-        let mut field = None;
+        let drop = self.proj.drop.as_ref().and_then(|d| d.1.clone());
+        let cut = self.tree_clipboard.as_ref().filter(|c| c.1).map(|c| c.0.clone()).unwrap_or_default();
         for i in first..(first + visible).min(self.rows.len()) {
             let y = body.y + 4.0 + i as f32 * row_height - self.tree_scroll;
             let row_r = R::new(r.x + 6.0, y, r.w - 12.0, row_height);
@@ -442,13 +431,13 @@ impl App {
             } else if let Some(color) = self.tree_tint(&path) {
                 self.gfx.fill(R::new(r.x, y, r.w, row_height), color);
             }
-            if self.tree_range().contains(&i) {
+            if self.tree_picked(i) {
                 let c = if self.focus == Focus::Tree && self.active_window { t.tree_selected } else { t.tree_selected_inactive };
                 self.gfx.fill_round(row_r, 4.0, c);
             } else if self.is_hover(Hit::TreeRow(i)) && drop.is_none() {
                 self.gfx.fill_round(row_r, 4.0, t.tree_hover);
             }
-            if drop == Some(i) {
+            if is_dir && drop.as_ref() == Some(&path) {
                 self.gfx.stroke_round(row_r, 4.0, t.accent, 1.0);
             }
             let x = r.x + 12.0 + depth as f32 * 18.0;
@@ -460,12 +449,9 @@ impl App {
             self.gfx.icon(ic, t.dark, x + 18.0, iy, 16.0);
             let label_x = x + 38.0;
             let font = if depth == 0 { Font::Ui13Bold } else { Font::Ui13 };
-            if self.proj.rename.as_ref().is_some_and(|(p, _)| *p == path) {
-                field = Some(R::new(label_x - 5.0, y, (r.r() - 10.0 - label_x + 5.0).max(40.0), row_height));
-                self.hits.push((row_r, Hit::TreeRow(i)));
-                continue;
-            }
             let color = self.git_colors.get(&path).copied().unwrap_or(if ignored { ignored_c } else { t.fg_strong });
+            // Cut files fade until they are pasted.
+            let color = if cut.iter().any(|c| path.starts_with(c)) { (color & 0xffffff00) | 0x80 } else { color };
             let lw = self.gfx.measure(&name, font);
             self.gfx.text(&name, R::new(label_x, y, (r.r() - 8.0 - label_x).max(0.0), row_height), font, color, Align::Left);
             if depth == 0 && tree::options() & tree::ROOT_PATH != 0 {
@@ -477,10 +463,6 @@ impl App {
         if self.proj.view != 0 && self.rows.len() == 1 {
             let msg = if self.proj.view == 1 { "No open files" } else { "No changed files" };
             self.empty_state(body, msg);
-        }
-        if let Some(fr) = field && let Some((p, mut f)) = self.proj.rename.take() {
-            self.ui_field(&mut f, fr, self.focus == Focus::Tree && self.active_window, Hit::TreeEdit);
-            self.proj.rename = Some((p, f));
         }
         self.gfx.unclip();
         self.vscroll(body, self.rows.len() as f32 * row_height + 8.0, self.tree_scroll, Some(Hit::TreeVScroll));

@@ -144,6 +144,7 @@ pub struct ConfirmDialog {
     /// "Don't ask again": (label, checked, called with the state when OK is pressed).
     check: Option<(String, bool)>,
     on_check: Option<Box<dyn FnOnce(bool)>>,
+    on_cancel: Option<OnOk>,
     cancel: bool,
     icon: MessageIcon,
     text_h: f32,
@@ -160,6 +161,7 @@ impl ConfirmDialog {
             extra: Vec::new(),
             check: None,
             on_check: None,
+            on_cancel: None,
             cancel: true,
             icon: MessageIcon::Question,
             text_h: 20.0,
@@ -184,6 +186,16 @@ impl ConfirmDialog {
     pub fn checkbox(mut self, label: &str, on: impl FnOnce(bool) + 'static) -> Self {
         self.check = Some((label.into(), false));
         self.on_check = Some(Box::new(on));
+        self
+    }
+    /// The checkbox starts like this.
+    pub fn checked(mut self, on: bool) -> Self {
+        if let Some(c) = &mut self.check { c.1 = on }
+        self
+    }
+    /// Runs for the Cancel button, after the checkbox callback.
+    pub fn on_cancel(mut self, f: impl FnOnce(&mut App) + 'static) -> Self {
+        self.on_cancel = Some(Box::new(f));
         self
     }
     fn finish(&mut self, app: &mut App, f: Option<OnOk>) {
@@ -240,7 +252,10 @@ impl Dialog for ConfirmDialog {
                 let f = self.on_ok.take();
                 self.finish(app, f);
             }
-            CANCEL => self.done = true,
+            CANCEL => match self.on_cancel.take() {
+                None => self.done = true,
+                f => self.finish(app, f),
+            },
             CHECKBOX => {
                 if let Some(c) = &mut self.check {
                     c.1 = !c.1;
