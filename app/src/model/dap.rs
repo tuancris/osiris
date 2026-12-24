@@ -332,6 +332,7 @@ impl Dap {
             revision: 0,
             pushed: 0,
             colors: Default::default(),
+            tests: None,
         }));
         console
             .lock()
@@ -532,6 +533,7 @@ impl Dap {
             revision: 0,
             pushed: 0,
             colors: Default::default(),
+            tests: None,
         }));
         console.lock().push(Stream::System, format!("{} {}", exe.display(), program.display()));
         let mut d = Self::begin(wire, launch, breakpoints, console, exe, id)?;
@@ -687,6 +689,7 @@ impl Dap {
             revision: 0,
             pushed: 0,
             colors: Default::default(),
+            tests: None,
         }));
         console.lock().push(
             Stream::System,

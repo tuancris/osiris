@@ -184,6 +184,10 @@ impl App {
                 self.debug_drag(x, y);
                 return true;
             }
+            Drag::TestThumb { .. } | Drag::TestSplit { .. } => {
+                self.test_drag(x, y);
+                return true;
+            }
             Drag::ConsoleThumb { grab } => {
                 let track = self.hit_rect(Hit::ConsoleVScroll);
                 let (_, height, max) = self.console_thumb;
@@ -361,6 +365,7 @@ impl App {
             }
             Some(Hit::DebugVarShow(i)) => self.debug_var_show(i, false),
             Some(Hit::Dbg(id)) => self.debug_press(id, x, y, clicks),
+            Some(Hit::Test(id)) => self.test_press(id, x, y, clicks),
             Some(Hit::DebugThread)=>{
                 if let Some(d)=&self.ide.dap && !d.threads.is_empty(){
                     let items=d.threads.iter().map(|(id,name)|super::menu::MenuItem::new(format!("{name}  #{id}"),Action::Thread(*id)).checked(Some(*id)==d.thread)).collect();
@@ -516,6 +521,7 @@ impl App {
         match h {
             Some(Hit::DebugConsole(value))=>{self.debug_console=value;self.console_follow=true;}
             Some(Hit::RunPage(i))=>self.run_page=i,
+            Some(Hit::Test(id))=>self.test_release(id),
             Some(Hit::RunTab(i))=>self.select_run_tab(i),
 
             Some(Hit::DebugClose(i))=>self.debug_close(i, false),
@@ -731,6 +737,7 @@ impl App {
         if lay.left.is_some_and(|r| r.contains(x, y)) {
             self.tree_scroll = (self.tree_scroll + lines * self.project_row_height()).max(0.0);
         } else if lay.bottom.is_some_and(|r| r.contains(x, y)) {
+            if self.bottom_tool == Some(Tool::Run) && self.test_wheel(x, lines) { return }
             if self.bottom_tool==Some(Tool::Run) && (horizontal || mods().shift) {
                 self.run_horizontal=(self.run_horizontal + if horizontal {-lines*24.} else {lines*24.}).max(0.);
                 return;
@@ -838,7 +845,7 @@ impl App {
             }
             self.mouse_hover = None;
         }
-        if self.console_key_first(vk, &m) || self.debug_key(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
+        if self.console_key_first(vk, &m) || self.debug_key(vk, &m) || self.test_key(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
                 return (Command::None, true);

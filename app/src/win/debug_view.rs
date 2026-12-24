@@ -627,6 +627,7 @@ impl App {
             Hit::RunStep(true) => s("Down the Stack Trace", ""),
             Hit::RunFollow => s("Scroll to End", ""),
             Hit::ClearRun => s("Clear All", ""),
+            Hit::Test(id) => super::test_view::tip(id).map(|(a, k)| (a.to_owned(), k)),
             Hit::RunMore => s("More", ""),
             Hit::RunBar(B_FIND) => s("Find", "Ctrl+F"),
             Hit::RunBar(B_LEVELS) => s("Log Levels", ""),

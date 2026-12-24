@@ -85,6 +85,7 @@ impl App {
     /// already holds that console's lock, and the mutex is not re-entrant.
     pub fn console_id(&self) -> Option<usize> {
         match self.bottom_tool {
+            Some(Tool::Run) if let Some(o) = self.test_output() => Some(o.id),
             Some(Tool::Run) => Some(match self.past_runs.get(self.run_tab.wrapping_sub(1 + self.sessions.len())) {
                 Some((_, l)) => Arc::as_ptr(l) as *const u8 as usize,
                 None => Arc::as_ptr(&self.runner.console) as *const u8 as usize,
@@ -99,6 +100,9 @@ impl App {
     pub fn with_console<T>(&self, f: impl FnOnce(usize, &[(Stream, String)]) -> T) -> Option<T> {
         match self.bottom_tool {
             Some(Tool::Run) => {
+                if let Some(o) = self.test_output() {
+                    return Some(f(o.id, &o.lines));
+                }
                 if let Some((_, l)) = self.past_runs.get(self.run_tab.wrapping_sub(1 + self.sessions.len())) {
                     return Some(f(Arc::as_ptr(l) as *const u8 as usize, l));
                 }
@@ -223,7 +227,7 @@ impl App {
     }
 
     pub(super) fn typing_into_run(&self) -> bool {
-        self.bottom_tool == Some(Tool::Run) && self.run_tab == 0 && self.runner.accepts_input()
+        self.bottom_tool == Some(Tool::Run) && self.run_tab == 0 && self.test_output().is_none() && self.runner.accepts_input()
     }
 
     /// A character typed into the Run console goes to the program's input line.

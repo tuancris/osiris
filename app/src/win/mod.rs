@@ -15,6 +15,7 @@ mod debug_view;
 mod debug_dialogs;
 mod expr;
 mod run_view;
+mod test_view;
 mod project_view;
 mod tool_chrome;
 mod hover;
@@ -786,7 +787,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     Some(Hit::Dialog(id)) => {
                         if a.dialog.as_ref().is_some_and(|d| d.text_cursor(id)) { IDC_IBEAM } else { IDC_ARROW }
                     }
-                    Some(Hit::SplitProject) | Some(Hit::SplitRight) | Some(Hit::Dbg(debug_view::SPLIT)) => IDC_SIZEWE,
+                    Some(Hit::SplitProject) | Some(Hit::SplitRight) | Some(Hit::Dbg(debug_view::SPLIT)) | Some(Hit::Test(test_view::SPLIT)) => IDC_SIZEWE,
                     Some(Hit::Dbg(debug_view::EVAL | debug_view::EDIT | debug_view::REPL)) => IDC_IBEAM,
                     Some(Hit::SplitBottom) => IDC_SIZENS,
                     _ => IDC_ARROW,

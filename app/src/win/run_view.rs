@@ -52,6 +52,7 @@ impl App {
         for t in &v {
             if !order.contains(&t.4) { order.push(t.4) }
         }
+        self.con.tests.retain(|id, _| v.iter().any(|t| t.4 == *id));
         v.sort_by_key(|t| order.iter().position(|id| *id == t.4));
         v
     }
@@ -69,7 +70,7 @@ impl App {
     pub fn paint_run(&mut self, r: R) {
         let t = self.theme;
         self.panel_header(r, Tool::Run, &[]);
-        let focused = self.focus == Focus::Console;
+        let focused = matches!(self.focus, Focus::Console | Focus::Panel(Tool::Run));
         let title_r = self.hit_rect(Hit::PanelHeader(Tool::Run));
         let cy = r.y + 20.5;
         let tabs = self.run_tabs();
@@ -129,8 +130,11 @@ impl App {
             let wrap = crate::state::options().console.soft_wrap;
             let find = self.con.find.is_some();
             let filtered = self.con.levels != 31;
+            let failed = self.with_tests(|t| !t.tree.failed(0).is_empty() && t.can_rerun());
+            let first = [(Hit::BottomRerun, icons::RERUN, true, false), (Hit::Test(super::test_view::FAILED), super::test_view::RERUN_FAILED, failed == Some(true) && !running, false), (Hit::BottomStop, icons::STOP, running, false), (Hit::RunDebug, icons::DEBUG, !past, false)];
+            let first: Vec<_> = first.into_iter().filter(|b| failed.is_some() || !matches!(b.0, Hit::Test(_))).collect();
             let groups: [&[(Hit, Icon, bool, bool)]; 3] = [
-                &[(Hit::BottomRerun, icons::RERUN, true, false), (Hit::BottomStop, icons::STOP, running, false), (Hit::RunDebug, icons::DEBUG, !past, false)],
+                &first,
                 &[
                     (Hit::RunBar(B_FIND), FIND, true, find),
                     (Hit::RunBar(B_LEVELS), icons::FILTER, true, filtered),
@@ -153,7 +157,11 @@ impl App {
             }
         }
         let body = R::new(r.x, r.y + HEADER_H + bar, r.w, (r.h - HEADER_H - bar - 4.0).max(0.0));
-        if let Some((_, lines)) = self.past_runs.get(self.run_tab.wrapping_sub(1 + self.sessions.len())) {
+        let body = self.paint_tests(body);
+        if let Some(lines) = self.test_lines() {
+            self.paint_console(body, &lines, None, None);
+            self.paint_diff_links();
+        } else if let Some((_, lines)) = self.past_runs.get(self.run_tab.wrapping_sub(1 + self.sessions.len())) {
             let lines = lines.clone();
             self.paint_console(body, &lines, None, None);
         } else {
@@ -190,7 +198,7 @@ impl App {
         ]
     }
 
-    fn run_tab_id(&self) -> usize {
+    pub fn run_tab_id(&self) -> usize {
         match self.past_runs.get(self.run_tab.wrapping_sub(1 + self.sessions.len())) {
             Some((_, l)) => Arc::as_ptr(l) as *const u8 as usize,
             None => Arc::as_ptr(&self.runner.console) as *const u8 as usize,
@@ -222,7 +230,9 @@ impl App {
             self.runner = Runner::new();
         }
         if let Some((title, lines)) = saved {
+            let tests = self.con.tests.remove(&(Arc::as_ptr(&lines) as *const u8 as usize));
             let mut c = self.runner.console.lock();
+            c.tests = tests;
             c.title = title;
             c.lines = Arc::unwrap_or_clone(lines);
         }
