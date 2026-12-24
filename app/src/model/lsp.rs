@@ -416,6 +416,8 @@ pub struct CallItem {
 #[derive(Debug)]
 pub enum Event {
     /// `textDocument/documentHighlight`: ranges as (line, UTF-16 column) and whether each is a write.
+    /// How many references the declaration on `line` has; `None` when the request failed.
+    Count { path: PathBuf, version: u64, line: u32, n: Option<usize> },
     Highlights { path: PathBuf, version: u64, items: Vec<([(u32, u32); 2], bool)> },
     Workspace(String,Vec<(String,PathBuf,usize,bool)>),
     Diagnostics { path: PathBuf, items: Vec<Diag> },
@@ -468,6 +470,7 @@ enum Req {
     CodeActions(&'static str),
     Signature { path: PathBuf },
     Highlights { path: PathBuf, version: u64 },
+    Count { path: PathBuf, version: u64, line: u32 },
     Ignore,
 }
 
@@ -845,6 +848,13 @@ impl Lsp {
         self.request_raw("textDocument/references", p, Req::Locations(LocKind::References), false);
     }
 
+    /// Counts the references to the symbol at `pos`, its declaration left out.
+    pub fn count_references(&mut self, path: &Path, rope: &Rope, pos: usize, version: u64, line: u32) {
+        let mut p = Self::pos_params(path, rope, pos);
+        p["context"] = json!({ "includeDeclaration": false });
+        self.request_raw("textDocument/references", p, Req::Count { path: path.to_path_buf(), version, line }, false);
+    }
+
     pub fn workspace_symbols(&mut self,query:&str){
         // Superseded searches can otherwise hold up completions on a large workspace.
         let stale: Vec<_> = self.pending.iter().filter_map(|(&id, req)|
@@ -1148,6 +1158,7 @@ impl Lsp {
             }
             Req::Symbols { path } => out.push(Event::Symbols { path, items: parse_symbols(&r) }),
             Req::Signature { path } => out.push(Event::Signature { path, sig: parse_signature(&r) }),
+            Req::Count { path, version, line } => out.push(Event::Count { path, version, line, n: r.as_array().map(Vec::len) }),
             Req::Highlights { path, version } => {
                 let items = r.as_array().into_iter().flatten().map(|h| ([pos_of(&h["range"]["start"]), pos_of(&h["range"]["end"])], h["kind"] == 3)).collect();
                 out.push(Event::Highlights { path, version, items });

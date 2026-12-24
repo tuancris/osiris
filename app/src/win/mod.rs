@@ -7,6 +7,7 @@ mod app;
 mod assist;
 mod breakpoints;
 mod usages;
+mod code_vision;
 mod local_history;
 mod file_ops;
 mod file_refs;

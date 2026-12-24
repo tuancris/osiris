@@ -154,6 +154,16 @@ impl Blame {
         self.commits.get(i as usize).map(|c| Commit { line: origin, ..c.clone() })
     }
 
+    /// The author of a committed line and when.
+    pub fn author(&self, line: usize) -> Option<(&str, f64)> {
+        self.commits.get(self.rows.get(line)?.0 as usize).map(|c| (c.author.as_str(), c.time_ms))
+    }
+
+    /// The document version and Git state this blame is of.
+    pub fn stamp(&self) -> (u64, u64) {
+        (self.blamed, self.generation)
+    }
+
     pub fn arrange(&mut self, gfx: &Gfx, dark: bool) {
         let key = (dark, columns(), names(), colors());
         if self.look.key == Some(key) {
@@ -294,7 +304,7 @@ fn relative(t: &jiff::Zoned) -> Option<&'static str> {
 }
 
 /// The day of a time, for the annotations.
-fn day(ms: f64) -> String {
+pub fn day(ms: f64) -> String {
     zoned(ms).map(|t| relative(&t).map_or_else(|| date(&t), str::to_owned)).unwrap_or_default()
 }
 
@@ -358,7 +368,9 @@ pub fn sync(a: &mut App) {
     let dark = a.theme.dark;
     let generation = GEN.with(Cell::get);
     let inline = a.branch.is_some() && crate::state::options().vcs.git.inline_blame;
+    let vision = a.branch.is_some();
     let Some(d) = a.docs.get_mut(a.active) else { return };
+    let inline = inline || vision && crate::win::code_vision::wants_blame(d.doc.path.as_deref());
     let (version, big) = (d.doc.version, !fits(d));
     let mut wanted = inline;
     let mut fresh = false;

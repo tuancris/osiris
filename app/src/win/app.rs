@@ -102,6 +102,8 @@ pub enum Hit {
     EditorText,
     /// The last change of the caret's line, after its text.
     InlineBlame,
+    /// A Code Vision hint of the declaration on a line.
+    Vision(super::code_vision::Kind, u32),
     EditorHScroll(usize),
     EditorVScroll,
     ConsoleVScroll,

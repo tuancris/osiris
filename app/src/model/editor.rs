@@ -84,6 +84,8 @@ pub struct Document {
     pub extra: Vec<Caret>,
     /// Collapsed regions, sorted by start line (may nest).
     pub folds: Vec<Fold>,
+    /// Lines with a Code Vision row above them, sorted.
+    pub lens_rows: Vec<usize>,
     /// Foldable regions last computed for `regions_version` (gutter markers).
     pub regions: Vec<FoldRegion>,
     pub regions_version: u64,
@@ -140,6 +142,7 @@ impl Document {
             indent,
             whole_words:false, extra: Vec::new(),
             folds: Vec::new(),
+            lens_rows: Vec::new(),
             regions: Vec::new(),
             regions_version: 0,
             group_seq: 0,
@@ -350,6 +353,18 @@ impl Document {
             }
         }
         let ins = insert.chars().count();
+        if !self.lens_rows.is_empty() && insert.contains('\n') | removed.contains('\n') {
+            let start = at == self.rope.line_to_char(first_line);
+            let delta = insert.matches('\n').count() as isize - removed.matches('\n').count() as isize;
+            self.lens_rows.retain_mut(|l| {
+                if *l > last_line || start && *l == last_line {
+                    *l = l.saturating_add_signed(delta);
+                } else if *l > first_line {
+                    return false;
+                }
+                true
+            });
+        }
         if !self.folds.is_empty() {
             let col = at - self.rope.line_to_char(first_line);
             let lines_delta = insert.matches('\n').count() as isize - removed.matches('\n').count() as isize;
