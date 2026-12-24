@@ -698,7 +698,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             super::with_app(|app| app.open_find(true));
         }
         "refactor.rename" => {
-            super::with_app(|app| app.rename_dialog());
+            super::with_app(|app| app.rename_inline());
         }
         "code.actions" => {
             super::with_app(|app| app.request_code_actions());

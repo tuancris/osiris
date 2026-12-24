@@ -142,43 +142,20 @@ impl Refactor {
 }
 
 impl App {
-    /// Shift+F6: asks for the new name, then sends `textDocument/rename`.
-    pub fn rename_dialog(&mut self) {
+    /// Shift+F6 outside the editor, or twice in it: the dialog, with `name` typed already.
+    pub fn rename_dialog_with(&mut self, name: Option<String>) {
         let Some(od) = self.doc() else { return };
         let Some((a, b)) = crate::model::editor::search::word_at(&od.doc.rope, od.doc.caret) else {
             self.flash("Place the caret on a symbol to rename");
             return;
         };
         let old = od.doc.rope.slice(a..b).to_string();
-        let has_server = od.doc.path.as_deref().and_then(lsp::language_id).is_some();
-        if !has_server {
-            self.flash("Rename needs a language server for this file");
-            return;
-        }
-        let pos = od.doc.caret;
         let prompt = format!("Rename '{old}' and its usages to:");
-        let initial = old.clone();
+        let initial = name.unwrap_or_else(|| old.clone());
         self.open_dialog(Box::new(super::dialogs::InputDialog::new("Rename", &prompt, &initial, move |app, name| {
             let name = name.trim().to_owned();
-            if name.is_empty() || name == old {
-                return;
-            }
-            app.lsp_sync();
-            let mut outcome = Err("No language server for this file".to_owned());
-            if let Some(od) = app.docs.get(app.active)
-                && let Some(path) = od.doc.path.clone()
-                && let Some(lang) = lsp::language_id(&path)
-                && let Some(l) = app.ide.lsp.get_mut(lang)
-            {
-                outcome = if l.supports("renameProvider") == Some(false) {
-                    Err(format!("{} can't rename symbols", l.name))
-                } else {
-                    l.rename(&path, &od.doc.rope, pos.min(od.doc.rope.len_chars()), &name);
-                    Ok(())
-                };
-            }
-            if let Err(e) = outcome {
-                app.flash(e);
+            if !name.is_empty() && name != old {
+                app.rename_to(&old, &name);
             }
         })));
     }
@@ -216,42 +193,6 @@ impl App {
 
     /// Alt+Enter: asks the language server for quick fixes at the caret or selection.
     pub fn request_code_actions(&mut self) {self.filtered_actions("")}
-    pub fn filtered_actions(&mut self,id:&'static str) {
-        self.lsp_sync();
-        let Some(od) = self.docs.get(self.active) else { return };
-        let Some(path) = od.doc.path.clone() else { return };
-        let Some(lang) = lsp::language_id(&path) else {
-            self.flash("No context actions for this file");
-            return;
-        };
-        let (a, b) = od.doc.selection();
-        let diags = self.ide.diags.get(&path).cloned().unwrap_or_default();
-        match self.ide.lsp.get_mut(lang) {
-            Some(l) if l.supports("codeActionProvider") != Some(false) => l.actions_for(&path, &od.doc.rope, a, b, &diags,id),
-            Some(l) => {
-                let name = l.name;
-                self.flash(format!("{name} offers no context actions"));
-            }
-            None => self.flash("No language server for this file"),
-        }
-    }
-
-    pub fn show_code_actions(&mut self, items: Vec<lsp::CodeAction>) {
-        if items.is_empty() {
-            self.flash("No context actions here");
-            return;
-        }
-        let lang = self.doc().and_then(|d| d.doc.path.as_deref()).and_then(lsp::language_id).unwrap_or_default();
-        let menu = items
-            .iter()
-            .enumerate()
-            .take(30)
-            .map(|(i, a)| super::menu::MenuItem::new(a.title.clone(), super::menu::Action::CodeAction(i)).checked(a.preferred))
-            .collect();
-        self.refactor.actions = items.into_iter().take(30).map(|a| (lang, a)).collect();
-        let (x, y) = self.refactor.caret_xy.map(|(x, y)| (x, y + self.gfx.line_h)).unwrap_or((self.text_x, 120.0));
-        self.open_menu(menu, x, y);
-    }
 
     pub fn run_code_action(&mut self, i: usize) {
         let Some((lang, action)) = self.refactor.actions.get(i).cloned() else { return };

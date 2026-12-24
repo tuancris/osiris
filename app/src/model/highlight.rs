@@ -29,6 +29,10 @@ impl Languages {
         self.registry.get(id).map(|c| c.name).unwrap_or_else(|| "Plain text".into())
     }
 
+    pub fn block_comment(&self, id: &LanguageId) -> Option<(String, String)> {
+        self.registry.get(id).and_then(|c| c.block_comment)
+    }
+
     pub fn line_comment(&self, id: &LanguageId) -> String {
         self.registry.get(id).and_then(|c| c.line_comment).unwrap_or_default()
     }

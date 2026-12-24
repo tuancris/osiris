@@ -5,6 +5,12 @@ mod actions;
 pub(crate) mod agents;
 mod app;
 mod assist;
+mod chooser;
+mod editing;
+mod inplace;
+mod intentions;
+mod quickdef;
+mod templates;
 mod breakpoints;
 mod usages;
 mod code_vision;
@@ -553,7 +559,9 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_SYSKEYUP | WM_KEYUP if matches!(wp.0, 0x11 | 0xa2 | 0xa3) => {
-                with_app(|a| a.switcher_released());
+                if with_app(|a| { a.switcher_released(); a.double_ctrl_released() }) == Some(true) {
+                    run_command(hwnd, input::Command::Action(menu::Action::RunAnything));
+                }
                 invalidate(hwnd);
                 LRESULT(0)
             }
@@ -919,6 +927,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         let _ = KillTimer(Some(hwnd), usages::TIMER_USAGES);
                         with_app(|a| a.usages_fire());
                         return LRESULT(0);
+                    }
+                    intentions::TIMER_BULB => {
+                        let _ = KillTimer(Some(hwnd), intentions::TIMER_BULB);
+                        with_app(|a| a.bulb_fire());
                     }
                     debug_view::TIMER_TIP => {
                         let _ = KillTimer(Some(hwnd), debug_view::TIMER_TIP);

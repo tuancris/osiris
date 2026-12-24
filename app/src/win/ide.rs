@@ -27,6 +27,11 @@ pub struct Ide {
     /// Files whose breakpoint texts were edited in an open popup.
     pub bp_edited: std::collections::BTreeSet<PathBuf>,
     pub usages: super::usages::State,
+    pub intentions: super::intentions::State,
+    pub rename: Option<super::inplace::InPlace>,
+    /// The word whose usages were asked for to rename it.
+    pub rename_wait: Option<(usize, usize)>,
+    pub editing: super::editing::State,
     pub exec_line: Option<(PathBuf, usize)>,
 
 
@@ -68,6 +73,8 @@ impl App {
 
     /// Starts the language server for the active file if needed and keeps it in sync.
     pub fn lsp_sync(&mut self) {
+        // A name being typed is not the text of the file yet.
+        if self.ide.rename.is_some() { return }
         if crate::state::get("power.save").as_deref()==Some("1"){return}
         let Some(project) = self.project.clone() else { return };
         let Some(od) = self.docs.get(self.active) else { return };
@@ -199,12 +206,17 @@ impl App {
 
     /// Called after any keystroke that may have changed the buffer.
     pub fn after_edit(&mut self) {
+        self.rename_follow();
         self.snippet_follow();
         self.lsp_sync();
     }
 
     /// Typed-character hook: refilter or trigger completion.
     pub fn on_typed(&mut self, ch: char) {
+        if self.ide.rename.is_some() {
+            self.rename_follow();
+            return;
+        }
         self.snippet_follow();
         // Parameter Info opens on `(` and follows `,` / `)` while it is up, like IDEA's auto popup.
         if ch == '(' && crate::state::options().editor.completion.parameter_info || self.ide.signature.is_some() && matches!(ch, ',' | ')' | '(') {
@@ -237,6 +249,9 @@ impl App {
         } else {
             self.ide.comp = None;
             self.lsp_sync();
+            if ch == '.' && self.has_postfix() {
+                self.complete(Some(ch), false);
+            }
         }
     }
 
@@ -254,7 +269,7 @@ impl App {
             od.doc.caret = p;
             od.doc.anchor = p;
             od.doc.extra.clear();
-            od.doc.scroll_line = (od.doc.line_to_row(line) as f32 - 10.0).max(0.0);
+            od.doc.scroll_line = (line as f32 - 10.0).max(0.0);
             if let Some(point) = origin && (point.path != path || point.pos != p) {
                 self.nav.push(point);
             }
@@ -315,9 +330,13 @@ impl App {
                     } else {self.flash("No definition found");}
                 }
                 lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
-                lsp::Event::CodeActions(items) => self.show_code_actions(items),
+                lsp::Event::CodeActions(items) => self.actions_answer(items),
                 lsp::Event::Count { path, version, line, n } => super::code_vision::answer(&path, version, line, n),
-                lsp::Event::Highlights { path, version, items } => self.usages_answer(path, version, items),
+                lsp::Event::Bulb { path, version, pos, items } => self.bulb_answer(path, version, pos, items),
+                lsp::Event::Highlights { path, version, items } => {
+                    self.usages_answer(path, version, items);
+                    self.rename_answer();
+                }
                 lsp::Event::Signature { path, sig } => {
                     if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&path) {
                         self.ide.signature = sig.filter(|_| self.ide.hover.is_none());

@@ -876,6 +876,7 @@ impl App {
             }
             return (Command::Repaint, true);
         }
+        if self.rename_key(vk, &m) { return (Command::Repaint, true); }
         let vk=if self.popup.is_none() && matches!(self.focus,Focus::Editor|Focus::Tree) && super::settings::extra_action(vk,&m).is_none(){
             super::keymap::remap(vk,&mut m)
         }else{vk};
@@ -911,6 +912,7 @@ impl App {
             let now = Instant::now();
             if self.last_ctrl.is_some_and(|t| now.duration_since(t).as_millis() < 400) {
                 self.last_ctrl = None;
+                if self.double_ctrl() { return (Command::None, true); }
                 return (Command::Action(Action::RunAnything), true);
             }
             self.last_ctrl = Some(now);
@@ -933,7 +935,7 @@ impl App {
         self.last_shift = None;
 
         if key==VK_ESCAPE && self.focus==Focus::Editor && self.ide.comp.is_none() && self.clear_sticky_usages(){return (Command::Repaint,true)}
-        if key==VK_ESCAPE && self.focus==Focus::Editor && self.doc_mut().is_some_and(|d|d.doc.collapse_carets()){return (Command::Repaint,true)}
+        if key==VK_ESCAPE && self.focus==Focus::Editor && self.ide.comp.is_none() && self.doc_mut().is_some_and(|d|d.doc.collapse_carets()){self.ide.assist.snippet=None;return (Command::Repaint,true)}
         let mut vk=vk;
         // Extra shortcuts never take keys from text input: the terminal, the find bar, a dialog.
         // AltGr arrives as Ctrl+Alt; on layouts like German or Polish it types characters, so it never triggers extra shortcuts.
@@ -1116,7 +1118,7 @@ impl App {
                 return (Command::Repaint, true);
             }
             (false, true, false, VK_F6) if self.focus == Focus::Editor && !self.docs.is_empty() => {
-                self.rename_dialog();
+                self.rename_inline();
                 return (Command::Repaint, true);
             }
             (true, false, true, VK_L) if self.focus == Focus::Editor && !self.docs.is_empty() => {
@@ -1203,7 +1205,8 @@ impl App {
             if self.ide.comp.is_some() && !(m.shift && accept) && self.completion_key(key) {
                 return (Command::Repaint, true);
             }
-            if key == VK_TAB && self.ide.assist.snippet.is_some() && self.snippet_step(m.shift) {
+            let field = self.ide.assist.snippet.is_some() && (key == VK_TAB || key == VK_RETURN && !m.shift && self.ide.assist.template.is_some());
+            if field && self.snippet_step(m.shift) || key == VK_TAB && !m.shift && self.template_tab() {
                 return (Command::Repaint, true);
             }
         }
@@ -1322,6 +1325,7 @@ impl App {
 
     pub(super) fn key_editor(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
         self.macros.key(key,m);
+        if let Some(used) = self.editing_key(key, m) { return used }
         let hwnd = self.hwnd;
         let page = (self.editor_rect.h / self.gfx.line_h).max(1.0) as isize;
         let Some(od) = self.docs.get_mut(self.active) else { return false };
@@ -1505,8 +1509,8 @@ impl App {
                 }
             }
             Focus::Editor => {
-                let Some(od) = self.doc_mut() else { return false };
-                od.doc.type_char_all(ch);
+                if self.doc().is_none() { return false }
+                self.type_text(ch);
                 self.macros.text(ch);self.mark_edit();
                 self.ensure_caret_visible();
                 self.on_typed(ch);

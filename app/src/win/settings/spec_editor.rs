@@ -736,7 +736,7 @@ pub static PAGES: &[Page] = &[
         7,
         &["postfix", "template", ".if", ".var", ".for"],
         false,
-        "Postfix templates are configured in the editor window."
+        "Templates typed after an expression and a dot."
     ),
     Page {
         id: "editor.general.richTextCopy",
@@ -1323,7 +1323,7 @@ pub static PAGES: &[Page] = &[
         28,
         &["snippet", "abbreviation", "surround", "template"],
         false,
-        "Live templates are edited in the editor window."
+        "Code inserted by its abbreviation."
     ),
     note_page!(
         "editor.fileTemplates",

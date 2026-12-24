@@ -153,6 +153,8 @@ impl App {
         self.track_lines();
         self.flush_breakpoints();
         self.usages_track();
+        self.rename_follow();
+        self.bulb_track();
         self.track_recent();
         if !self.gfx.begin() {
             return;
@@ -202,6 +204,7 @@ impl App {
         self.paint_balloon();
         if self.dialog.is_none() {
             self.paint_assist();
+            self.paint_bulb();
             self.paint_mouse_hover();
             self.paint_tip();
             self.paint_debug_expr();
@@ -933,7 +936,11 @@ impl App {
                     self.gfx.fill_round(R::new(x0 + xa, y + 1.0, (xb - xa).max(2.0), line_h - 2.0), 3.0, color);
                 }
             }
-            for extra in &d.extra {
+            for &(a, b) in renaming.iter().filter(|r| r.0 >= ls && r.1 <= le) {
+                let x = |p: usize| x0 + hit_x(&layout, to16((p - ls) as u32)).0;
+                self.gfx.stroke_round(R::new(x(a) - 1.0, y + 1.0, x(b) - x(a) + 2.0, line_h - 2.0), 2.0, t.accent, 1.0);
+            }
+            for extra in d.extra.iter().filter(|_| renaming.is_empty()) {
                 let (a,b)=extra.range();
                 if a>le || b<ls { continue }
                 let x=|pos:usize| x0+hit_x(&layout,to16((pos.clamp(ls,le)-ls) as u32)).0;
@@ -1249,16 +1256,18 @@ impl App {
             let (a, b) = sig.active.and_then(|i| sig.params.get(i).copied()).filter(|(a, b)| a <= b && *b <= sig.label.len() && sig.label.is_char_boundary(*a) && sig.label.is_char_boundary(*b)).unwrap_or((0, 0));
             let row = R::new(x + 12.0, y + 5.0, w - 24.0, 18.0);
             let mut px = row.x;
-            for (s, c) in [(&sig.label[..a], t.fg), (&sig.label[a..b], t.link), (&sig.label[b..], t.fg)] {
-                if s.is_empty() {
-                    continue;
+            let utf = wide(&sig.label);
+            if let Some(l) = self.gfx.layout(&utf, Font::Code12, 18.0) {
+                let (sa, sb) = (sig.label[..a].encode_utf16().count() as u32, sig.label[..b].encode_utf16().count() as u32);
+                if sb > sa {
+                    let range = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE { startPosition: sa, length: sb - sa };
+                    unsafe { let _ = l.SetFontWeight(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_BOLD, range); }
+                    self.gfx.color_range(&l, sa, sb - sa, t.fg_strong);
                 }
-                self.gfx.text(s, R::new(px, row.y, (row.r() - px).max(0.0), 18.0), Font::Code12, c, Align::Left);
-                px += self.gfx.measure(s, Font::Code12);
-            }
-            if b > a {
-                let xa = row.x + self.gfx.measure(&sig.label[..a], Font::Code12);
-                self.gfx.fill(R::new(xa, row.y + 17.0, self.gfx.measure(&sig.label[a..b], Font::Code12), 1.0), t.link);
+                self.gfx.clip(row);
+                self.gfx.draw_layout(&l, row.x, row.y, t.fg_muted);
+                self.gfx.unclip();
+                px += self.gfx.measure(&sig.label, Font::Code12);
             }
             if !more.is_empty() {
                 self.gfx.text(&more, R::new(px, row.y, (row.r() - px).max(0.0), 18.0), Font::Ui12, t.fg_muted, Align::Left);

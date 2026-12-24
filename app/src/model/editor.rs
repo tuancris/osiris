@@ -8,6 +8,7 @@ pub mod carets;
 pub mod fold;
 
 pub mod search;
+pub mod smart;
 
 
 use ropey::Rope;

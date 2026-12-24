@@ -101,6 +101,25 @@ impl App {
         }
     }
 
+    /// The usages of the word at `word`, when they are known for this text.
+    pub(super) fn known_usages(&self, word: (usize, usize)) -> Option<Vec<(usize, usize)>> {
+        let d = &self.doc()?.doc;
+        let u = &self.ide.usages.shown;
+        let r: Vec<_> = u.ranges.iter().map(|r| (r.0, r.1)).collect();
+        (Some(&u.path) == d.path.as_ref() && u.version == d.version && r.contains(&word)).then_some(r)
+    }
+
+    /// Asks the server for the usages of the symbol at the caret; `false` without one.
+    pub(super) fn ask_usages(&mut self) -> bool {
+        let Some(key) = self.usage_key() else { return false };
+        if self.usage_server(&key.0).is_none() {
+            return false;
+        }
+        self.ide.usages.asked = Some(key);
+        self.usages_fire();
+        true
+    }
+
     pub fn usages_answer(&mut self, path: PathBuf, version: u64, items: Vec<([(u32, u32); 2], bool)>) {
         if self.ide.usages.asked.as_ref().is_none_or(|k| k.0 != path || k.1 != version) {
             return;

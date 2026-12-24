@@ -602,7 +602,9 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                 "debug.toggleBreakpointEnabled"=>{
                     if let Some((p,l))=a.doc().and_then(|d|Some((d.doc.path.clone()?,d.doc.line_col(d.doc.caret).0))){a.toggle_breakpoint_enabled(&p,l)}
                 }
-                "code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap"=>{if let Some(d)=a.doc_mut(){extended::selection(&mut d.doc,c);a.rehighlight();a.ensure_caret_visible()}}
+                "code.extendSelection"=>a.grow_selection(true),
+                "code.shrinkSelection"=>a.grow_selection(false),
+                "code.commentBlock"|"code.unwrap"=>{if let Some(d)=a.doc_mut(){extended::selection(&mut d.doc,c);a.rehighlight();a.ensure_caret_visible()}}
                 "code.parameterInfo" => a.parameter_info(None),
                 "build.buildProject" if a.project.is_some() => {
                     a.show_tool(Tool::Build);

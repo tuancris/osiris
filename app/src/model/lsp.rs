@@ -377,6 +377,8 @@ pub struct Completion {
     pub preselect: bool,
     /// The item as sent, for `completionItem/resolve`; `Null` once resolved.
     pub raw: Value,
+    /// A live (`live:id`) or postfix (`postfix:id`) template instead of text.
+    pub template: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -443,6 +445,8 @@ pub enum Event {
     Edits { label: String, files: Vec<FileEdits> },
     /// Quick fixes and refactorings offered at a position (Alt+Enter).
     CodeActions(Vec<CodeAction>),
+    /// Whether there are any, for the bulb.
+    Bulb { path: PathBuf, version: u64, pos: usize, items: Vec<CodeAction> },
     /// Parameter info at a position; `None` when the caret is not inside a call.
     Signature { path: PathBuf, sig: Option<Signature> },
     Message(String),
@@ -468,6 +472,7 @@ enum Req {
     Calls { token: u64, prepare: bool },
     Edits { label: String, path: Option<PathBuf> },
     CodeActions(&'static str),
+    Bulb { path: PathBuf, version: u64, pos: usize },
     Signature { path: PathBuf },
     Highlights { path: PathBuf, version: u64 },
     Count { path: PathBuf, version: u64, line: u32 },
@@ -475,8 +480,11 @@ enum Req {
 }
 
 #[derive(Clone, Debug)]
+#[derive(Default)]
 pub struct CodeAction {
     pub title: String,
+    /// `quickfix`, `refactor.extract`, `source.organizeImports`…, or empty.
+    pub kind: String,
     pub preferred: bool,
     pub edits: Vec<FileEdits>,
     /// `Command` to run with `workspace/executeCommand` (after the edits, if both are set).
@@ -542,7 +550,8 @@ pub fn parse_code_actions(v: &Value) -> Vec<CodeAction> {
             if edits.is_empty() && command.is_none() {
                 return None;
             }
-            Some(CodeAction { title, preferred: a.get("isPreferred").and_then(Value::as_bool).unwrap_or(false), edits, command })
+            let kind = a.get("kind").and_then(Value::as_str).unwrap_or_default().to_owned();
+            Some(CodeAction { title, kind, preferred: a.get("isPreferred").and_then(Value::as_bool).unwrap_or(false), edits, command })
         })
         .collect();
     out.sort_by_key(|a| !a.preferred);
@@ -916,6 +925,20 @@ impl Lsp {
         self.actions_for(path,rope,a,b,diags,"")
     }
     pub fn actions_for(&mut self,path:&Path,rope:&Rope,a:usize,b:usize,diags:&[Diag],filter:&'static str){
+        let mut p=Self::action_params(path,rope,a,b,diags,1);
+        if !filter.is_empty(){p["context"]["only"]=json!([action_filter(filter).0]);}
+        self.request_raw("textDocument/codeAction", p, Req::CodeActions(filter), false);
+    }
+
+    /// Asks quietly whether the caret's place has actions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bulb_actions(&mut self, path: &Path, rope: &Rope, a: usize, b: usize, diags: &[Diag], version: u64, pos: usize) {
+        self.cancel(|r| matches!(r, Req::Bulb { .. }));
+        let p = Self::action_params(path, rope, a, b, diags, 2);
+        self.request_raw("textDocument/codeAction", p, Req::Bulb { path: path.to_path_buf(), version, pos }, false);
+    }
+
+    fn action_params(path: &Path, rope: &Rope, a: usize, b: usize, diags: &[Diag], trigger: u8) -> Value {
         let (sl, sc) = to_lsp(rope, a);
         let (el, ec) = to_lsp(rope, b);
         let pos = |l: u32, c: u32| json!({ "line": l, "character": c });
@@ -924,10 +947,7 @@ impl Lsp {
             .filter(|d| (d.line, d.col) <= (el, ec) && (d.end_line, d.end_col) >= (sl, sc))
             .map(|d| if d.raw.is_null() { json!({ "range": { "start": pos(d.line, d.col), "end": pos(d.end_line, d.end_col) }, "severity": d.severity, "message": d.message, "source": d.source }) } else { d.raw.clone() })
             .collect();
-        let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": pos(sl, sc), "end": pos(el, ec) }, "context": { "diagnostics": diags, "triggerKind": 1 } });
-        let mut p=p;
-        if !filter.is_empty(){p["context"]["only"]=json!([action_filter(filter).0]);}
-        self.request_raw("textDocument/codeAction", p, Req::CodeActions(filter), false);
+        json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": pos(sl, sc), "end": pos(el, ec) }, "context": { "diagnostics": diags, "triggerKind": trigger } })
     }
 
     /// Quick fixes for `diags` (the problems under the mouse at `pos`).
@@ -1182,6 +1202,7 @@ impl Lsp {
                 };
                 out.push(Event::Edits { label, files });
             }
+            Req::Bulb { path, version, pos } => out.push(Event::Bulb { path, version, pos, items: parse_code_actions(&r) }),
             Req::CodeActions(filter) => out.push(Event::CodeActions(menu_actions(&r,filter))),
             Req::Ignore => {}
         }
@@ -1373,6 +1394,7 @@ pub fn parse_completion(v: &Value) -> Completion {
         deprecated: v.get("deprecated") == Some(&Value::Bool(true)) || v.get("tags").and_then(Value::as_array).is_some_and(|t| t.contains(&json!(1))),
         preselect: v.get("preselect") == Some(&Value::Bool(true)),
         raw: v.clone(),
+        template: String::new(),
     }
 }
 
