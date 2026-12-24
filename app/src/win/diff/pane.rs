@@ -131,7 +131,7 @@ impl Pane {
     /// Recomputes the syntax colours after the text changed.
     pub fn color(&mut self) {
         self.hl = if self.doc.rope.len_bytes() > 2 * 1024 * 1024 {
-            Highlights { version: self.doc.version, lines: vec![] }
+            Highlights { version: self.doc.version, ..Default::default() }
         } else {
             Highlights::compute(&self.lang, &self.doc.rope, self.doc.version)
         };

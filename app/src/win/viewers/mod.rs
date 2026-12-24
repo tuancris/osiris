@@ -1,12 +1,14 @@
-//! What a file tab shows besides plain text: images, a hex view for binaries, and an SVG's
-//! preview next to its source.
+//! What a file tab shows besides plain text: images, a hex view for binaries, the preview of an
+//! SVG or a Markdown file next to its source, and a CSV file as a table.
 //!
 //! The state lives in `OpenDoc::view`, so closing the tab frees it. While one of its methods
 //! runs, the view is taken out of its document and gets full `&mut App` access. Files that are
 //! not text have a `Document::locked`, which is empty and is never edited or saved.
 
+pub mod csv;
 pub mod hex;
 pub mod image;
+pub mod markdown;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +45,8 @@ const ZOOM_OUT: Icon = icon!("zoomOut", own);
 const ACTUAL: Icon = icon!("actualZoom", own);
 const FIT: Icon = icon!("image/fitContent");
 const REFRESH: Icon = icon!("general/refresh");
+const PICTURE_ICON: Icon = icon!("image", own);
+const CHECK: Icon = icon!("general/greenCheckmark");
 
 // Ids of `Hit::View`.
 const EDITOR_ONLY: u32 = 1;
@@ -76,16 +80,27 @@ pub enum Mode {
 /// Source and preview side by side (IDEA's TextEditorWithPreview).
 pub struct Split {
     pub mode: Mode,
-    pub preview: image::Image,
+    pub preview: Pane,
     /// The view area of the last paint, and the preview's part of it.
     all: R,
     pane: R,
+}
+
+pub enum Pane {
+    Svg(image::Image),
+    Md(Box<markdown::Preview>),
+}
+
+thread_local! {
+    /// The layout last chosen for each Markdown file.
+    static LAYOUTS: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Mode>> = Default::default();
 }
 
 pub enum View {
     Image(image::Image),
     Hex(hex::Hex),
     Split(Split),
+    Csv(Box<csv::Csv>),
 }
 
 fn ext(p: &Path) -> String {
@@ -110,15 +125,23 @@ pub fn of_file(path: &Path) -> Option<Box<View>> {
 
 /// The preview that belongs to a text file.
 pub fn of_text(path: Option<&Path>) -> Option<Box<View>> {
-    if ext(path?) != "svg" {
-        return None;
-    }
-    let mode = match crate::state::get("viewers.svg.mode").as_deref() {
+    let path = path?;
+    let last = |key: &str| match crate::state::get(key).as_deref() {
         Some("editor") => Mode::Editor,
         Some("preview") => Mode::Preview,
         _ => Mode::Split,
     };
-    Some(Box::new(View::Split(Split { mode, preview: image::Image::svg(), all: R::default(), pane: R::default() })))
+    let (mode, preview) = if ext(path) == "svg" {
+        (last("viewers.svg.mode"), Pane::Svg(image::Image::svg()))
+    } else if markdown::is_markdown(Some(path)) {
+        let mode = LAYOUTS.with_borrow(|l| l.get(path).copied()).unwrap_or_else(|| last("viewers.markdown.mode"));
+        (mode, Pane::Md(Box::new(markdown::Preview { focus: mode == Mode::Preview, ..Default::default() })))
+    } else if csv::is_csv(path) {
+        return Some(Box::new(View::Csv(Box::new(csv::Csv::new()))));
+    } else {
+        return None;
+    };
+    Some(Box::new(View::Split(Split { mode, preview, all: R::default(), pane: R::default() })))
 }
 
 impl View {
@@ -127,10 +150,21 @@ impl View {
         matches!(self, View::Image(_) | View::Hex(_))
     }
     /// The text exists but is not on screen.
-    fn hides_text(&self) -> bool {
+    pub fn hides_text(&self) -> bool {
         match self {
             View::Split(s) => s.mode == Mode::Preview,
+            View::Csv(c) => c.data,
             _ => true,
+        }
+    }
+    /// A Markdown preview has the keyboard, not the text beside it.
+    pub fn preview_focus(&self) -> bool {
+        matches!(self, View::Split(Split { mode, preview: Pane::Md(p), .. }) if *mode == Mode::Preview || *mode == Mode::Split && p.focus)
+    }
+    fn markdown(&mut self) -> Option<&mut markdown::Preview> {
+        match self {
+            View::Split(Split { mode, preview: Pane::Md(p), .. }) if *mode != Mode::Editor => Some(p),
+            _ => None,
         }
     }
     /// Keeps reading the document's file after a rename or a move.
@@ -139,7 +173,7 @@ impl View {
         match self {
             View::Image(v) => v.follow(path),
             View::Hex(v) => v.follow(path),
-            View::Split(_) => {}
+            View::Split(_) | View::Csv(_) => {}
         }
     }
     pub fn disk_changed(&mut self) {
@@ -152,7 +186,7 @@ impl View {
     fn image(&mut self) -> Option<&mut image::Image> {
         match self {
             View::Image(v) => Some(v),
-            View::Split(Split { preview: v, mode, .. }) if *mode != Mode::Editor => Some(v),
+            View::Split(Split { preview: Pane::Svg(v), mode, .. }) if *mode != Mode::Editor => Some(v),
             _ => None,
         }
     }
@@ -163,6 +197,13 @@ impl View {
             View::Image(v) => v.paint(app, body),
             View::Hex(v) => v.paint(app, body),
             View::Split(s) => return s.paint(app, body, secondary),
+            View::Csv(c) => {
+                let rest = c.paint(app, body);
+                if let Some(r) = rest.filter(|_| !secondary) {
+                    app.editor_rect = r;
+                }
+                return rest;
+            }
         }
         None
     }
@@ -175,29 +216,42 @@ fn split_ratio() -> f32 {
 impl Split {
     fn paint(&mut self, app: &mut App, body: R, secondary: bool) -> Option<R> {
         self.all = body;
-        let left = match self.mode {
+        let below = self.stacked();
+        let part = match self.mode {
             Mode::Editor => {
                 self.pane = R::default();
                 return Some(body);
             }
-            Mode::Split => (body.w * split_ratio()).round(),
+            Mode::Split => ((if below { body.h } else { body.w }) * split_ratio()).round(),
             Mode::Preview => 0.0,
         };
-        let pane = R::new(body.x + left, body.y, body.w - left, body.h);
+        let pane = if below { R::new(body.x, body.y + part, body.w, body.h - part) } else { R::new(body.x + part, body.y, body.w - part, body.h) };
         self.pane = pane;
         app.gfx.clip(pane);
-        self.preview.paint(app, pane);
+        match &mut self.preview {
+            Pane::Svg(v) => v.paint(app, pane),
+            Pane::Md(p) => p.paint(app, pane),
+        }
         app.gfx.unclip();
-        if left == 0.0 {
+        if part == 0.0 {
             return None;
         }
-        app.gfx.fill(R::new(pane.x, pane.y, 1.0, pane.h), app.theme.border);
-        app.hit(R::new(pane.x - 1.0, pane.y, 6.0, pane.h), Hit::View(DIVIDER));
-        let rest = R::new(body.x, body.y, left - 1.0, body.h);
+        let (line, grip, rest) = if below {
+            (R::new(pane.x, pane.y, pane.w, 1.0), R::new(pane.x, pane.y - 1.0, pane.w, 5.0), R::new(body.x, body.y, body.w, part - 1.0))
+        } else {
+            (R::new(pane.x, pane.y, 1.0, pane.h), R::new(pane.x - 1.0, pane.y, 6.0, pane.h), R::new(body.x, body.y, part - 1.0, body.h))
+        };
+        app.gfx.fill(line, app.theme.border);
+        app.hit(grip, Hit::View(DIVIDER));
         if !secondary {
             app.editor_rect = rest;
         }
         Some(rest)
+    }
+
+    /// The preview is under the text, not beside it.
+    fn stacked(&self) -> bool {
+        matches!(self.preview, Pane::Md(_)) && crate::state::options().languages.markdown.preview_layout == ide_core::settings::MarkdownPreviewLayout::Stacked
     }
 }
 
@@ -214,12 +268,29 @@ fn active<T>(app: &mut App, f: impl FnOnce(&mut View, &mut App) -> T) -> Option<
     with(app, i, f)
 }
 
+/// Opens the file or page a clicked link leads to, now that the view is back in its document.
+fn leave(app: &mut App) {
+    if let Some(t) = active(app, |v, _| v.markdown().and_then(|p| p.leave.take())).flatten() {
+        markdown::follow(app, t);
+    }
+}
+
 /// Paints the active document's view into `body`; returns the part left for its text, if any.
 pub fn paint(app: &mut App, body: R, secondary: bool) -> Option<R> {
     let rest = active(app, |v, a| v.paint(a, body, secondary)).unwrap_or(Some(body));
     if rest.is_none() && !secondary {
         app.editor_rect = R::default();
         app.refactor.caret_xy = None;
+    }
+    // Fenced code gets its colours when it is shown.
+    if let Some(r) = rest
+        && let line_h = app.gfx.line_h
+        && let Some(d) = app.doc_mut().filter(|d| !d.hl.fences.is_empty())
+    {
+        let top = d.doc.scroll_line.max(0.0) as usize;
+        let last = d.doc.row_count().saturating_sub(1);
+        let (a, b) = (d.doc.row_to_line(top.min(last)), d.doc.row_to_line((top + (r.h / line_h) as usize + 2).min(last)));
+        markdown::source::color(&mut d.hl, &d.doc.rope, a, b);
     }
     rest
 }
@@ -251,10 +322,24 @@ pub fn paint_tab_buttons(app: &mut App, right: f32, y: f32) {
 }
 
 fn set_mode(app: &mut App, mode: Mode) {
+    let path = app.doc().and_then(|d| d.doc.path.clone());
     active(app, |v, _| {
         let View::Split(s) = v else { return };
         s.mode = mode;
-        crate::state::set("viewers.svg.mode", match mode { Mode::Editor => "editor", Mode::Split => "split", Mode::Preview => "preview" });
+        let key = match &mut s.preview {
+            Pane::Svg(_) => "viewers.svg.mode",
+            Pane::Md(p) => {
+                if mode == Mode::Editor {
+                    p.clear();
+                }
+                p.focus = mode == Mode::Preview;
+                if let Some(path) = path {
+                    LAYOUTS.with_borrow_mut(|l| l.insert(path, mode));
+                }
+                "viewers.markdown.mode"
+            }
+        };
+        crate::state::set(key, match mode { Mode::Editor => "editor", Mode::Split => "split", Mode::Preview => "preview" });
     });
     app.ide.comp = None;
     app.focus = Focus::Editor;
@@ -265,9 +350,15 @@ pub fn supports(app: &App, c: &str) -> Option<bool> {
     if MODES.iter().any(|m| m.4 == c) {
         return Some(mode_of(app).is_some());
     }
+    if c.starts_with("markdown.preview.") {
+        return Some(app.doc().and_then(|d| d.view.as_deref()).is_some_and(|v| matches!(v, View::Split(Split { mode, preview: Pane::Md(_), .. }) if *mode != Mode::Editor)));
+    }
+    if let Some(on) = markdown::edit::supports(app, c) {
+        return Some(on);
+    }
     IMAGE.iter().any(|b| b.3 == c).then(|| match app.doc().and_then(|d| d.view.as_deref()) {
         Some(View::Image(_)) => true,
-        Some(View::Split(Split { mode, .. })) => *mode != Mode::Editor && c != "image.reload",
+        Some(View::Split(Split { mode, preview: Pane::Svg(_), .. })) => *mode != Mode::Editor && c != "image.reload",
         _ => false,
     })
 }
@@ -275,6 +366,18 @@ pub fn supports(app: &App, c: &str) -> Option<bool> {
 pub fn command(app: &mut App, c: &str) -> bool {
     if let Some(m) = MODES.iter().find(|m| m.4 == c) {
         set_mode(app, m.1);
+        return true;
+    }
+    if c.starts_with("markdown.preview.") {
+        active(app, |v, a| if let Some(p) = v.markdown() { p.command(a, c) });
+        leave(app);
+        return true;
+    }
+    if c.starts_with("csv.") {
+        active(app, |v, a| if let View::Csv(t) = v { t.command(a, c) });
+        return true;
+    }
+    if markdown::edit::command(app, c) {
         return true;
     }
     if !IMAGE.iter().any(|b| b.3 == c) {
@@ -288,25 +391,28 @@ pub fn tip(id: u32) -> Option<(String, &'static str)> {
     if let Some(m) = MODES.iter().find(|m| m.0 == id) {
         return Some((m.3.into(), ""));
     }
+    if let Some((l, k)) = markdown::Preview::tip(id).or_else(|| markdown::edit::tip(id)).or_else(|| csv::tip(id)) {
+        return Some((l.into(), k));
+    }
     let (label, key) = IMAGE.get(id.checked_sub(IMAGE_BAR)? as usize).map(|b| (b.1, b.2))?;
     Some((label.into(), key))
 }
 
 pub fn cursor(app: &App, id: u32) -> PCWSTR {
-    match id {
-        DIVIDER => IDC_SIZEWE,
-        BODY => match app.doc().and_then(|d| d.view.as_deref()) {
-            Some(View::Image(_) | View::Split(_)) => IDC_SIZEALL,
-            _ => IDC_ARROW,
-        },
+    let (x, y) = app.mouse;
+    match app.doc().and_then(|d| d.view.as_deref()) {
+        Some(View::Split(s)) if id == DIVIDER => if s.stacked() { IDC_SIZENS } else { IDC_SIZEWE },
+        Some(View::Split(Split { preview: Pane::Md(p), .. })) => p.cursor(id, x, y),
+        Some(View::Image(_) | View::Split(_)) if id == BODY => IDC_SIZEALL,
+        Some(View::Csv(c)) => c.cursor(id, x, y),
         _ => IDC_ARROW,
     }
 }
 
-/// Whether `x` in the just activated pane is over a view rather than its text.
+/// Whether the mouse at `x` in the just activated pane is over a view rather than its text.
 pub fn over_view(app: &App, x: f32) -> bool {
     match app.doc().and_then(|d| d.view.as_deref()) {
-        Some(View::Split(s)) => s.mode != Mode::Editor && x >= s.pane.x,
+        Some(View::Split(s)) => s.mode != Mode::Editor && s.pane.contains(x, app.mouse.1),
         Some(v) => v.hides_text(),
         None => false,
     }
@@ -314,14 +420,16 @@ pub fn over_view(app: &App, x: f32) -> bool {
 
 pub fn press(app: &mut App, id: u32, x: f32, y: f32) {
     app.focus = Focus::Editor;
-    if (EDITOR_ONLY..=PREVIEW_ONLY).contains(&id) {
+    if (EDITOR_ONLY..=PREVIEW_ONLY).contains(&id) || id >= markdown::edit::BAR {
         return;
     }
     let grabbed = id == DIVIDER
-        || active(app, |v, _| match v {
+        || active(app, |v, a| match v {
             View::Image(i) => i.press(id, x, y),
             View::Hex(h) => h.press(id, x, y),
-            View::Split(s) => s.preview.press(id, x, y),
+            View::Split(Split { preview: Pane::Svg(i), .. }) => i.press(id, x, y),
+            View::Split(Split { preview: Pane::Md(p), .. }) => p.press(a, id, x, y),
+            View::Csv(c) => c.press(a, id, x, y),
         })
         .unwrap_or(false);
     if grabbed {
@@ -331,22 +439,43 @@ pub fn press(app: &mut App, id: u32, x: f32, y: f32) {
 
 pub fn drag(app: &mut App, x: f32, y: f32) {
     let divider = app.pressed == Some(Hit::View(DIVIDER));
-    active(app, |v, _| match v {
+    let bar = app.pressed == Some(Hit::View(VBAR));
+    active(app, |v, a| match v {
         View::Image(i) => i.drag(x, y),
         View::Hex(h) => h.drag(y),
         View::Split(s) if divider => {
-            if s.all.w > 0.0 {
-                crate::state::set("viewers.split", &format!("{:.3}", ((x - s.all.x) / s.all.w).clamp(0.1, 0.9)));
+            if s.all.w > 0.0 && s.all.h > 0.0 {
+                let at = if s.stacked() { (y - s.all.y) / s.all.h } else { (x - s.all.x) / s.all.w };
+                crate::state::set("viewers.split", &format!("{:.3}", at.clamp(0.1, 0.9)));
             }
         }
-        View::Split(s) => s.preview.drag(x, y),
+        View::Split(Split { preview: Pane::Svg(i), .. }) => i.drag(x, y),
+        View::Split(Split { preview: Pane::Md(p), .. }) => p.drag(a, bar, x, y),
+        View::Csv(c) => c.drag(x, y),
     });
 }
 
 /// Mouse released on the control it was pressed on.
-pub fn click(app: &mut App, id: u32) {
+pub fn click(app: &mut App, id: u32, x: f32, y: f32) {
     if let Some(m) = MODES.iter().find(|m| m.0 == id) {
         return set_mode(app, m.1);
+    }
+    if id >= markdown::edit::BAR {
+        return markdown::edit::click(app, id);
+    }
+    let own = active(app, |v, a| match v {
+        View::Split(Split { preview: Pane::Md(p), .. }) => {
+            p.click(a, id, x, y);
+            true
+        }
+        View::Csv(c) => {
+            c.click(a, id);
+            true
+        }
+        _ => false,
+    });
+    if own == Some(true) {
+        return leave(app);
     }
     if id == OPEN_WITH {
         if let Some(p) = app.doc().and_then(|d| d.doc.path.clone()) {
@@ -370,34 +499,76 @@ pub fn wheel(app: &mut App, x: f32, y: f32, lines: f32, horizontal: bool) -> boo
     let sideways = horizontal || super::input::mods().shift;
     // A tilt wheel reports right as positive, unlike the other axis.
     let lines = if horizontal { -lines } else { lines };
-    with(app, i, |v, _| match v {
-        View::Image(v) if v.canvas.contains(x, y) => v.wheel(x, y, lines, sideways, ctrl),
-        View::Hex(v) if v.body.contains(x, y) => v.wheel(lines),
-        View::Split(s) if s.mode != Mode::Editor && s.pane.contains(x, y) => s.preview.wheel(x, y, lines, sideways, ctrl),
-        _ => return false,
-    } == ())
+    // The view asks for its own document.
+    let old = std::mem::replace(&mut app.active, i);
+    let used = active(app, |v, a| {
+        match v {
+            View::Image(v) if v.canvas.contains(x, y) => v.wheel(x, y, lines, sideways, ctrl),
+            View::Hex(v) if v.body.contains(x, y) => v.wheel(lines),
+            View::Split(s) if s.mode != Mode::Editor && s.pane.contains(x, y) => match &mut s.preview {
+                Pane::Svg(v) => v.wheel(x, y, lines, sideways, ctrl),
+                Pane::Md(p) => p.wheel(a, lines, ctrl),
+            },
+            View::Csv(c) => return c.wheel(x, y, lines, sideways),
+            _ => return false,
+        }
+        true
+    });
+    app.active = old;
+    used.unwrap_or(false)
+}
+
+/// Ctrl+F in what has the keyboard: a preview or a table. False: search the text.
+pub fn open_find(app: &mut App) -> bool {
+    active(app, |v, a| {
+        if v.preview_focus() {
+            v.markdown().map(|p| p.open_find(a)).is_some()
+        } else if let View::Csv(c) = v
+            && c.data
+        {
+            c.open_find();
+            true
+        } else {
+            false
+        }
+    })
     .unwrap_or(false)
+}
+
+/// The text was clicked: the keyboard is no longer the preview's.
+pub fn text_focus(app: &mut App) {
+    active(app, |v, _| if let Some(p) = v.markdown() { p.focus = false });
+}
+
+/// The keyboard belongs to a view.
+fn has_keys(app: &App) -> bool {
+    app.focus == Focus::Editor && app.popup.is_none() && app.doc().and_then(|d| d.view.as_deref()).is_some_and(|v| v.hides_text() || v.preview_focus())
 }
 
 /// Keys of the editor area while a view replaces the text. Commands (Ctrl+S, Ctrl+Tab…) go on.
 pub fn key(app: &mut App, vk: u16, m: &Mods) -> bool {
-    if app.focus != Focus::Editor || app.popup.is_some() || !app.doc().and_then(|d| d.view.as_deref()).is_some_and(View::hides_text) {
-        return false;
+    if !has_keys(app) {
+        return markdown::edit::key(app, vk, m);
     }
     let used = active(app, |v, a| match v {
         View::Image(i) => i.key(a, vk, m),
         View::Hex(h) => h.key(a, vk, m),
-        View::Split(s) => s.preview.key(a, vk, m),
+        View::Split(Split { preview: Pane::Svg(i), .. }) => i.key(a, vk, m),
+        View::Split(Split { preview: Pane::Md(p), .. }) => p.key(a, vk, m),
+        View::Csv(c) => c.key(a, vk, m),
     })
     .unwrap_or(false);
     if used {
         return true;
     }
     let locked = app.doc().is_some_and(|d| d.doc.locked);
+    // A clicked check box and a changed cell can be undone.
+    let undo = matches!(app.doc().and_then(|d| d.view.as_deref()), Some(View::Csv(_) | View::Split(Split { preview: Pane::Md(_), .. })));
     // What would edit, or search, text nobody sees.
     match VIRTUAL_KEY(vk) {
         VK_BACK | VK_DELETE | VK_INSERT | VK_RETURN | VK_TAB => !m.alt && !(m.ctrl && VIRTUAL_KEY(vk) == VK_TAB),
         VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_SPACE => !m.ctrl && !m.alt,
+        VK_Z | VK_Y if undo => false,
         VK_X | VK_V | VK_Z | VK_Y | VK_D | VK_J | VK_W | VK_OEM_2 => m.ctrl && !m.alt,
         VK_F | VK_R | VK_G | VK_A | VK_C => m.ctrl && !m.alt && !m.shift && locked,
         VK_F3 => locked,
@@ -405,11 +576,18 @@ pub fn key(app: &mut App, vk: u16, m: &Mods) -> bool {
     }
 }
 
-/// Typing must not reach text nobody sees.
-pub fn char(app: &App) -> bool {
-    if app.focus != Focus::Editor || !app.doc().and_then(|d| d.view.as_deref()).is_some_and(View::hides_text) {
+/// Typing goes to the view, never to text nobody sees.
+pub fn char(app: &mut App, ch: char) -> bool {
+    if !has_keys(app) {
         return false;
     }
+    active(app, |v, a| match v {
+        View::Split(Split { preview: Pane::Md(p), .. }) => {
+            p.char(a, ch);
+        }
+        View::Csv(c) => c.char(a, ch),
+        _ => {}
+    });
     true
 }
 
@@ -417,6 +595,14 @@ pub fn context(app: &mut App, x: f32, y: f32) {
     app.focus = Focus::Editor;
     let path = app.doc().and_then(|d| d.doc.path.clone());
     let items = active(app, |v, _| match v {
+        View::Split(Split { mode, preview: Pane::Md(p), .. }) => {
+            p.focus = true;
+            let mut items = p.menu(x, y);
+            items.push(MenuItem::sep());
+            items.extend(MODES.into_iter().map(|(_, m, _, label, c)| MenuItem::new(label, Action::Cmd(c)).checked(m == *mode)));
+            items
+        }
+        View::Csv(c) => c.menu(x, y),
         View::Image(_) | View::Split(_) => {
             let reload = matches!(v, View::Image(_));
             let mut items = Vec::new();
