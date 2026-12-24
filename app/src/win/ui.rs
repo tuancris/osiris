@@ -30,6 +30,58 @@ pub struct TextField {
     pub bare: bool,
     pub scroll_x: f32,
     pub scroll_y: f32,
+    /// Visual rows of a multi-line field: byte ranges, wrapped at the width it was last painted.
+    pub(super) rows: Vec<(usize, usize)>,
+    /// (text hash, width) `rows` was laid out for.
+    pub(super) rows_for: (u64, f32),
+    /// Caret and text length of the last paint; the view follows the caret only when they change.
+    pub(super) shown_at: (usize, usize),
+}
+
+fn text_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Breaks `text` into rows no wider than `width`: at line ends, else after the last space that
+/// fits, else inside a word too long for a row (a URL or path). Every row but the last of a line
+/// ends where the next one starts.
+pub fn wrap_rows(text: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        let end = at + line.len();
+        let mut start = at;
+        while start < end && measure(&text[start..end]) > width {
+            let ends: Vec<usize> = text[start..end].char_indices().skip(1).map(|(i, _)| start + i).take(4096).collect();
+            let fit = ends.partition_point(|&e| measure(&text[start..e]) <= width);
+            let hard = ends.get(fit.max(1) - 1).copied().unwrap_or(end);
+            // Trailing spaces may hang over the edge.
+            let hang = text[hard..end].len() - text[hard..end].trim_start_matches(' ').len();
+            let cut = if hang > 0 {
+                hard + hang
+            } else {
+                text[start..hard].rfind([' ', '\t']).map(|i| start + i + 1).unwrap_or_else(|| {
+                    // Not between a letter and its combining accent.
+                    let mut h = hard;
+                    while text[h..].starts_with(|c| ('\u{300}'..='\u{36f}').contains(&c)) && h > start {
+                        h = text[..h].char_indices().next_back().map_or(start, |(i, _)| i);
+                    }
+                    if h > start { h } else { hard }
+                })
+            };
+            if cut >= end {
+                break;
+            }
+            rows.push((start, cut));
+            start = cut;
+        }
+        rows.push((start, end));
+        at = end + 1;
+    }
+    rows
 }
 
 impl TextField {
@@ -108,32 +160,66 @@ impl TextField {
             self.anchor = to;
         }
     }
-    /// Caret line and column (chars) for multi-line painting.
+    /// Lays the text out for `width` (multi-line fields) and returns the number of rows.
+    pub fn layout(&mut self, app: &App, width: f32) -> usize {
+        let key = (text_hash(&self.text), width);
+        if self.rows_for != key || self.rows.is_empty() {
+            let font = if self.large { Font::Ui14 } else { Font::Ui13 };
+            self.rows = wrap_rows(&self.text, width.max(20.0), &|s| app.gfx.measure(s, font));
+            self.rows_for = key;
+        }
+        self.rows.len()
+    }
+    /// The rows of the last paint, when they still belong to the text.
+    fn laid_out(&self) -> Option<&[(usize, usize)]> {
+        (!self.rows.is_empty() && self.rows_for.0 == text_hash(&self.text)).then_some(&self.rows[..])
+    }
+    fn row_at(rows: &[(usize, usize)], i: usize) -> usize {
+        rows.partition_point(|r| r.0 <= i).max(1) - 1
+    }
+    /// Start and end of the visual row holding offset `i`.
+    pub(super) fn row_bounds(&self, i: usize) -> (usize, usize) {
+        let Some(rows) = self.laid_out() else { return (self.line_start(i), self.line_end(i)) };
+        let k = Self::row_at(rows, i);
+        let (s, e) = rows[k];
+        // The end of a wrapped row is where the next one starts: stay before its last character.
+        let wrapped = rows.get(k + 1).is_some_and(|n| n.0 == e);
+        (s, if wrapped { self.prev(e) } else { e })
+    }
+    /// Scrolls a multi-line field painted `h` high; false when everything is visible.
+    pub fn wheel(&mut self, lines: f32, h: f32) -> bool {
+        let max = (self.rows.len() as f32 * 20.0 + 8.0 - h).max(0.0);
+        self.scroll_y = (self.scroll_y + lines * 20.0).clamp(0.0, max);
+        max > 0.0
+    }
+    /// Caret row and column (chars) for multi-line painting.
     pub fn caret_line_col(&self) -> (usize, usize) {
+        if let Some(rows) = self.laid_out() {
+            let k = Self::row_at(rows, self.caret);
+            return (k, self.text[rows[k].0..self.caret].chars().count());
+        }
         let before = &self.text[..self.caret];
         let line = before.matches('\n').count();
         let col = before[self.line_start(self.caret)..].chars().count();
         (line, col)
     }
     fn vertical(&mut self, down: bool, shift: bool) -> bool {
-        let ls = self.line_start(self.caret);
-        let col = self.text[ls..self.caret].chars().count();
-        let target_ls = if down {
-            let le = self.line_end(self.caret);
-            if le >= self.text.len() {
-                return false;
+        let logical;
+        let rows = match self.laid_out() {
+            Some(r) => r,
+            None => {
+                logical = wrap_rows(&self.text, f32::MAX, &|_| 0.0);
+                &logical[..]
             }
-            le + 1
-        } else {
-            if ls == 0 {
-                return false;
-            }
-            self.line_start(ls - 1)
         };
-        let te = self.line_end(target_ls);
-        let mut p = target_ls;
+        let k = Self::row_at(rows, self.caret);
+        let to = if down { k + 1 } else { k.wrapping_sub(1) };
+        let Some(&(start, _)) = rows.get(to) else { return false };
+        let col = self.text[rows[k].0..self.caret].chars().count();
+        let end = self.row_bounds(start).1;
+        let mut p = start;
         for _ in 0..col {
-            if p >= te {
+            if p >= end {
                 break;
             }
             p = self.next(p);
@@ -161,8 +247,8 @@ impl TextField {
             }
             VK_HOME if m.ctrl || !self.multiline => self.mv(0, s),
             VK_END if m.ctrl || !self.multiline => self.mv(self.text.len(), s),
-            VK_HOME => self.mv(self.line_start(self.caret), s),
-            VK_END => self.mv(self.line_end(self.caret), s),
+            VK_HOME => self.mv(self.row_bounds(self.caret).0, s),
+            VK_END => self.mv(self.row_bounds(self.caret).1, s),
             VK_UP | VK_DOWN if self.multiline => return self.vertical(key == VK_DOWN, s),
             VK_BACK => {
                 if self.caret == self.anchor {
@@ -243,14 +329,10 @@ impl TextField {
         let font = if self.large { Font::Ui14 } else { Font::Ui13 };
         let (ls, le) = if self.multiline {
             let line = (((y - r.y - 4.0 + self.scroll_y) / 20.0).max(0.0)) as usize;
-            let mut ls = 0;
-            for _ in 0..line {
-                match self.text[ls..].find('\n') {
-                    Some(k) => ls += k + 1,
-                    None => break,
-                }
+            match self.laid_out() {
+                Some(rows) => self.row_bounds(rows[line.min(rows.len() - 1)].0),
+                None => (0, self.line_end(0)),
             }
-            (ls, self.line_end(ls))
         } else {
             (0, self.text.len())
         };
@@ -305,23 +387,28 @@ impl App {
         let measure = |app: &App, s: &str| app.gfx.measure(s, font);
         if f.multiline {
             let lh = 20.0;
+            // Room for the scroll bar, so that rows don't move when it appears.
+            let count = f.layout(self, inner.w - 6.0);
             let (cl, _) = f.caret_line_col();
             let view = ((r.h - 8.0) / lh).floor().max(1.0);
-            if (cl as f32) * lh < f.scroll_y {
-                f.scroll_y = cl as f32 * lh;
-            } else if (cl as f32 + 1.0) * lh > f.scroll_y + view * lh {
-                f.scroll_y = (cl as f32 + 1.0 - view) * lh;
+            let at = (f.caret, f.text.len());
+            if std::mem::replace(&mut f.shown_at, at) != at {
+                if (cl as f32) * lh < f.scroll_y {
+                    f.scroll_y = cl as f32 * lh;
+                } else if (cl as f32 + 1.0) * lh > f.scroll_y + view * lh {
+                    f.scroll_y = (cl as f32 + 1.0 - view) * lh;
+                }
             }
+            f.scroll_y = f.scroll_y.clamp(0.0, (count as f32 * lh + 8.0 - r.h).max(0.0));
             let (sa, sb) = f.selection();
-            let mut off = 0;
-            for (i, line) in shown.split('\n').enumerate() {
+            for (i, &(off, end)) in f.rows.iter().enumerate() {
+                let line = &shown[off..end];
                 let y = r.y + 4.0 + i as f32 * lh - f.scroll_y;
-                let end = off + line.len();
                 if y > r.b() {
                     break;
                 }
                 if y + lh >= r.y {
-                    if sa != sb && sa <= end && sb >= off {
+                    if sa != sb && sa <= end && sb > off {
                         let a = sa.max(off) - off;
                         let b = sb.min(end) - off;
                         let xa = measure(self, &line[..a]);
@@ -329,13 +416,13 @@ impl App {
                         self.gfx.fill(R::new(inner.x + xa, y + 1.0, xb - xa, lh - 2.0), t.selection);
                     }
                     self.gfx.text(line, R::new(inner.x, y, inner.w + 1000.0, lh), font, t.fg_strong, Align::Left);
-                    if focused && self.caret_on && f.caret >= off && f.caret <= end {
+                    if focused && self.caret_on && i == cl {
                         let cx = measure(self, &line[..f.caret - off]);
                         self.gfx.fill(R::new(inner.x + cx, y + 3.0, 1.0, lh - 6.0), t.caret);
                     }
                 }
-                off = end + 1;
             }
+            self.ui_vscroll(R::new(r.x, r.y + 2.0, r.w, r.h - 4.0), count as f32 * lh + 8.0 - 4.0, f.scroll_y, None);
         } else {
             let caret_x = measure(self, &shown[..shown_offset(f, f.caret)]);
             if caret_x - f.scroll_x > inner.w - 2.0 {
@@ -690,3 +777,46 @@ impl Grid {
     }
 }
 
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    /// Every character is 10 wide.
+    fn rows(s: &str, chars: usize) -> Vec<&str> {
+        let r = wrap_rows(s, chars as f32 * 10.0, &|t| t.chars().count() as f32 * 10.0);
+        r.into_iter().map(|(a, b)| &s[a..b]).collect()
+    }
+
+    #[test]
+    fn wraps_words_long_words_and_keeps_every_character() {
+        assert_eq!(rows("", 5), [""]);
+        assert_eq!(rows("ab cd ef", 5), ["ab cd ", "ef"]);
+        assert_eq!(rows("sửa lỗi giao diện", 8), ["sửa lỗi ", "giao ", "diện"]);
+        assert_eq!(rows("abcdefghijkl", 5), ["abcde", "fghij", "kl"]);
+        assert_eq!(rows("a\n\nb c", 1), ["a", "", "b ", "c"]);
+        assert_eq!(rows("ab    ", 3), ["ab    "]);
+        // A combining accent stays with its letter.
+        assert_eq!(rows("abe\u{301}d", 3), ["ab", "e\u{301}d"]);
+        let long = "x".repeat(10_000);
+        assert_eq!(rows(&long, 50).concat(), long);
+    }
+
+    #[test]
+    fn caret_moves_by_visual_rows() {
+        let mut f = TextField::new("ab cd ef").multiline();
+        f.rows = wrap_rows(&f.text, 50.0, &|t| t.len() as f32 * 10.0);
+        f.rows_for = (text_hash(&f.text), 50.0);
+        assert_eq!(f.caret_line_col(), (1, 2));
+        assert!(f.vertical(false, false));
+        assert_eq!(f.caret, 2);
+        let (none, m) = (HWND::default(), Mods { ctrl: false, shift: false, alt: false });
+        assert!(f.key(VK_END.0, &m, none));
+        assert_eq!(f.caret, 5);
+        assert!(!f.vertical(false, false));
+        assert!(f.vertical(true, false));
+        assert_eq!(f.caret, 8);
+        assert!(f.key(VK_HOME.0, &m, none));
+        assert_eq!(f.caret, 6);
+    }
+}

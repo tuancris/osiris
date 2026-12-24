@@ -286,7 +286,7 @@ impl App {
         }
         let w = w.min(520.0).min(self.width - 8.0);
         let h = n as f32 * ROW_H + 12.0;
-        let line_start = f.text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line_start = if f.multiline { f.row_bounds(start).0 } else { 0 };
         let pad = if f.bare { 2.0 } else { 8.0 };
         let x = r.x + pad - f.scroll_x + self.gfx.measure(&f.text[line_start..start], Font::Ui13) - 34.0;
         let x = x.min(self.width - w - 4.0).max(4.0);

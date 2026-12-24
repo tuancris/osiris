@@ -716,8 +716,10 @@ impl App {
                 Some(p) => super::agents::tab_icon(p),
                 None => self.docs[i].doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),
             };
+            // As in the project tree: modified, new and conflicting files have their colour.
+            let name_color = self.docs[i].doc.path.as_ref().and_then(|p| self.git_colors.get(p)).copied().unwrap_or(t.fg_strong);
             if tabs.show_file_icon {self.gfx.icon(ic, t.dark, x + 8.0 + inset, tr.y + 7.0, 14.0);}
-            self.gfx.text(&title, R::new(x + 8.0 + icon_w + inset, tr.y, tw + 2.0, 28.0), Font::Ui13, t.fg_strong, Align::Left);
+            self.gfx.text(&title, R::new(x + 8.0 + icon_w + inset, tr.y, tw + 2.0, 28.0), Font::Ui13, name_color, Align::Left);
             let close = R::new(if left_close {x+4.} else {tr.r()-20.}, tr.y + 6.0, 16.0, 16.0);
             let show_close = selected || self.is_hover(Hit::Tab(i)) || self.is_hover(Hit::TabClose(i));
             if tabs.show_close_button && show_close {

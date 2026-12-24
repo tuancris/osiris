@@ -25,6 +25,7 @@ mod envdialog;
 mod newproject;
 mod dialogs;
 mod find;
+mod fs_watch;
 mod refactor;
 mod diff;
 #[cfg_attr(target_os = "macos", path = "macos/gfx.rs")]
@@ -923,6 +924,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     with_app(|a| {
                         a.poll_ide();
                         a.poll_disk();
+                        fs_watch::poll(a);
                         a.poll_catalog();a.poll_panels();refactor::poll(a);
                         settings::marketplace::events(a);
                         update::poll(a);
@@ -946,7 +948,11 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let active = (wp.0 & 0xffff) != 0;
                 with_app(|a| {
                     a.active_window = active;
-                    if active { a.check_external_files(); }
+                    if active {
+                        a.check_external_files();
+                        // The watcher covers the project; its repository may be a folder above.
+                        if a.vcs_root.as_ref().zip(a.project.as_ref()).is_some_and(|(r, p)| !r.starts_with(p)) { vcs::commit::files_changed(a); }
+                    }
                     // IDEA saves when the frame loses focus.
                     if !active && crate::state::options().files.auto_save {
                         a.save_all();

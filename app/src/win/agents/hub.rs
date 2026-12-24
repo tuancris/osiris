@@ -53,6 +53,10 @@ pub struct ModelsState {
 }
 
 impl TaskView {
+    #[cfg(test)]
+    pub fn for_test(task: AgentTask, entries: Vec<AgentEntry>) -> Self {
+        Self { task, entries: entries.into_iter().map(Arc::new).collect(), cursor: None, loaded: true }
+    }
     pub fn summary(&self) -> Self {
         Self { task: self.task.clone(), entries: Vec::new(), cursor: None, loaded: false }
     }

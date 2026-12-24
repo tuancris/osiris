@@ -46,6 +46,7 @@ ide-jsonrpc.workspace = true
 ide-db.workspace = true
 ide-ssh.workspace = true
 ide-vcs.workspace = true
+ide-vfs.workspace = true
 ide-terminal.workspace = true
 tempfile.workspace = true
 jiff.workspace = true

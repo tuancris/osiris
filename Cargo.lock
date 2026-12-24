@@ -6501,6 +6501,7 @@ dependencies = [
  "ide-terminal",
  "ide-tools",
  "ide-vcs",
+ "ide-vfs",
  "ide-workspace",
  "ignore",
  "jiff",

@@ -13,7 +13,7 @@ pub(super) mod ops;
 pub(super) mod push;
 pub(super) mod repo;
 pub(super) mod revisions;
-mod commit;
+pub mod commit;
 mod dialogs;
 pub(super) mod git;
 pub(super) mod log;

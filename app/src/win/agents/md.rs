@@ -1,5 +1,5 @@
 //! Agent replies as laid-out Markdown, painted with DirectWrite: paragraphs that wrap,
-//! headings, bullet and numbered lists, quotes, fenced code blocks and tables (monospace), and
+//! headings, bullet and numbered lists, quotes, fenced code blocks and tables, and
 //! inline `code`, **bold**, *italic* and [links](…). Layouts are built once per text and width
 //! and kept by the page while the entry is on screen.
 
@@ -14,8 +14,24 @@ pub enum Kind {
     Bullet,
     Quote,
     Code,
+    Table,
     Rule,
 }
+
+pub struct Cell {
+    layout: Option<IDWriteTextLayout>,
+    inl: Inline,
+}
+
+/// A table whose columns share the width; long cells wrap.
+pub struct Table {
+    cols: Vec<f32>,
+    /// Height and cells of each row; the first one is the header.
+    rows: Vec<(f32, Vec<Cell>)>,
+}
+
+const CELL_X: f32 = 8.0;
+const CELL_Y: f32 = 5.0;
 
 pub struct Block {
     pub kind: Kind,
@@ -32,6 +48,7 @@ pub struct Block {
     /// Syntax colours of a code block (UTF-16 start, length). Applied on every paint, because
     /// brushes die with the render target.
     pub syntax: Vec<(u32, u32, ide_language::SyntaxHighlightKind)>,
+    pub table: Option<Table>,
 }
 
 pub struct Rendered {
@@ -179,11 +196,29 @@ pub fn inline(s: &str) -> Inline {
     out
 }
 
+/// Chat text: a line end is a line break, as the agents' own apps show it.
+pub fn keep_breaks(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut fence = false;
+    for l in src.lines() {
+        out.push_str(l);
+        let t = l.trim_start();
+        let mark = t.starts_with("```") || t.starts_with("~~~");
+        if !fence && !mark && !t.is_empty() {
+            out.push_str("  ");
+        }
+        fence ^= mark;
+        out.push('\n');
+    }
+    out
+}
+
 /// Splits Markdown into blocks: (kind, text, marker).
 pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
     let mut out: Vec<(Kind, String, String)> = Vec::new();
     let mut lines = src.lines().peekable();
     let mut para = String::new();
+    let mut blank = false;
     let flush = |para: &mut String, out: &mut Vec<(Kind, String, String)>| {
         if !para.trim().is_empty() {
             out.push((Kind::Para, para.trim_end().to_string(), String::new()));
@@ -192,6 +227,7 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
     };
     while let Some(line) = lines.next() {
         let t = line.trim_start();
+        let after_item = std::mem::replace(&mut blank, t.is_empty()) == false;
         if t.starts_with("```") || t.starts_with("~~~") {
             flush(&mut para, &mut out);
             let fence = &t[..3];
@@ -214,7 +250,7 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
             {
                 table.push(lines.next().unwrap_or_default().trim().to_string());
             }
-            out.push((Kind::Code, format_table(&table), String::new()));
+            out.push((Kind::Table, table.join("\n"), String::new()));
             continue;
         }
         if t.is_empty() {
@@ -227,7 +263,7 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
             out.push((Kind::Heading, h.trim_start_matches('#').trim().to_string(), level.to_string()));
             continue;
         }
-        if matches!(t, "---" | "***" | "___") {
+        if matches!(t.trim_end(), "---" | "***" | "___") {
             flush(&mut para, &mut out);
             out.push((Kind::Rule, String::new(), String::new()));
             continue;
@@ -242,7 +278,7 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
         if let Some(b) = bullet {
             flush(&mut para, &mut out);
             let (mark, b) =
-                match b.strip_prefix("[ ] ").map(|r| ("☐", r)).or_else(|| b.strip_prefix("[x] ").map(|r| ("☑", r)))
+                match b.strip_prefix("[ ] ").map(|r| ("☐", r)).or_else(|| b.strip_prefix("[x] ").map(|r| ("☑", r))).or_else(|| b.strip_prefix("[>] ").map(|r| ("▶", r)))
                 {
                     Some(x) => x,
                     None => (if indent > 0 { "◦" } else { "•" }, b),
@@ -254,6 +290,19 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
         if digits > 0 && digits < 4 && t[digits..].starts_with(". ") {
             flush(&mut para, &mut out);
             out.push((Kind::Bullet, t[digits + 2..].to_string(), format!("{}{}.", " ".repeat(indent), &t[..digits])));
+            continue;
+        }
+        // A list item's text continues on the indented lines right after it.
+        if para.is_empty() && t.len() < line.len() && after_item
+            && let Some((Kind::Bullet, item, _)) = out.last_mut()
+        {
+            if item.ends_with("  ") {
+                item.truncate(item.trim_end().len());
+                item.push('\n');
+            } else {
+                item.push(' ');
+            }
+            item.push_str(t);
             continue;
         }
         if !para.is_empty() {
@@ -268,30 +317,47 @@ pub fn blocks(src: &str) -> Vec<(Kind, String, String)> {
         para.push_str(t);
     }
     flush(&mut para, &mut out);
+    for b in out.iter_mut().filter(|b| b.0 == Kind::Bullet) {
+        b.1.truncate(b.1.trim_end().len());
+    }
     out
 }
 
-fn format_table(rows: &[String]) -> String {
-    let cells: Vec<Vec<String>> = rows
-        .iter()
-        .filter(|r| !r.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')))
-        .map(|r| r.trim_matches('|').split('|').map(|c| inline(c.trim()).text).collect())
-        .collect();
-    let n = cells.iter().map(|r| r.len()).max().unwrap_or(0);
-    let widths: Vec<usize> =
-        (0..n).map(|i| cells.iter().filter_map(|r| r.get(i)).map(|c| c.chars().count()).max().unwrap_or(0)).collect();
-    let mut out = String::new();
-    for (k, r) in cells.iter().enumerate() {
-        let line: Vec<String> =
-            (0..n).map(|i| format!("{:w$}", r.get(i).map(String::as_str).unwrap_or(""), w = widths[i])).collect();
-        out.push_str(line.join("  │  ").trim_end());
-        out.push('\n');
-        if k == 0 && cells.len() > 1 {
-            out.push_str(&widths.iter().map(|w| "─".repeat(*w)).collect::<Vec<_>>().join("──┼──"));
-            out.push('\n');
-        }
+/// The cells of a table's rows, without the `|---|` line. `\|` is a bar inside a cell.
+fn table_cells(src: &str) -> Vec<Vec<Inline>> {
+    src.lines()
+        .filter(|r| !r.contains('-') || !r.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')))
+        .map(|r| {
+            let r = r.trim().replace("\\|", "\u{1}");
+            let r = r.strip_prefix('|').unwrap_or(&r);
+            let r = r.strip_suffix('|').unwrap_or(r);
+            r.split('|').map(|c| inline(c.trim().replace('\u{1}', "|").replace("<br>", "\n").as_str())).collect()
+        })
+        .collect()
+}
+
+/// Column widths for `natural` ones: columns that fit an equal share keep theirs, the others
+/// divide what is left.
+fn fit_columns(natural: &[f32], width: f32) -> Vec<f32> {
+    let mut out = natural.to_vec();
+    if natural.iter().sum::<f32>() <= width {
+        return out;
     }
-    out.trim_end().to_string()
+    let mut left = width;
+    let mut open: Vec<usize> = (0..natural.len()).collect();
+    while !open.is_empty() {
+        let share = left / open.len() as f32;
+        let (fits, rest): (Vec<usize>, Vec<usize>) = open.iter().partition(|&&i| natural[i] <= share);
+        if fits.is_empty() {
+            for i in rest {
+                out[i] = share;
+            }
+            break;
+        }
+        left -= fits.iter().map(|&i| natural[i]).sum::<f32>();
+        open = rest;
+    }
+    out
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -300,6 +366,83 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn range(a: u32, n: u32) -> DWRITE_TEXT_RANGE {
     DWRITE_TEXT_RANGE { startPosition: a, length: n }
+}
+
+/// The layout of `inl` wrapped at `w`, and its height.
+fn text_layout(gfx: &Gfx, inl: &Inline, fmt: &IDWriteTextFormat, w: f32, code_family: &[u16], code: bool) -> (Option<IDWriteTextLayout>, f32) {
+    let _ = code;
+    let t16 = wide(&inl.text);
+    let layout = unsafe { gfx.dwrite.CreateTextLayout(&t16, fmt, w, 100000.0).ok() };
+    let mut lh = 18.0;
+    if let Some(l) = &layout {
+        // The macOS fonts come without ligatures already.
+        #[cfg(windows)]
+        {
+            if code {
+                gfx.plain_range(l, 0, u32::MAX);
+            }
+            for &(a, n) in &inl.code {
+                gfx.plain_range(l, a, n);
+            }
+        }
+        unsafe {
+            for &(a, n) in &inl.bold {
+                let _ = l.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range(a, n));
+            }
+            for &(a, n) in &inl.italic {
+                let _ = l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range(a, n));
+            }
+            for &(a, n) in &inl.code {
+                let _ = l.SetFontFamilyName(PCWSTR(code_family.as_ptr()), range(a, n));
+                let _ = l.SetFontSize(12.0, range(a, n));
+            }
+            for (a, n, _) in &inl.links {
+                let _ = l.SetUnderline(true, range(*a, *n));
+            }
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = l.GetMetrics(&mut m);
+            lh = m.height.ceil();
+        }
+    }
+    (layout, lh)
+}
+
+fn table(gfx: &Gfx, src: &str, width: f32, body: &IDWriteTextFormat, code_family: &[u16]) -> Table {
+    let mut cells = table_cells(src);
+    let n = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let mut natural = vec![24.0f32; n];
+    for (k, row) in cells.iter_mut().enumerate() {
+        row.resize_with(n, Inline::default);
+        for (i, c) in row.iter_mut().enumerate() {
+            if k == 0 {
+                c.bold = vec![(0, c.text.encode_utf16().count() as u32)];
+            }
+            for l in c.text.lines() {
+                // The widest face of the cell; bold runs get a little slack.
+                let plain = gfx.measure(l, if k == 0 { Font::Ui13Bold } else { Font::Ui13 }) * 1.06;
+                let w = if c.code.is_empty() { plain } else { plain.max(gfx.measure(l, Font::Code12)) };
+                natural[i] = natural[i].max(w + 2.0 * CELL_X + 4.0);
+            }
+        }
+    }
+    let cols = fit_columns(&natural, width);
+    let rows = cells
+        .into_iter()
+        .map(|row| {
+            let mut h = 18.0f32;
+            let row = row
+                .into_iter()
+                .zip(&cols)
+                .map(|(inl, w)| {
+                    let (layout, lh) = text_layout(gfx, &inl, body, (w - 2.0 * CELL_X).max(12.0), code_family, false);
+                    h = h.max(lh);
+                    Cell { layout, inl }
+                })
+                .collect();
+            (h + 2.0 * CELL_Y, row)
+        })
+        .collect();
+    Table { cols, rows }
 }
 
 /// Lays out `src` (Markdown when `markdown`, else plain text) to `width`.
@@ -333,8 +476,16 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
                 links: Vec::new(),
                 text,
                 syntax: Vec::new(),
+                table: None,
             });
             h += 9.0;
+            continue;
+        }
+        if kind == Kind::Table {
+            let t = table(gfx, &text, width, &body, &code_family);
+            let th = t.rows.iter().map(|r| r.0).sum::<f32>();
+            out.push(Block { kind, layout: None, indent: 0.0, h: th, marker, code: Vec::new(), links: Vec::new(), text, syntax: Vec::new(), table: Some(t) });
+            h += th;
             continue;
         }
         let (indent, fmt, inl) = match kind {
@@ -342,7 +493,11 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
             Kind::Heading => (0.0, if marker == "1" || marker == "2" { &h1 } else { &h2 }, inline(&text)),
             Kind::Bullet => (
                 8.0 + 8.0 * marker.chars().take_while(|c| *c == ' ').count() as f32
-                    + gfx.measure(marker.trim_start(), Font::Ui13).max(8.0)
+                    + match marker.trim_start() {
+                        // Check marks come from an emoji font whose widths differ.
+                        "☐" | "☑" | "▶" => 16.0,
+                        m => gfx.measure(m, Font::Ui13).max(8.0),
+                    }
                     + 6.0,
                 &body,
                 inline(&text),
@@ -354,44 +509,22 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
         };
         let pad = if kind == Kind::Code { 8.0 } else { 0.0 };
         let w = (width - indent - if kind == Kind::Code { 10.0 } else { 0.0 }).max(40.0);
-        let t16 = wide(&inl.text);
-        let layout = unsafe { gfx.dwrite.CreateTextLayout(&t16, fmt, w, 100000.0).ok() };
-        let mut lh = 18.0;
-        if let Some(l) = &layout {
-            // The macOS fonts come without ligatures already.
-            #[cfg(windows)]
-            {
-                if kind == Kind::Code {
-                    gfx.plain_range(l, 0, u32::MAX);
-                }
-                for &(a, n) in &inl.code {
-                    gfx.plain_range(l, a, n);
-                }
-            }
-            unsafe {
-                for &(a, n) in &inl.bold {
-                    let _ = l.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range(a, n));
-                }
-                for &(a, n) in &inl.italic {
-                    let _ = l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range(a, n));
-                }
-                for &(a, n) in &inl.code {
-                    let _ = l.SetFontFamilyName(PCWSTR(code_family.as_ptr()), range(a, n));
-                    let _ = l.SetFontSize(12.0, range(a, n));
-                }
-                for (a, n, _) in &inl.links {
-                    let _ = l.SetUnderline(true, range(*a, *n));
-                }
-                let mut m = DWRITE_TEXT_METRICS::default();
-                let _ = l.GetMetrics(&mut m);
-                lh = m.height.ceil();
-            }
-        }
+        let (layout, lh) = text_layout(gfx, &inl, fmt, w, &code_family, kind == Kind::Code);
         let bh = lh + 2.0 * pad;
-        out.push(Block { kind, layout, indent, h: bh, marker, code: inl.code, links: inl.links, text: inl.text, syntax: Vec::new() });
+        out.push(Block { kind, layout, indent, h: bh, marker, code: inl.code, links: inl.links, text: inl.text, syntax: Vec::new(), table: None });
         h += bh;
     }
     Rendered { blocks: out, h }
+}
+
+/// Colours of inline code and links. Applied on every paint: brushes die with the render target.
+fn tint(gfx: &Gfx, l: &IDWriteTextLayout, code: &[(u32, u32)], links: &[(u32, u32, String)], theme: &crate::theme::Theme) {
+    for &(a, n) in code {
+        gfx.color_range(l, a, n, if theme.dark { 0xd5b778ff } else { 0x9e6a03ff });
+    }
+    for (a, n, _) in links {
+        gfx.color_range(l, *a, *n, theme.link);
+    }
 }
 
 /// Paints `r` at (`x`, `y`). Returns the height painted.
@@ -404,6 +537,30 @@ pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme
         match b.kind {
             Kind::Rule => {
                 gfx.fill(crate::win::gfx::R::new(x, cy + 4.0, width, 1.0), theme.border);
+            }
+            Kind::Table => {
+                if let Some(tb) = &b.table {
+                    let w = tb.cols.iter().sum::<f32>();
+                    let mut ry = cy;
+                    for (k, (h, row)) in tb.rows.iter().enumerate() {
+                        if k == 0 {
+                            gfx.fill(crate::win::gfx::R::new(x, ry, w, *h), theme.elev);
+                        }
+                        let mut cx = x;
+                        for (cell, cw) in row.iter().zip(&tb.cols) {
+                            if let Some(l) = &cell.layout {
+                                tint(gfx, l, &cell.inl.code, &cell.inl.links, theme);
+                                gfx.draw_layout(l, cx + CELL_X, ry + CELL_Y, fg);
+                            }
+                            cx += cw;
+                            gfx.fill(crate::win::gfx::R::new(cx - 1.0, ry, 1.0, *h), theme.border_popup);
+                        }
+                        ry += h;
+                        gfx.fill(crate::win::gfx::R::new(x, ry - 1.0, w, 1.0), theme.border_popup);
+                    }
+                    gfx.fill(crate::win::gfx::R::new(x, cy, w, 1.0), theme.border_popup);
+                    gfx.fill(crate::win::gfx::R::new(x, cy, 1.0, b.h), theme.border_popup);
+                }
             }
             Kind::Code => {
                 gfx.fill_round(crate::win::gfx::R::new(x, cy, width, b.h), 6.0, theme.elev);
@@ -433,12 +590,7 @@ pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme
                     );
                 }
                 if let Some(l) = &b.layout {
-                    for &(a, n) in &b.code {
-                        gfx.color_range(l, a, n, if theme.dark { 0xd5b778ff } else { 0x9e6a03ff });
-                    }
-                    for (a, n, _) in &b.links {
-                        gfx.color_range(l, *a, *n, theme.link);
-                    }
+                    tint(gfx, l, &b.code, &b.links, theme);
                     gfx.draw_layout(l, x + b.indent, cy, fg);
                 }
             }
@@ -448,6 +600,22 @@ pub fn paint(gfx: &Gfx, r: &Rendered, x: f32, y: f32, width: f32, fg: u32, theme
     cy - y
 }
 
+fn link_in(l: &IDWriteTextLayout, links: &[(u32, u32, String)], x: f32, y: f32) -> Option<String> {
+    if links.is_empty() {
+        return None;
+    }
+    unsafe {
+        let mut trailing = windows::core::BOOL(0);
+        let mut inside = windows::core::BOOL(0);
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        if l.HitTestPoint(x, y, &mut trailing, &mut inside, &mut m).is_ok() && inside.as_bool() {
+            let pos = m.textPosition;
+            return links.iter().find(|(a, n, _)| pos >= *a && pos < a + n).map(|l| l.2.clone());
+        }
+    }
+    None
+}
+
 /// The link under (`px`, `py`) when `r` is painted at (`x`, `y`).
 pub fn link_at(r: &Rendered, x: f32, y: f32, px: f32, py: f32) -> Option<String> {
     let mut cy = y;
@@ -455,23 +623,21 @@ pub fn link_at(r: &Rendered, x: f32, y: f32, px: f32, py: f32) -> Option<String>
         if i > 0 {
             cy += if b.kind == Kind::Bullet && r.blocks[i - 1].kind == Kind::Bullet { 2.0 } else { GAP };
         }
-        if py >= cy
-            && py < cy + b.h
-            && !b.links.is_empty()
-            && let Some(l) = &b.layout
-        {
-            unsafe {
-                let mut trailing = windows::core::BOOL(0);
-                let mut inside = windows::core::BOOL(0);
-                let mut m = DWRITE_HIT_TEST_METRICS::default();
-                if l.HitTestPoint(px - x - b.indent, py - cy, &mut trailing, &mut inside, &mut m).is_ok()
-                    && inside.as_bool()
-                {
-                    let pos = m.textPosition;
-                    if let Some((_, _, url)) = b.links.iter().find(|(a, n, _)| pos >= *a && pos < a + n) {
-                        return Some(url.clone());
+        if py >= cy && py < cy + b.h {
+            if let Some(tb) = &b.table {
+                let mut ry = cy;
+                for (h, row) in &tb.rows {
+                    let mut cx = x;
+                    for (cell, cw) in row.iter().zip(&tb.cols) {
+                        if py >= ry && py < ry + h && px >= cx && px < cx + cw {
+                            return cell.layout.as_ref().and_then(|l| link_in(l, &cell.inl.links, px - cx - CELL_X, py - ry - CELL_Y));
+                        }
+                        cx += cw;
                     }
+                    ry += h;
                 }
+            } else if let Some(url) = b.layout.as_ref().and_then(|l| link_in(l, &b.links, px - x - b.indent, py - cy)) {
+                return Some(url);
             }
         }
         cy += b.h;
@@ -516,12 +682,25 @@ mod tests {
                 Kind::Code,
                 Kind::Quote,
                 Kind::Rule,
-                Kind::Code
+                Kind::Table
             ]
         );
         assert_eq!(b[1].1, "Some text wrapped.");
         assert_eq!(b[4].2, "1.");
         assert_eq!(b[5].1, "fn main() {}");
-        assert!(b[8].1.contains("1  │  22"), "{}", b[8].1);
+        let cells: Vec<Vec<String>> = table_cells(&b[8].1).into_iter().map(|r| r.into_iter().map(|c| c.text).collect()).collect();
+        assert_eq!(cells, [["a", "b"], ["1", "22"]]);
+        assert_eq!(table_cells("| `a\\|b` | |")[0][0].text, "a|b");
+        let item = blocks("- first\n  goes on\n\n  new paragraph");
+        assert_eq!(item[0].1, "first goes on");
+        assert_eq!(item[1].0, Kind::Para);
+        let chat = blocks(&keep_breaks("one\ntwo\n---\n- a\n  b\n```\nx\n```"));
+        assert_eq!((chat[0].1.as_str(), chat[1].0, chat[2].1.as_str(), chat[3].1.as_str()), ("one\ntwo", Kind::Rule, "a\nb", "x"));
+    }
+
+    #[test]
+    fn wide_tables_share_the_width() {
+        assert_eq!(fit_columns(&[50.0, 60.0], 200.0), [50.0, 60.0]);
+        assert_eq!(fit_columns(&[50.0, 500.0, 400.0], 350.0), [50.0, 150.0, 150.0]);
     }
 }

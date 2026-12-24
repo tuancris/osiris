@@ -592,6 +592,7 @@ impl App {
         self.focus = Focus::Tree;
         self.refresh_rows();
         self.index_files();
+        super::fs_watch::start(self);
         self.update_title();
         crate::state::remember_project(&dir);
     }

@@ -13,6 +13,8 @@ mod machines;
 pub mod mcp;
 pub mod md;
 pub mod settings;
+#[cfg(test)]
+mod tests;
 
 use super::app::{App, Focus, Hit, OpenDoc};
 use super::gfx::{Align, Font, R};
@@ -253,6 +255,8 @@ pub struct Agents {
     /// The text field that has the caret: Home or a task id.
     field: Option<String>,
     field_r: R,
+    /// The mouse selects text in the composer.
+    selecting: bool,
     /// Where the agent page was last painted.
     page_r: R,
     seen: u64,
@@ -303,6 +307,7 @@ impl Default for Agents {
             picks: Vec::new(),
             field: Some(HOME.into()),
             field_r: R::default(),
+            selecting: false,
             page_r: R::default(),
             seen: 0,
             comp: None,
@@ -463,8 +468,10 @@ impl Agents {
         };
         let w = (body.w - 80.0).clamp(320.0, 720.0);
         let x = body.x + (body.w - w) / 2.0;
-        let box_h = 112.0;
-        let y = body.y + ((body.h - box_h) / 2.0 - 40.0).max(24.0);
+        // The box grows with its text, then scrolls.
+        let field_h = composer_h(app, &mut self.home, w, 68.0, (body.h * 0.45).min(560.0));
+        let box_h = field_h + 44.0;
+        let y = body.y + ((body.h - 112.0) / 2.0 - 40.0).min(body.h - box_h - 90.0).max(60.0);
         app.gfx.text(
             "What should the agent do?",
             R::new(body.x, y - 52.0, body.w, 30.0),
@@ -724,12 +731,12 @@ impl Agents {
         let ww = app.gfx.measure(&when, Font::Ui12);
         app.gfx.text(
             &tv.task.title,
-            R::new(r.x + 32.0, r.y, r.w - 44.0 - ww, r.h),
+            R::new(r.x + 32.0, r.y, r.w - 52.0 - ww, r.h),
             Font::Ui13,
             t.fg_strong,
             Align::Left,
         );
-        app.gfx.text(&when, R::new(r.r() - 8.0 - ww, r.y, ww, r.h), Font::Ui12, t.fg_muted, Align::Left);
+        app.gfx.text(&when, R::new(r.r() - 8.0 - ww, r.y, ww + 8.0, r.h), Font::Ui12, t.fg_muted, Align::Left);
         app.push_hit(r, h);
     }
 
@@ -792,7 +799,9 @@ impl Agents {
         let page=format!("agent:{id}");
         let imgs=self.pictures.remove(&page).unwrap_or_default();
         let extra=if imgs.is_empty(){0.}else{58.};
-        let comp_h = 96.0+extra;
+        self.session(id);
+        let field_h = composer_h(app, &mut self.sessions.get_mut(id).unwrap().input, w, 56.0, (body.h * 0.4).min(280.0));
+        let comp_h = field_h + 40.0 + extra;
         let comp = R::new(x, body.b() - comp_h - 12.0, w, comp_h);
         // Out of quota (or failed): offer the other agents, which continue the conversation.
         let others: Vec<(String, String)> = if matches!(tv.task.status, AgentStatus::Limited | AgentStatus::Failed) {
@@ -874,9 +883,7 @@ impl Agents {
         let has_images=!imgs.is_empty();
         self.pictures.insert(page,imgs);
         let input_r = R::new(comp.x + 2.0, comp.y + 4.0+extra, comp.w - 4.0, comp.h - 40.0-extra);
-        if focused {
-            self.field_r = input_r;
-        }
+        self.field_r = input_r;
         let s = self.session(id);
         let mut input = std::mem::take(&mut s.input);
         paint_field(app, &mut input, input_r, focused);
@@ -1020,15 +1027,21 @@ impl Agents {
         match e {
             AgentEntry::User { text, attachments, images,.. } => {
                 let tw = (w * 0.8).min(w - 40.0);
-                let measured = app.gfx.measure(text.lines().next().unwrap_or(""), Font::Ui13);
-                let bw = if text.contains('\n') { tw } else { (measured + 4.0).min(tw) };
+                let mut bw = 0.0f32;
+                for l in text.lines() {
+                    bw = bw.max(app.gfx.measure(l, Font::Ui13) + 4.0);
+                    if bw >= tw {
+                        break;
+                    }
+                }
+                let bw = bw.min(tw);
                 self.rendered(app, id, i, text, bw, false)
                     + 20.0
                     + 12.0
                     + if images.is_empty(){0.}else{80.}
                     + if attachments.is_empty() { 0.0 } else { 20.0 }
             }
-            AgentEntry::Agent { text } => self.rendered(app, id, i, text, w, true) + 14.0,
+            AgentEntry::Agent { text } => self.rendered(app, id, i, &md::keep_breaks(text), w, true) + 14.0,
             AgentEntry::Thought { text, .. } => {
                 if expanded {
                     self.rendered(app, id, i, text, w - 22.0, true) + 30.0
@@ -1036,25 +1049,22 @@ impl Agents {
                     28.0
                 }
             }
-            AgentEntry::Tool { output, diffs, .. } => {
+            AgentEntry::Tool { output, diffs, command, .. } => {
                 let mut h = 28.0;
                 if expanded {
-                    let out = tool_output(output.as_deref());
+                    let out = tool_details(command.as_deref(), output.as_deref());
                     if !out.is_empty() {
-                        h += self.rendered(app, id, i, &format!("```\n{out}\n```"), w - 22.0, true) + 6.0;
+                        h += self.rendered(app, id, i, &out, w - 22.0, true) + 6.0;
                     }
                     h += diffs.len() as f32 * 20.0;
                 }
                 h
             }
-            AgentEntry::Plan { items } => 28.0 + items.len() as f32 * 22.0 + 8.0,
+            AgentEntry::Plan { items } => 28.0 + self.rendered(app, id, i, &plan_text(items), w - 4.0, true) + 14.0,
             AgentEntry::Permission { title, command, options, chosen, .. } => {
-                let mut h = 16.0 + self.rendered(app, id, i, title, w - 24.0, false);
-                if command.is_some() {
-                    h += 30.0;
-                }
-                h += if chosen.is_some() || options.is_empty() { 26.0 } else { 40.0 };
-                h + 12.0
+                let h = 16.0 + self.rendered(app, id, i, &permission_text(title, command.as_deref()), w - 24.0, true);
+                let rows = if chosen.is_some() { 0 } else { option_rows(app, options, w - 24.0).last().map_or(0, |o| o.1 + 1) };
+                h + if rows == 0 { 26.0 } else { 6.0 + rows as f32 * 34.0 } + 12.0
             }
             AgentEntry::Question { title, questions, chosen, .. } => {
                 let body = std::iter::once(title.clone())
@@ -1203,36 +1213,15 @@ impl Agents {
                     t.fg_muted,
                     Align::Right,
                 );
-                for (k, it) in items.iter().enumerate() {
-                    let y = r.y + 28.0 + k as f32 * 22.0;
-                    let (mark, c) = match it.status.as_str() {
-                        "completed" => ("☑", t.fg_muted),
-                        "in_progress" => ("▶", t.accent),
-                        _ => ("☐", t.fg),
-                    };
-                    app.gfx.text(mark, R::new(r.x + 4.0, y, 18.0, 22.0), Font::Ui13, c, Align::Left);
-                    app.gfx.text(&it.content, R::new(r.x + 24.0, y, r.w - 24.0, 22.0), Font::Ui13, c, Align::Left);
-                }
+                lay(self, app, r.x + 4.0, r.y + 28.0, r.w - 4.0, t.fg);
             }
-            AgentEntry::Permission { id: pid, command, options, chosen, .. } => {
+            AgentEntry::Permission { id: pid, options, chosen, .. } => {
                 let card = R::new(r.x, r.y, r.w, r.h - 12.0);
                 app.gfx.fill_round(card, 8.0, t.elev);
                 app.gfx.stroke_round(card, 8.0, if chosen.is_none() { t.warning } else { t.border }, 1.0);
                 lay(self, app, card.x + 12.0, card.y + 10.0, card.w - 24.0, t.fg_strong);
                 let lh = self.sessions.get(id).and_then(|s| s.layouts.get(&i)).map(|l| l.3.h).unwrap_or(18.0);
-                let mut y = card.y + 10.0 + lh + 6.0;
-                if let Some(c) = command {
-                    let cr = R::new(card.x + 12.0, y, card.w - 24.0, 24.0);
-                    app.gfx.fill_round(cr, 4.0, t.island);
-                    app.gfx.text(
-                        first_line(c),
-                        R::new(cr.x + 8.0, cr.y, cr.w - 16.0, 24.0),
-                        Font::Code12,
-                        t.fg_editor,
-                        Align::Left,
-                    );
-                    y += 30.0;
-                }
+                let y = card.y + 10.0 + lh + 6.0;
                 if let Some(ch) = chosen {
                     app.gfx.text(
                         ch,
@@ -1242,12 +1231,11 @@ impl Agents {
                         Align::Left,
                     );
                 } else {
-                    let mut bx = card.x + 12.0;
-                    for (k, o) in options.iter().enumerate() {
-                        let bw = app.button_w(&o.name);
+                    let at = option_rows(app, options, card.w - 24.0);
+                    for (k, (o, (dx, row))) in options.iter().zip(at).enumerate() {
+                        let bw = app.button_w(&o.name).min(card.w - 24.0);
                         let h = self.target(Target::Permission(*pid, Some(o.id.clone())));
-                        app.ui_button(R::new(bx, y + 2.0, bw, 28.0), &o.name, k == 0, true, h);
-                        bx += bw + 8.0;
+                        app.ui_button(R::new(card.x + 12.0 + dx, y + 2.0 + 34.0 * row as f32, bw, 28.0), &o.name, k == 0, true, h);
                     }
                 }
             }
@@ -1874,12 +1862,70 @@ fn first_line(s: &str) -> &str {
     s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
 }
 
+/// A tool call opened: its whole command, then its output.
+fn tool_details(command: Option<&str>, output: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    if let Some(c) = command.filter(|c| !c.trim().is_empty()) {
+        parts.push(format!("```\n{}\n```", c.trim().replace("```", "ˋˋˋ")));
+    }
+    let out = tool_output(output);
+    if !out.is_empty() {
+        parts.push(format!("```\n{out}\n```"));
+    }
+    parts.join("\n\n")
+}
+
+/// What the agent asks for, with the whole command: the user approves all of it.
+fn permission_text(title: &str, command: Option<&str>) -> String {
+    match command.filter(|c| !c.trim().is_empty()) {
+        Some(c) => format!("{title}\n\n```\n{}\n```", c.trim().replace("```", "ˋˋˋ")),
+        None => title.to_string(),
+    }
+}
+
+fn plan_text(items: &[ide_agent::AgentPlanItem]) -> String {
+    let line = |i: &ide_agent::AgentPlanItem| {
+        let mark = match i.status.as_str() {
+            "completed" => "[x]",
+            "in_progress" => "[>]",
+            _ => "[ ]",
+        };
+        format!("- {mark} {}", i.content.replace('\n', " "))
+    };
+    items.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Offset and row of each option button within `w`.
+fn option_rows(app: &App, options: &[ide_agent::AgentPermissionOption], w: f32) -> Vec<(f32, usize)> {
+    let (mut x, mut row) = (0.0, 0);
+    options
+        .iter()
+        .map(|o| {
+            let bw = app.button_w(&o.name).min(w);
+            if x > 0.0 && x + bw > w {
+                x = 0.0;
+                row += 1;
+            }
+            let at = (x, row);
+            x += bw + 8.0;
+            at
+        })
+        .collect()
+}
+
 /// The last lines of a tool's output.
 fn tool_output(out: Option<&str>) -> String {
     let out = out.unwrap_or("").trim_end();
     let lines: Vec<&str> = out.lines().collect();
     let tail = if lines.len() > 40 { &lines[lines.len() - 40..] } else { &lines[..] };
     tail.join("\n").replace("```", "ˋˋˋ")
+}
+
+/// Height of a composer's text field: its wrapped rows, between `min` and `max`.
+fn composer_h(app: &App, f: &mut TextField, box_w: f32, min: f32, max: f32) -> f32 {
+    // The width `paint_field` wraps at: box insets, field padding and the scroll bar.
+    let rows = f.layout(app, box_w - 26.0) as f32;
+    (rows * 20.0 + 8.0).min(max).max(min)
 }
 
 /// A multi-line text field without its own border (the composer draws the box).
@@ -1889,6 +1935,8 @@ fn paint_field(app: &mut App, f: &mut TextField, r: R, focused: bool) {
     let mut t = saved;
     t.border_popup = saved.island;
     t.accent = saved.island;
+    t.tab_border_inactive = saved.island;
+    t.input_bg = saved.island;
     app.theme = t;
     app.ui_field(f, r, focused, Hit::Panel(Tool::Agents, 0));
     app.theme = saved;
@@ -2065,6 +2113,7 @@ impl Panel for Agents {
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         let Some(tg) = self.target_of(id) else { return };
         app.focus = Focus::Panel(Tool::Agents);
+        self.selecting = clicks == 1 && matches!(tg, Target::HomeInput | Target::SessionInput);
         if !matches!(tg, Target::Complete(_) | Target::CompleteArea) {
             self.comp = None;
         }
@@ -2579,7 +2628,26 @@ impl Panel for Agents {
         used
     }
 
+    fn drag(&mut self, app: &mut App, x: f32, y: f32) {
+        if !self.selecting || app.agent_page().is_none() {
+            return;
+        }
+        let task = Self::task_of(app);
+        let r = self.field_r;
+        let mut f = std::mem::take(self.field_mut(&task));
+        f.click(app, r, x, y, true, 1);
+        *self.field_mut(&task) = f;
+    }
+
     fn wheel(&mut self, app: &mut App, _x: f32, _y: f32, lines: f32) {
+        if self.field_r.contains(_x, _y)
+            && app.agent_page().is_some_and(|p| ![board::MANAGER, board::AUTOS, board::SWARM].contains(&p.as_str()))
+        {
+            let (task, h) = (Self::task_of(app), self.field_r.h);
+            if self.field_mut(&task).wheel(lines, h) {
+                return;
+            }
+        }
         match app.agent_page().filter(|p| p != HOME) {
             Some(p) if p == board::MANAGER && self.page_r.contains(_x, _y) => self.board_scroll += lines * 40.0,
             Some(p) if p == board::AUTOS && self.page_r.contains(_x, _y) => self.auto_scroll += lines * 40.0,

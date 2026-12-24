@@ -163,6 +163,10 @@ pub struct CommitView {
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
     refreshing: bool,
+    /// Files changed while a refresh was running: its result may miss them.
+    stale: bool,
+    /// How long the last refresh took.
+    cost: std::time::Duration,
     busy: Option<String>,
     generating: bool,
     last_refresh: Option<Instant>,
@@ -229,6 +233,8 @@ pub fn create() -> CommitView {
         tx,
         rx,
         refreshing: false,
+        stale: false,
+        cost: std::time::Duration::ZERO,
         busy: None,
         generating: false,
         last_refresh: None,
@@ -311,6 +317,16 @@ pub(super) fn change_diff(root: &Path, c: &Change, unsaved: Option<String>) -> R
     })
 }
 
+/// Files or Git metadata of the project changed: file colours, the branch and the change list
+/// follow, whether or not the tool window is open.
+pub fn files_changed(a: &mut App) {
+    a.panel::<CommitView, _>(T, |p, a| {
+        if p.busy.is_none() {
+            p.refresh_after(a, p.cost.min(std::time::Duration::from_millis(300)));
+        }
+    });
+}
+
 impl CommitView {
     fn spawn(&mut self, a: &App, f: impl FnOnce() -> Msg + Send + 'static) {
         let tx = self.tx.clone();
@@ -322,13 +338,22 @@ impl CommitView {
     }
 
     pub fn refresh(&mut self, a: &App) {
+        self.refresh_after(a, std::time::Duration::ZERO)
+    }
+
+    fn refresh_after(&mut self, a: &App, wait: std::time::Duration) {
         if self.refreshing {
+            self.stale = true;
             return;
         }
         let Some(project) = a.project.clone() else { return };
         self.refreshing = true;
         self.last_refresh = Some(Instant::now());
-        self.spawn(a, move || Msg::Status(load(&project)));
+        self.stale = false;
+        self.spawn(a, move || {
+            std::thread::sleep(wait);
+            Msg::Status(load(&project))
+        });
     }
 
     /// Runs a Git operation off the UI thread, then reports it and refreshes.
@@ -1854,6 +1879,12 @@ impl Panel for CommitView {
                 Msg::Status(r) => {
                     self.refreshing = false;
                     self.loaded = true;
+                    self.cost = self.last_refresh.map(|t| t.elapsed()).unwrap_or_default();
+                    if self.stale {
+                        // Leave Git as much rest as it took: an agent may be writing files all along.
+                        let rest = self.cost.min(std::time::Duration::from_secs(3));
+                        self.refresh_after(a, rest);
+                    }
                     match r {
                         Err(e) => self.error = Some(e),
                         Ok(s) => {
@@ -1906,6 +1937,9 @@ impl Panel for CommitView {
                                 };
                                 let abs = self.abs(c);
                                 a.git_colors.insert(abs, col);
+                            }
+                            if a.proj.view == 2 {
+                                a.refresh_tree_keep();
                             }
                             self.preview_text = None;
                             self.load_preview(a);
