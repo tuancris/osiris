@@ -3,6 +3,16 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.21
+
+- **Long messages wrap in the agent composer.** The box grows with the text, then scrolls. The arrow keys, Home and End move by visible row, and you can select with the mouse. Before, a long line ran out of the box. The other multi-line fields wrap too.
+- **Long agent replies are laid out properly:** line breaks are kept, tables have real columns whose long cells wrap, plan steps show in full, and permission requests show the whole command with buttons that no longer run off the card. Open a tool call to see its full command.
+- **File colors update right away.** When an agent, a terminal or another program changes files, the project tree, the tabs, the branch name and the open editors follow on their own. Before, colors only changed with the Commit window open or after a restart. New and deleted files also show up in the tree and in Go to File.
+- Editor tabs use the color of the file's Git status.
+- **Images** open in a viewer: zoom, fit, chessboard, pixel grid, size and format. **SVG** files have an editor and preview side by side.
+- **Binary files** and files over 64 MB open in a read-only hex view instead of garbled text or an error.
+- Reload All from Disk can no longer load a binary file as text.
+
 ## 0.2.20
 
 - **Annotate older revisions.** Right-click an annotation for **Annotate Revision**, **Annotate Previous Revision** and **Annotate at Revision…**. They open a diff with the annotations of the old version beside it, and you can go further back from there. Renamed files are followed.
