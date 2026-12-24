@@ -369,7 +369,9 @@ impl App {
             items.push(m("Upload to SSH Host…",Action::Panel(Tool::RemoteHost,81)));
         }
         items.push(MenuItem::sep());
-        items.extend(take(&mut files,"Local History"));
+        items.extend(take(&mut files,"Local History").into_iter().map(|mut i|{
+            i.children.insert(1,m("Show History for Selection",Action::Cmd("localHistory.showSelectionHistory")));i
+        }));
         if let Some(mut git)=take(&mut files,"Git"){
             git.children.push(MenuItem::sep());
             git.children.push(m("Annotate with Git Blame",Action::Cmd("edit.blame")));
@@ -417,6 +419,7 @@ impl App {
                 if !canonical.as_ref().is_some_and(|base|p.parent().and_then(|d|d.canonicalize().ok()).is_some_and(|d|d.starts_with(base))) {
                     app.flash("Cannot delete outside project"); break;
                 }
+                super::local_history::deleting(&p);
                 let result = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
                 if let Err(e)=result { app.notice("Cannot delete",format!("{}: {e}",p.display()),2,vec![]); break; }
                 for i in (0..app.docs.len()).rev() {
@@ -458,8 +461,9 @@ impl App {
                 self.focus = Focus::Panel(t);
                 self.with_panel(t, |p, app| p.context(app, id, x, y));
             }
-            Some(Hit::EditorText | Hit::Gutter) => {
+            Some(Hit::EditorText | Hit::Gutter | Hit::InlineBlame) => {
                 self.focus = Focus::Editor;
+                if super::vcs::blame::context(self, x, y) { return; }
                 // Right click on a breakpoint: its properties, as IDEA's breakpoint balloon does.
                 if x < self.text_x - 5.0 - super::chrome::FOLD - super::chrome::BAR
                     && let Some(p) = self.pos_at(self.text_x, y)
@@ -592,6 +596,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 app.git_stream(&refs);
             });
         }
+        Action::Blame(id) => {super::with_app(|a| super::vcs::blame::action(a, id));}
         Action::RunTest(line) => {super::with_app(|a| a.run_test_at(line));}
         Action::SetIndent(n) => {super::with_app(|a| a.set_indent(n));}
         Action::RestartLsp(lang) => {super::with_app(|a| a.restart_lsp(lang));}
@@ -782,10 +787,10 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
                 app.bottom_h = 280.0;
             });
         }
-        "edit.blame"=>{super::with_app(|a|a.annotate());}
+        "edit.blame"=>{super::with_app(|a|super::vcs::blame::toggle(a));}
         "vcs.nextChange"|"vcs.prevChange"|"vcs.rollbackLines"=>{super::with_app(|a|super::diff::hunk::command(a,c));}
         "edit.resolve"=>{super::with_app(super::diff::merge::open);}
-        "edit.history"=>{super::with_app(|a|a.show_history());}
+        "edit.history"=>{super::with_app(|a|if let Some(p)=a.doc().and_then(|d|d.doc.path.clone()){super::vcs::blame::show_history(a,&p)});}
         c if c.starts_with("tree.") && super::with_app(|a|a.project_view_command(c))==Some(true)=>{}
         "tree.nest"=>{super::with_app(|app|{
             let old=app.rows.get(app.tree_sel).map(|r|r.path.clone());

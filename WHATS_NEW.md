@@ -3,6 +3,16 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.18
+
+- **Annotate with Git Blame** colors lines by commit age, shows date and author, and stays in place while you type. Hover for the commit, click to open it in the Git log, right-click for its diff, revision number, ignoring the commit, and column, name and color options.
+- Inline blame: author, age and message after the caret's line. Turn it on with "Show inline blame" in Settings; the setting did nothing before.
+- New **Local History** window for files and folders: a list of revisions beside the diff. Revert to a revision or label, compare two revisions, or restore deleted files. It also records changes made by other programs, and by Replace in Files and refactoring. It used to keep only a few revisions.
+- **Put Label** marks the whole project. Osiris also adds a label before Git operations that change files.
+- **Show History for Selection** shows how the selected lines changed, from Git or Local History.
+- **Git > Show History** opens the file's log and follows renames. It used to open Local History, and from the project tree it printed to the terminal, as Annotate did.
+- Recent Changes lists changes across the project with their time and opens the file's history.
+
 ## 0.2.17
 
 - New diff viewer: side by side or unified, changed words highlighted, unchanged code folded, both sides scrolling together. F7 and Shift+F7 step through the differences and on to the next file. Whitespace can be ignored.

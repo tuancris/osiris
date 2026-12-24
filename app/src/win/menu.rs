@@ -64,6 +64,8 @@ pub enum Action {
     RemoveWatch(usize),
     /// Gutter ▶: the test declared on this line of the active file.
     RunTest(usize),
+    /// The menu of the Git annotations (`vcs/blame.rs`).
+    Blame(u32),
     /// Indentation of the active file: spaces, or 0 for tabs.
     SetIndent(u8),
     RestartLsp(&'static str),

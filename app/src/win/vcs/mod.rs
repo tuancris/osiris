@@ -2,6 +2,7 @@
 //! Nothing here runs until one of them is opened.
 
 mod agent;
+pub(super) mod blame;
 pub(super) mod branches;
 pub(super) mod cmds;
 mod files;
@@ -14,7 +15,7 @@ pub(super) mod repo;
 mod commit;
 mod dialogs;
 pub(super) mod git;
-mod log;
+pub(super) mod log;
 mod tree;
 
 #[cfg(test)]

@@ -86,6 +86,8 @@ struct Filter {
     /// `--since` value and its label.
     since: Option<(&'static str, &'static str)>,
     path: String,
+    /// `path` is a file: its history goes on before renames.
+    follow: bool,
 }
 
 impl Filter {
@@ -110,7 +112,10 @@ impl Filter {
         if let Some((s, _)) = self.since {
             v.push(format!("--since={s}"));
         }
-        if self.branch.is_empty() {
+        if self.follow {
+            // Git follows renames from one commit only.
+            v.extend(["--follow".into(), if self.branch.is_empty() { "HEAD".into() } else { self.branch.clone() }]);
+        } else if self.branch.is_empty() {
             v.extend(["--branches", "--remotes", "--tags", "HEAD"].map(String::from));
         } else {
             v.push(self.branch.clone());
@@ -320,6 +325,10 @@ enum Field {
 
 #[derive(Default)]
 pub struct LogView {
+    /// A commit to select, with the file to select in it, once the log is read.
+    want: Option<(String, Option<String>)>,
+    /// The file to select in the commit being read.
+    want_file: Option<String>,
     tab: u32,
     root: Option<PathBuf>,
     worktrees: Vec<String>,
@@ -421,6 +430,12 @@ fn lanes<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<Lane> {
 }
 
 impl LogView {
+    /// Selected commit and file, the path filter and the subjects.
+    #[cfg(test)]
+    pub fn state(&self) -> (Option<String>, Option<String>, String, Vec<String>) {
+        let file = self.file_sel.and_then(|i| self.files.get(i)).map(|f| f.path.clone());
+        (self.selected.map(|i| self.commits[i].hash.clone()), file, self.filter.path.clone(), self.commits.iter().map(|c| c.subject.clone()).collect())
+    }
     fn root(&self, a: &App) -> Option<PathBuf> {
         self.root.clone().or_else(|| a.vcs_root.clone()).or_else(|| a.project.clone())
     }
@@ -439,6 +454,30 @@ impl LogView {
         self.filter = Filter { branch: branch.to_owned(), ..Default::default() };
         self.text_field.set("");
         self.set_tab(a, 0);
+    }
+    /// The log of one file or folder of a repository.
+    pub fn show_path(&mut self, a: &App, root: &Path, path: String, file: bool) {
+        self.root = Some(root.to_path_buf());
+        self.filter = Filter { follow: file, path, ..Default::default() };
+        self.text_field.set("");
+        self.set_tab(a, 0);
+    }
+    /// Selects a commit, and `file` in it.
+    pub fn show_commit(&mut self, a: &App, root: &Path, hash: &str, file: Option<String>) {
+        self.want = Some((hash.to_owned(), file));
+        if self.root(a).as_deref() == Some(root) && self.tab == 0 && self.reach(a) {
+            return;
+        }
+        self.show_branch(a, root, "");
+    }
+    /// Selects the wanted commit when the log has it.
+    fn reach(&mut self, a: &App) -> bool {
+        let Some((hash, file)) = self.want.clone() else { return true };
+        let Some(i) = self.commits.iter().position(|c| c.hash == hash) else { return false };
+        self.want = None;
+        self.want_file = file;
+        self.select(a, i);
+        true
     }
     pub fn set_tab(&mut self, a: &App, tab: u32) {
         self.tab = tab;
@@ -925,11 +964,12 @@ impl Panel for LogView {
                 };
                 self.filter.user = me;
             }
-            M_PATH_PICK => return self.ask(a, "Filter by Path", "File or folder in the repository:", |f, s| f.path = s),
+            M_PATH_PICK => return self.ask(a, "Filter by Path", "File or folder in the repository:", |f, s| (f.path, f.follow) = (s, false)),
             M_PATH_FILE => {
                 let (Some(root), Some(p)) = (self.root(a), a.doc().and_then(|d| d.doc.path.clone())) else { return };
                 let Ok(rel) = p.strip_prefix(&root) else { return a.flash("The file is outside this repository") };
                 self.filter.path = rel.to_string_lossy().replace('\\', "/");
+                self.filter.follow = true;
             }
             M_USERS..M_BRANCHES => {
                 let Some(u) = self.menu_users.get((id - M_USERS) as usize) else { return };
@@ -1009,6 +1049,18 @@ impl Panel for LogView {
                     (self.rev, self.message) = (None, String::new());
                     self.files.clear();
                 }
+                if !self.reach(a) {
+                    // Older than what was read: the filter finds it by its hash.
+                    let hash = self.want.as_ref().map(|w| w.0.clone()).unwrap_or_default();
+                    if self.filter.text == hash {
+                        self.want = None;
+                        a.flash("The commit is not in this repository");
+                    } else {
+                        self.filter = Filter { text: hash.clone(), ..Default::default() };
+                        self.text_field.set(&hash);
+                        self.query(a);
+                    }
+                }
             }
             Some(Err(e)) => {
                 self.commits.clear();
@@ -1021,6 +1073,11 @@ impl Panel for LogView {
             Some(Ok(Detail::Files(rev, files, message))) => {
                 (self.rev, self.files, self.message) = (Some(rev), files, message);
                 (self.filescroll, self.message_scroll, self.file_sel) = (0, 0.0, None);
+                if let Some(f) = self.want_file.take() {
+                    self.file_sel = self.files.iter().position(|x| x.path == f);
+                    let at = file_rows(&self.files).iter().position(|r| matches!(r, FileRow::File(i) if Some(*i) == self.file_sel));
+                    self.filescroll = at.unwrap_or(0).saturating_sub(4);
+                }
             }
             Some(Ok(Detail::Diff(d))) => open_diff(a, DiffSet { title: "Diff".into(), files: vec![d], selected: 0 }),
             Some(Err(e)) => a.flash(e),
@@ -1140,7 +1197,10 @@ impl Panel for LogView {
                     }
                     1 => self.filter.user.clear(),
                     2 => self.filter.since = None,
-                    _ => self.filter.path.clear(),
+                    _ => {
+                        self.filter.path.clear();
+                        self.filter.follow = false;
+                    }
                 }
                 self.refilter(a);
             }

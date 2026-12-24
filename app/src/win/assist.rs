@@ -758,7 +758,7 @@ impl App {
     /// A link in the documentation card under the pointer.
     pub fn card_link(&self, x: f32, y: f32) -> Option<String> {
         let (_, _, r) = self.ide.assist.card.as_ref()?;
-        md::link_at(r, self.ide.assist.card_at.0, self.ide.assist.card_at.1, x, y).filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        md::link_at(r, self.ide.assist.card_at.0, self.ide.assist.card_at.1, x, y).filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("commit:"))
     }
 
     // ---------------------------------------------------- language servers

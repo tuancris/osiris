@@ -60,6 +60,7 @@ const IDS: &[&str] = &[
     "code.quickDefinition",
     "code.quickTypeDefinition",
     "localHistory.recentChanges",
+    "localHistory.showSelectionHistory",
     "navigate.sourceDefinition",
     "code.smartTypeCompletion",
     "code.generate",
@@ -163,6 +164,7 @@ pub(super) fn enabled(a: &App, c: &str) -> Option<bool> {
         "refactor.safeDelete" => if t == Target::Tree { project && !root_only } else { t == Target::Editor && path },
         "find.structural" | "find.replaceStructural" => path,
         "build.buildArtifacts" | "localHistory.recentChanges" => project,
+        "localHistory.showSelectionHistory" => path,
         "remote.reopenInContainer" | "remote.disconnect" | "remote.stopBackend" => project,
         _ if c.starts_with("code.") && supports(c) => path,
         _ if supports(c) => true,
@@ -448,10 +450,7 @@ pub(super) fn path_command(c: &'static str, p: PathBuf) {
         "gaps.syncMode" => remote::sync_settings(a, p.to_str().and_then(|s| s.parse().ok())),
         "gaps.artifact" => code::run_artifact(a, &p),
         "gaps.recent" => {
-            a.open_file(&p);
-            if a.doc().and_then(|d| d.doc.path.as_ref()) == Some(&p) {
-                a.show_history();
-            }
+            super::super::local_history::open(a, &p);
         }
         _ => code::path_command(a, c, p),
     });
@@ -521,6 +520,7 @@ fn run(a: &mut App, c: &'static str) {
         }
         "navigate.toggleBookmarkWithMnemonic" => mnemonic_dialog(a),
         "localHistory.recentChanges" => recent_changes(a),
+        "localHistory.showSelectionHistory" => super::super::local_history::open_selection(a),
         "editor.copyReference" => {
             if !edit(a, "copyReference")
                 && let Some(d) = a.doc()
@@ -665,59 +665,17 @@ fn jump_mnemonic(a: &mut App, ch: char) {
 
 // ------------------------------------------------------------------ Recent Changes
 
-/// Files with Local History, newest first, from the revisions saved on disk and this session.
-pub(crate) fn recent_files(a: &App) -> Vec<(PathBuf, std::time::SystemTime)> {
-    let mut by_dir = std::collections::HashMap::new();
-    for p in a.files.lock().iter() {
-        if let Some(d) = super::super::app::history_dir(p) {
-            by_dir.insert(d, p.clone());
-        }
-    }
-    let mut out: Vec<(PathBuf, std::time::SystemTime)> = vec![];
-    if let Some(base) = by_dir.keys().next().and_then(|d| d.parent()).map(Path::to_path_buf) {
-        for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
-            let Some(p) = by_dir.get(&e.path()) else { continue };
-            let newest = super::super::app::history_files(&e.path())
-                .first()
-                .and_then(|f| f.metadata().ok()?.modified().ok());
-            if let Some(t) = newest {
-                out.push((p.clone(), t));
-            }
-        }
-    }
-    let now = std::time::SystemTime::now();
-    for d in &a.docs {
-        if let Some(p) = &d.doc.path
-            && (!d.snapshots.is_empty() || d.doc.dirty())
-            && !out.iter().any(|(q, _)| q == p)
-        {
-            out.push((p.clone(), now));
-        }
-    }
-    out.sort_by(|x, y| y.1.cmp(&x.1));
-    out.truncate(30);
-    out
-}
 fn recent_changes(a: &mut App) {
-    let files = recent_files(a);
-    if files.is_empty() {
+    let Some(root) = a.project.clone() else { return };
+    let list = super::super::local_history::recent(&root, 40);
+    if list.is_empty() {
         a.flash("No local changes recorded yet");
         return;
     }
-    let root = a.project.clone().unwrap_or_default();
-    let now = std::time::SystemTime::now();
-    let items = files
+    let items = list
         .into_iter()
-        .map(|(p, t)| {
-            let mins = now.duration_since(t).map(|d| d.as_secs() / 60).unwrap_or(0);
-            let when = match mins {
-                0 => "just now".to_string(),
-                1..=59 => format!("{mins} min ago"),
-                60..=1439 => format!("{} h ago", mins / 60),
-                _ => format!("{} days ago", mins / 1440),
-            };
-            let rel = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
-            m(&rel, Action::PathCmd("gaps.recent", p)).key(&when)
+        .map(|(label, when, path, mark)| {
+            m(&label, Action::PathCmd("gaps.recent", path)).key(&when).icon(if mark { icons::BOOKMARK } else { icons::for_file(&label.split(" — ").next().unwrap_or_default().to_string()) })
         })
         .collect();
     a.open_menu(items, (a.width / 2.0 - 220.0).max(10.0), 80.0);

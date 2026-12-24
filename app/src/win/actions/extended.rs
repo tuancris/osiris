@@ -247,21 +247,7 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                     )
                 });
             }
-            "vcs.showHistoryForSelection" => {
-                let Some(d) = a.doc().map(|d| &d.doc) else { return };
-                let Some(p) = d.path.as_ref().and_then(|p| p.strip_prefix(a.vcs_root.as_ref()?).ok()) else {
-                    a.flash("Select a tracked file");
-                    return;
-                };
-                let (l, r) = d.selection();
-                let range = format!(
-                    "{},{}:{}",
-                    d.line_col(l).0 + 1,
-                    d.line_col(r.saturating_sub(1).max(l)).0 + 1,
-                    p.to_string_lossy().replace('\\', "/")
-                );
-                a.git_stream(&["--no-pager", "log", "-L", &range])
-            }
+            "vcs.showHistoryForSelection" => super::super::vcs::blame::selection_history(a),
             "refactor.thisMenu" | "vcs.operations" => {
                 let g = a.main_menu().remove(if c == "vcs.operations" { 8 } else { 5 });
                 let items = g.children.into_iter().filter(|i| i.action != Action::Cmd(c)).collect();
@@ -291,7 +277,7 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                 }
             }
             "editor.reopenClosedTab" => {
-                if let Some(p) = a.closed_history.front().map(|(p, _)| p.clone()) {
+                if let Some(p) = a.closed_tabs.front().cloned() {
                     a.open_file(&p)
                 }
             }

@@ -295,8 +295,13 @@ impl App {
                 changed += 1;
                 continue;
             }
+            let history = super::local_history::store();
+            history.before_write(&f.path);
             match rewrite_file(&f) {
-                Ok(true) => changed += 1,
+                Ok(true) => {
+                    history.written(&f.path, "Refactoring");
+                    changed += 1;
+                }
                 Ok(false) => {}
                 Err(e) => errors.push(format!("{}: {e}", f.path.display())),
             }
@@ -368,6 +373,8 @@ pub fn poll(app: &mut App) {
                 let same = app.refactor.bases.get(&path).is_some_and(|(b, _)| *b == base);
                 if !same {
                     app.refactor.markers.remove(&path);
+                    // Committed or checked out, maybe outside Osiris.
+                    super::vcs::blame::stale();
                 }
                 app.refactor.bases.insert(path, (base, Instant::now()));
             }

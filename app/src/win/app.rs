@@ -19,8 +19,7 @@ pub const WM_FILES_INDEXED: u32 = WM_APP + 2;
 pub struct OpenDoc {
     pub pinned:bool,
     pub secondary:u64,
-    pub snapshots:std::collections::VecDeque<(String,ropey::Rope)>,
-    pub blame:Option<(u64,Vec<String>)>,
+    pub blame:Option<Box<super::vcs::blame::Blame>>,
     pub doc: Document,
     pub lang: LanguageId,
     pub lang_name: String,
@@ -100,6 +99,8 @@ pub enum Hit {
     Tab(usize),
     TabClose(usize),
     EditorText,
+    /// The last change of the caret's line, after its text.
+    InlineBlame,
     EditorHScroll(usize),
     EditorVScroll,
     ConsoleVScroll,
@@ -299,7 +300,6 @@ pub struct App {
 
     pub docs: Vec<OpenDoc>,
     pub refactor: super::refactor::Refactor,
-    pub annotation:Option<std::sync::mpsc::Receiver<(PathBuf,u64,Result<Vec<String>,String>)>>,
     pub selected_tabs:std::collections::HashMap<u64,PathBuf>,
     pub split: Option<std::collections::BTreeMap<u64,bool>>,
     pub other_rect:R,
@@ -352,7 +352,8 @@ pub struct App {
     pub run_tab:usize,
     pub run_page:usize,
     pub run_horizontal:f32,
-    pub closed_history:std::collections::VecDeque<(PathBuf,std::collections::VecDeque<(String,ropey::Rope)>)>,
+    /// Files of closed tabs, the last closed first.
+    pub closed_tabs:std::collections::VecDeque<PathBuf>,
     pub sessions:Vec<Runner>,
     pub past_runs:Vec<(String,Arc<Vec<(crate::model::run::Stream,String)>>)> ,
     pub terminal: Runner,
@@ -414,7 +415,7 @@ impl App {
             tree_scroll: 0.0,
             clip_history:Default::default(),menu_history:Default::default(),macros:Default::default(),deploy:Default::default(),branch: None, vcs_root: None, git_colors: HashMap::new(),
             docs: Vec::new(),
-            refactor:Default::default(),annotation:None,selected_tabs:Default::default(),split:None,other_rect:R::default(),
+            refactor:Default::default(),selected_tabs:Default::default(),split:None,other_rect:R::default(),
             active: 0,
             tab_scroll: 0.0,
             focus: Focus::Tree,
@@ -449,7 +450,7 @@ impl App {
             pressed: None,
             drag: Drag::None,
             mouse: (0.0, 0.0),
-            debug_console:false,run_tab:0,run_page:0,run_horizontal:0.,closed_history:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
+            debug_console:false,run_tab:0,run_page:0,run_horizontal:0.,closed_tabs:Default::default(),sessions:vec![],past_runs:Vec::new(),runner: Runner::new(),
             terminal: Runner::new(),
             console_thumb: (0., 0., 0.),
             editor_thumbs: Default::default(),
@@ -575,7 +576,7 @@ impl App {
         self.panels.retain(|_, p| !p.as_any().is::<super::panels::Nav>());
         self.tree_anchor = None; self.tree_sel = 0;
         self.tree_scroll = 0.0;
-        self.popup=None;self.closed_history.clear();self.stop_runs();self.stop_debug_sessions();self.sessions.clear();self.runner=Runner::new();self.past_runs.clear();self.debug_console=false;self.run_tab=0;self.annotation=None;self.split=None;
+        self.popup=None;self.closed_tabs.clear();super::local_history::open_store(Some(&dir));self.stop_runs();self.stop_debug_sessions();self.sessions.clear();self.runner=Runner::new();self.past_runs.clear();self.debug_console=false;self.run_tab=0;self.split=None;
         self.docs.clear();
         self.active = 0;
         self.branch = read_branch(&dir);
@@ -742,7 +743,6 @@ impl App {
         d.hl=Highlights::compute(&lang,&d.doc.rope,d.doc.version);
         d.lang=lang;
         d.blame=None;
-        d.snapshots.clear();
     }
 
     pub fn open_file(&mut self, path: &Path) {
@@ -773,10 +773,8 @@ impl App {
             let first = doc.line_text(0);
             let lang = languages().detect(path, Some(&first));
             let hl = Highlights::compute(&lang, &doc.rope, doc.version);
-            let mut snapshots=self.closed_history.iter().position(|(p,_)|Some(p)==doc.path.as_ref())
-                .and_then(|i|self.closed_history.remove(i)).map(|(_,s)|s).unwrap_or_default();
-            if doc.rope.len_bytes()<=512*1024{snapshots.push_front((local_time(),doc.rope.clone()));snapshots.truncate(8);}
-            let od = OpenDoc { pinned:false,secondary:self.tab_group(),snapshots,blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
+            self.closed_tabs.retain(|p|Some(p)!=doc.path.as_ref());
+            let od = OpenDoc { pinned:false,secondary:self.tab_group(),blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None };
             // IDEA opens a new tab right after the current one.
             let tabs = &crate::state::options().editor.tabs;
             let at = if tabs.sort_alphabetically {
@@ -797,15 +795,14 @@ impl App {
             return;
         }
         if self.docs[i].doc.dirty() && self.docs[i].doc.path.is_some() {
+            if let Some(p)=self.docs[i].doc.path.clone(){super::local_history::store().before_write(&p);}
             if let Err(e)=self.docs[i].doc.save(){self.flash(format!("Could not save: {e}"));return}
-            persist_previous(&self.docs[i]);
+            super::local_history::saved(&self.docs[i].doc);
         }
         let d=self.docs.remove(i);
         if let Some(path)=d.doc.path{
-            self.closed_history.push_front((path,d.snapshots));
-            let mut bytes=0;
-            self.closed_history.retain(|(_,s)|{bytes+=s.iter().map(|(_,r)|r.len_bytes()).sum::<usize>();bytes<=8*1024*1024});
-            self.closed_history.truncate(64);
+            self.closed_tabs.push_front(path);
+            self.closed_tabs.truncate(64);
         }
         if self.active >= self.docs.len() {
             self.active = self.docs.len().saturating_sub(1);
@@ -853,9 +850,9 @@ impl App {
                 && d.doc.version==version && d.doc.disk_stamp==stamp && !d.doc.dirty()
             {
                 fresh.indent = d.doc.indent.clone();
+                if fresh.rope != d.doc.rope { super::local_history::external(&d.doc); }
                 if d.doc.sync_disk(fresh) {
                     d.hl = Highlights::compute(&d.lang,&d.doc.rope,d.doc.version);
-                    d.blame = None;
                     self.lsp_sync();
                 }
             }
@@ -872,12 +869,9 @@ impl App {
         let mut failed = Vec::new();
         for d in &mut self.docs {
             if !d.doc.dirty(){continue}
+            if let Some(p)=&d.doc.path{super::local_history::store().before_write(p);}
             if let Err(e)=d.doc.save(){failed.push(format!("{}: {e}",d.doc.title()));}
-            else if d.doc.path.is_some() && d.doc.rope.len_bytes()<=512*1024{
-                persist_previous(d);
-                d.snapshots.push_front((local_time(),d.doc.rope.clone()));
-                d.snapshots.truncate(8);
-            }
+            else{super::local_history::saved(&d.doc);}
         }
         if !failed.is_empty() {
             super::sys::warn(self.hwnd, "Osiris", &format!("Could not save:\n{}", failed.join("\n")));
@@ -1065,63 +1059,6 @@ impl App {
             self.past_runs.insert(0,(title,tail));
             let mut n=0;let pinned=&self.con.pinned;
             self.past_runs.retain(|(_,l)|pinned.contains(&(Arc::as_ptr(l) as *const u8 as usize))||{n+=1;n<=3});
-        }
-    }
-    pub fn show_history(&mut self){
-        use super::diff::{DiffRequest,DiffSide,DiffSet,open_diff};
-        let Some(d)=self.doc() else{return};
-        let Some(path)=d.doc.path.clone() else{return};
-        let mut files=Vec::new();
-        let mut history=d.snapshots.clone();
-        if let Some(dir)=history_dir(&path){
-            // Up to 8 saved revisions from disk on top of this session's in-memory ones.
-            let mut from_disk=0;
-            for file in history_files(&dir){
-                if from_disk>=8{break}
-                if file.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()<=512*1024) && let Ok(text)=std::fs::read_to_string(&file) && text.len()<=512*1024{
-                    let rope=ropey::Rope::from_str(&text);
-                    if history.iter().any(|(_,v)|v==&rope){continue}
-                    let stamp=history_label(&file).unwrap_or_else(||"Previous revision".into());
-                    history.push_back((stamp,rope));
-                    from_disk+=1;
-                }
-            }
-        }
-        for (i,(stamp,rope)) in history.iter().enumerate(){
-            let right=if i==0{&d.doc.rope}else{&history[i-1].1};
-            if right==rope || right.len_bytes()>512*1024{continue}
-            files.push(DiffRequest{path:path.clone(),
-                left:DiffSide{title:stamp.clone(),text:rope.to_string()},
-                right:DiffSide{title:if i==0{"Current".into()}else{history[i-1].0.clone()},text:right.to_string()},right_editable:i==0});
-        }
-        if files.is_empty(){self.flash("No local changes (512 KB per snapshot)");return}
-        open_diff(self,DiffSet{title:"Local History".into(),files,selected:0});
-    }
-    pub fn annotate(&mut self){
-        let Some(d)=self.doc_mut() else{return};
-        if d.blame.take().is_some_and(|(v,_)|v==d.doc.version){return}
-        let Some(path)=d.doc.path.clone() else{return};
-        if d.doc.rope.len_bytes()>2*1024*1024 || d.doc.line_count()>50000{self.flash("Annotation limit: 2 MB or 50,000 lines");return}
-        let version=d.doc.version;
-        let contents=d.doc.rope.clone();
-        let (tx,rx)=std::sync::mpsc::channel();
-        self.annotation=Some(rx);
-        let notify=self.notify();
-        std::thread::spawn(move||{
-            let Some(dir)=path.parent() else{return};
-            let name=path.file_name().unwrap_or_default().to_string_lossy();
-            let data=super::vcs::git::git_with(dir,&["blame","--line-porcelain","--contents","-","--",&name],&[],Some(&contents.to_string()))
-                .map(|text|parse_annotations(&text));
-            let _=tx.send((path,version,data));notify();
-        });
-    }
-    pub fn poll_annotation(&mut self){
-        let Some(rx)=&self.annotation else{return};
-        let Ok((path,version,data))=rx.try_recv() else{return};
-        self.annotation=None;
-        match data{
-            Ok(lines)=>if let Some(d)=self.docs.iter_mut().find(|d|d.doc.path.as_ref()==Some(&path)&&d.doc.version==version){d.blame=Some((version,lines));},
-            Err(e)=>self.flash(e)
         }
     }
     /// The group a new tab joins: the active tab's, or when that group has since been split,
@@ -1320,20 +1257,6 @@ p.extras.push((m.label,format!("{group}   {}",m.shortcut),m.action,None,false));
     }
 }
 
-fn parse_annotations(text:&str)->Vec<String>{
-    let mut hash="";let mut author="";let mut rows=Vec::new();
-    for line in text.lines(){
-        if let Some(a)=line.strip_prefix("author "){author=a;}
-        else if line.starts_with('\t'){rows.push(format!("{hash}  {author}"));}
-        else if let Some(id)=line.split_once(' ').map(|v|v.0) && id.len()>=40 && id.bytes().all(|b|b.is_ascii_hexdigit()){
-            hash=if id.bytes().all(|b|b==b'0'){"Local"}else{&id[..7]};
-        }
-    }
-    rows
-}
-#[test]fn git_annotations(){
-    assert_eq!(parse_annotations("1234567890123456789012345678901234567890 1 1\nauthor Nguyễn\n\tfoo"),["1234567  Nguyễn"]);
-}
 fn declaration(line:&str)->Option<(&str,bool)>{
     let mut words=line.split_whitespace();
     let kind=words.find(|k|!matches!(*k,"pub"|"pub(crate)"|"private"|"public"|"export"|"async"|"static"|"abstract"|"final"))?;
@@ -1392,46 +1315,6 @@ pub fn dunce_canonical(p: &Path) -> PathBuf {
             }
         }
         Err(_) => p.to_path_buf(),
-    }
-}
-
-pub(super) fn history_label(file: &std::path::Path) -> Option<String> {
-    let ns = file.file_stem()?.to_str()?.parse::<i128>().ok()?;
-    let time = jiff::Timestamp::from_nanosecond(ns).ok()?.to_zoned(jiff::tz::TimeZone::system());
-    Some(time.strftime("%Y-%m-%d %H:%M:%S").to_string())
-}
-
-pub(super) fn history_dir(path:&std::path::Path)->Option<PathBuf>{
-    let name=path.file_name()?.to_string_lossy().to_ascii_lowercase();
-    if name.starts_with(".env")||name.ends_with(".pem")||name.ends_with(".key")||name.starts_with("id_"){return None}
-    let key=blake3::hash(path.as_os_str().as_encoded_bytes());
-    #[cfg(windows)]
-    let data = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Osiris");
-    #[cfg(target_os = "macos")]
-    let data = crate::state::data_dir()?;
-    Some(data.join("LocalHistory").join(key.to_hex().as_str()))
-}
-pub(super) fn history_files(dir:&std::path::Path)->Vec<PathBuf>{
-    let mut files:Vec<_>=std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.extension().is_some_and(|ext|ext=="rev")).collect();
-    files.sort_unstable_by(|a,b|b.cmp(a));files
-}
-fn persist_previous(d:&OpenDoc){
-    let Some(dir)=d.doc.path.as_deref().and_then(history_dir) else{return};
-    let Some((_,rope))=d.snapshots.front() else{return};
-    if rope==&d.doc.rope{return}
-    // Disk I/O off the UI thread; ropes are cheap to clone.
-    let rope=rope.clone();
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    std::thread::spawn(move||write_revision(&dir,&rope,now));
-}
-pub(super) fn write_revision(dir:&std::path::Path,rope:&ropey::Rope,now:std::time::Duration){
-    if std::fs::create_dir_all(dir).is_err(){return}
-    let path=dir.join(format!("{}.rev",now.as_nanos()));
-    let tmp=path.with_extension(format!("{}.tmp",std::process::id()));
-    if std::fs::write(&tmp,rope.to_string()).and_then(|_|std::fs::rename(&tmp,&path)).is_err(){
-        let _=std::fs::remove_file(tmp);
-    } else {
-        for file in history_files(dir).into_iter().skip(8){let _=std::fs::remove_file(file);}
     }
 }
 

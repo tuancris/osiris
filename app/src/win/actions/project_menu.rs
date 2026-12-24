@@ -230,9 +230,8 @@ impl App {
                     item("Show Diff", "project.diff"),
                     item("Show Staged Changes", "project.cached"),
                     item("Show Unstaged Changes", "project.worktree"),
-                    item("Show History with Renames", "project.follow").enabled(one && files),
                     item("Show Changes by Commit", "project.patches"),
-                    item("Show History", "project.log"),
+                    item("Show History", "project.log").enabled(one),
                     item("Annotate", "project.blame").enabled(one && files),
                     sep(),
                     m("Commit…", Action::Tool(Tool::Commit)),
@@ -485,7 +484,7 @@ impl App {
                 }
             }
             "project.diff" => super::super::vcs::cmds::diff_head(self, selected, None),
-            "project.cached" | "project.worktree" | "project.follow" | "project.patches" | "project.log" | "project.stage" | "project.unstage" | "project.blame" => {
+            "project.cached" | "project.worktree" | "project.patches" | "project.stage" | "project.unstage" => {
                 if self.terminal.is_running() {
                     self.flash("A terminal job is still running");
                     return;
@@ -499,9 +498,7 @@ impl App {
                         "project.unstage" => vec!["restore", "--staged"],
                         "project.cached"=>vec!["diff","--cached"],
                         "project.worktree"=>vec!["diff"],
-                        "project.follow"=>vec!["log","--follow","--oneline","-100"],
                         "project.patches"=>vec!["log","-10","--stat","--oneline"],
-                        "project.blame" => vec!["blame"],
                         _ => vec!["log", "--oneline", "-100"],
                     }
                     .into_iter()
@@ -556,62 +553,10 @@ impl App {
                 self.panel::<super::super::terminal::Terminal, _>(Tool::Terminal, |t, _| t.git_output());
                 self.bottom_tool = Some(Tool::Terminal);
             }
-            "project.history" => {
-                if p.is_dir() {
-                    let mut memory=BTreeMap::new();
-                    for (path,h) in &self.closed_history {
-                        if path.starts_with(&p){memory.entry(path.clone()).or_insert((None,h.clone()));}
-                    }
-                    for d in &self.docs {
-                        if let Some(path)=&d.doc.path && path.starts_with(&p) {
-                            memory.insert(path.clone(),(Some(d.doc.rope.clone()),d.snapshots.clone()));
-                        }
-                    }
-                    self.project_job(move || {
-                        let mut files=Vec::new();
-                        for path in walk(&[p])? {
-                            let entry=memory.get(&path);
-                            if entry.is_none() && !super::super::app::history_dir(&path).is_some_and(|d|d.is_dir()){continue}
-                            let current=match entry.and_then(|e|e.0.as_ref()){
-                                Some(r) if r.len_bytes()<=512*1024=>r.to_string(),
-                                Some(_)=>continue,
-                                None=>match read(&path){Some(s) if s.len()<=512*1024=>s,_=>continue}
-                            };
-                            let prior=entry.and_then(|e|e.1.iter().find(|(_,r)|r.len_bytes()<=512*1024 && r!=current.as_str()))
-                                .map(|(s,r)|(s.clone(),r.to_string())).or_else(||disk_revision(&path,&current));
-                            if let Some((stamp,old))=prior {
-                                files.push(request(path,&stamp,old,"Current",current));
-                                if files.len()==32{break}
-                            }
-                        }
-                        if files.is_empty(){return Err("No previous changes found".into())}
-                        Ok(Job::Preview(DiffSet{title:"Local History · up to 32 changed files · F7 next".into(),files,selected:0},false))
-                    });
-                } else {
-                    self.open_file(&p);
-                    if self.doc().and_then(|d| d.doc.path.as_ref()) == Some(&p) {
-                        self.show_history();
-                    }
-                }
-            }
-            "project.label" => {
-                self.open_dialog(Box::new(InputDialog::new("Put Label", "Label:", "", move |a, name| {
-                    if name.trim().is_empty() {
-                        return;
-                    }
-                    let mut count = 0;
-                    for d in &mut a.docs {
-                        if d.doc.path.as_ref().is_some_and(|path| path.starts_with(&p))
-                            && d.doc.rope.len_bytes() <= 512 * 1024
-                        {
-                            d.snapshots.push_front((name.clone(), d.doc.rope.clone()));
-                            d.snapshots.truncate(16);
-                            count += 1;
-                        }
-                    }
-                    a.flash(format!("Labeled {count} open files"));
-                })))
-            }
+            "project.history" => super::super::local_history::open(self, &p),
+            "project.label" => super::super::local_history::put_label(self),
+            "project.log" | "project.follow" => super::super::vcs::blame::show_history(self, &p),
+            "project.blame" => super::super::vcs::blame::annotate_file(self, &p),
             "project.compare" => {
                 let mut pair = paths;
                 if pair.len() == 1 {
@@ -713,14 +658,6 @@ impl App {
     }
 }
 
-fn disk_revision(path:&Path,current:&str)->Option<(String,String)>{
-    use super::super::app::{history_dir,history_files,history_label};
-    history_files(&history_dir(path)?).into_iter().take(8).find_map(|file|{
-        if !file.symlink_metadata().ok()?.is_file(){return None}
-        let old=read(&file)?;
-        (old.len()<=512*1024 && old!=current).then(||(history_label(&file).unwrap_or_else(||"Previous revision".into()),old))
-    })
-}
 fn plain(path: &Path) -> io::Result<bool> {
     let m = path.symlink_metadata()?;
     if crate::compat::is_link(&m) {
@@ -871,18 +808,6 @@ pub(crate) fn apply_preview(app: &mut App, set: &DiffSet) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn disk_history_skips_identical_revision(){
-        let root=tempfile::tempdir().unwrap();
-        let path=root.path().join("a.py");
-        let dir=super::super::super::app::history_dir(&path).unwrap();
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("1.rev"),"old\r\n").unwrap();
-        fs::write(dir.join("2.rev"),"current").unwrap();
-        assert_eq!(disk_revision(&path,"current").unwrap().1,"old\n");
-        fs::remove_dir_all(dir).unwrap();
-    }
-
     #[test]
     fn multi_transfer() {
         let temp = tempfile::tempdir().unwrap();

@@ -7,6 +7,7 @@ mod app;
 mod assist;
 mod breakpoints;
 mod usages;
+mod local_history;
 mod chrome;
 mod console_sel;
 mod console_view;
@@ -412,7 +413,8 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
                 a.stop_debug_sessions();
                 a.popup = None;
                 a.split = None;
-                a.closed_history.clear();
+                a.closed_tabs.clear();
+                local_history::open_store(None);
                 a.project = None;
                 crate::state::load_options(None);
                 a.apply_editor_font();
@@ -921,7 +923,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     with_app(|a| {
                         a.poll_ide();
                         a.poll_disk();
-                        a.poll_annotation();a.poll_catalog();a.poll_panels();refactor::poll(a);
+                        a.poll_catalog();a.poll_panels();refactor::poll(a);
                         settings::marketplace::events(a);
                         update::poll(a);
                         debugtools::poll(a);
@@ -998,6 +1000,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     a.ide.dap = None;
                     a.stop_runs();
                     a.terminal.stop();
+                    local_history::finish();
                     let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                     if GetWindowPlacement(hwnd, &mut wp).is_ok() {
                         let r = wp.rcNormalPosition;
@@ -1071,7 +1074,7 @@ fn workbench_interactions(){
             a.accept_popup();assert_eq!(a.doc().unwrap().doc.path.as_ref(),Some(&third));
             a.close_tab(a.active);
             std::fs::write(&third,"class Changed: pass").unwrap();
-            a.open_file(&third);assert_eq!(a.doc().unwrap().snapshots.len(),2);
+            a.open_file(&third);assert_eq!(a.doc().unwrap().doc.rope,"class Changed: pass");
             a.split_editor(false);a.paint();
             a.split_editor(true);a.paint();
             let panes:Vec<_>=a.hits.iter().filter_map(|(r,h)|matches!(h,Hit::OtherPane(_)).then_some(*r)).collect();

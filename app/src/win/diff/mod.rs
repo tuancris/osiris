@@ -6,7 +6,7 @@ pub(crate) mod algo;
 pub mod hunk;
 pub mod merge;
 mod pane;
-mod view;
+pub(super) mod view;
 
 #[cfg(test)]
 mod tests;

@@ -142,7 +142,16 @@ impl App {
                 return false;
             }
         }
-        let found = if over_text && self.drag == super::app::Drag::None && self.menu.is_none() && self.popup.is_none() && self.ide.comp.is_none() {
+        let commit = if self.drag == super::app::Drag::None { super::vcs::blame::target(self, x, y) } else { None };
+        let found = if let Some(h) = commit {
+            // The card follows the pointer along the annotations.
+            if self.mouse_hover.as_ref().is_some_and(|n| n.path == h.path && n.range == h.range) {
+                return false;
+            }
+            self.mouse_hover = Some(h);
+            self.hover_timer();
+            return true;
+        } else if over_text && self.drag == super::app::Drag::None && self.menu.is_none() && self.popup.is_none() && self.ide.comp.is_none() {
             self.hover_target(x, y)
         } else {
             None
@@ -153,10 +162,7 @@ impl App {
                     return false;
                 }
                 self.mouse_hover = Some(MouseHover { path, range, pos, expr, at: (x, y), md: None, diags: Vec::new(), fixes: Vec::new(), sent: false, card: None });
-                #[cfg(not(test))]
-                unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, DELAY_MS, None);
-                }
+                self.hover_timer();
                 true
             }
             None => {
@@ -164,6 +170,13 @@ impl App {
                 self.mouse_hover = None;
                 shown
             }
+        }
+    }
+
+    fn hover_timer(&self) {
+        #[cfg(not(test))]
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, DELAY_MS, None);
         }
     }
 
@@ -212,6 +225,9 @@ impl App {
     pub fn hover_fire(&mut self) {
         let Some(h) = self.mouse_hover.as_mut().filter(|h| !h.sent) else { return };
         h.sent = true;
+        if h.pos == super::vcs::blame::CARD {
+            return super::vcs::blame::fire(self);
+        }
         let (path, pos, expr) = (h.path.clone(), h.pos, h.expr.clone());
         let diags = self.problems_at(&path, pos);
         if let Some(h) = self.mouse_hover.as_mut() {
@@ -251,6 +267,9 @@ impl App {
     /// Text of the mouse hover card: the paused debugger's value, or documentation.
     fn hover_text(&self) -> Option<String> {
         let h = self.mouse_hover.as_ref().filter(|h| h.sent)?;
+        if h.pos == super::vcs::blame::CARD {
+            return h.md.clone();
+        }
         if let Some(d) = self.ide.dap.as_ref().filter(|d| d.state == crate::model::dap::State::Stopped && !h.expr.is_empty()) {
             let (expr, v) = d.hover_value.as_ref()?;
             let v = v.as_ref().filter(|_| *expr == h.expr)?;

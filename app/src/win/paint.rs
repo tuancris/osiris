@@ -745,11 +745,12 @@ impl App {
     pub fn gutter_width(&self) -> f32 {
         let lines = self.doc().map(|d| d.doc.line_count()).unwrap_or(1);
         let digits = lines.to_string().len().max(2) as f32;
-        let extra=if self.doc().is_some_and(|d|d.blame.as_ref().is_some_and(|(v,_)|*v==d.doc.version)){146.}else{0.};
+        let extra=self.doc().map_or(0.,super::vcs::blame::width);
         extra+(digits * self.gfx.char_w * 12.0 / 13.0 + 8.0).max(24.0) + super::chrome::ICONS + super::chrome::BAR + super::chrome::FOLD
     }
 
     fn paint_text(&mut self, body: R, secondary:bool) {
+        super::vcs::blame::sync(self);
         let t = self.theme;
         let line_h = self.gfx.line_h;
         let gutter = self.gutter_width();
@@ -798,6 +799,9 @@ impl App {
         let find_marks = if secondary { Vec::new() } else { self.find_marks(vis_a, vis_b) };
         let usages = self.visible_usages(d, vis_a, vis_b);
         self.gfx.clip(body);
+        let hot_commit = if secondary { None } else { super::vcs::blame::hot(self) };
+        let inline_blame = if secondary { None } else { super::vcs::blame::inline(od) };
+        let mut inline_blame_r = None;
         let mut caret_xy = None;
         if !d_path_wrap(d.path.as_deref()) { self.paint_margin(body, text_x, d.scroll_x); }
         let gutter_hover = !secondary && self.is_hover(Hit::Gutter);
@@ -855,8 +859,8 @@ impl App {
             // Line number, right-aligned in the number column.
             let bp = marks.is_some_and(|s| s.contains(&line));
             if offset == 0 { self.paint_gutter_marks(d, line, body.x + gutter, y, bp, gutter_hover); }
-            if let Some((v,rows))=&od.blame && *v==d.version && let Some(label)=rows.get(line){
-                self.gfx.text(label,R::new(body.x+4.,y,138.,line_h),Font::Ui12,t.fg_muted,Align::Left);
+            if let Some(b)=od.blame.as_ref().filter(|b|b.shown && offset==0){
+                super::vcs::blame::paint_row(self,b,line,body.x,y,hot_commit.as_deref());
             }
             if let Some(kind) = vcs.as_ref().and_then(|m| m.get(line)).copied().filter(|k| *k != 0) {
                 use super::refactor::{ADDED, DELETED};
@@ -976,6 +980,7 @@ impl App {
                 }
             }
             self.gfx.draw_layout(&layout, x0, y, t.fg_editor);
+            let mut tail = 0.;
             // Inline debug values on the lines leading to the execution point.
             if let Some((_, ex, vals)) = &inline
                 && line <= *ex
@@ -986,7 +991,15 @@ impl App {
                     let end = hit_x(&layout, text.encode_utf16().count() as u32).0;
                     let x = x0 + end + self.gfx.char_w * 3.0;
                     self.gfx.text(&s, R::new(x, y, (body.r() - x).max(0.0), line_h), Font::Code, t.fg_muted, Align::Left);
+                    tail = self.gfx.char_w * 3.0 + self.gfx.measure(&s, Font::Code);
                 }
+            }
+            if let Some(s) = inline_blame.as_ref().filter(|_| line == caret_line && end >= d.line_text(line).chars().count()) {
+                let blank = text.trim().is_empty();
+                let x = x0 + tail + if blank { 0. } else { hit_x(&layout, text.encode_utf16().count() as u32).0 + self.gfx.char_w * 3.0 };
+                let r = R::new(x, y, (body.r() - 14. - x).max(0.), line_h);
+                self.gfx.text(s, r, Font::Code, if t.dark { 0x868a91ff } else { 0x73767cff }, Align::Left);
+                inline_blame_r = Some(R::new(x, y, self.gfx.measure(s, Font::Code).min(r.w), line_h));
             }
             self.gfx.unclip();
             if line == caret_line && (offset..=end).contains(&caret_col) {
@@ -1011,6 +1024,9 @@ impl App {
         let marks = vcs.clone();
         self.hit(body, Hit::EditorText);
         self.hit(R::new(body.x, body.y, gutter, body.h), Hit::Gutter);
+        if let Some(r) = inline_blame_r && r.x >= text_x && self.doc().is_some_and(super::vcs::blame::inline_clickable) {
+            self.hit(r, Hit::InlineBlame);
+        }
         // A file that fits has no scrollbar.
         if lines as f32 > view_lines || scroll > 0.0 {
             self.vscroll(body, content, scroll * line_h, Some(Hit::EditorVScroll));

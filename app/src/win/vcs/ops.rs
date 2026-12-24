@@ -23,18 +23,27 @@ thread_local! {
 /// Runs `work` on a thread and `done` with its result on the UI thread. The result of a
 /// project that was closed meanwhile is dropped.
 pub fn run<T: Send + 'static>(a: &App, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut App, T) + 'static) {
+    let project = a.project.clone();
+    run_always(a, work, move |a, v| {
+        if a.project == project {
+            done(a, v)
+        }
+    });
+}
+
+/// `run` whose `done` is called even when another project was opened meanwhile.
+pub fn run_always<T: Send + 'static>(a: &App, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut App, T) + 'static) {
     let (tx, rx) = mpsc::channel();
     let notify = a.notify();
     std::thread::spawn(move || {
         let _ = tx.send(work());
         notify();
     });
-    let project = a.project.clone();
     let mut done = Some(done);
     JOBS.with(|j| {
         j.borrow_mut().push(Box::new(move |a| match rx.try_recv() {
             Ok(v) => {
-                if let Some(f) = done.take().filter(|_| a.project == project) {
+                if let Some(f) = done.take() {
                     f(a, v);
                 }
                 true
@@ -101,6 +110,9 @@ pub fn change(a: &mut App, title: &str, work: impl FnOnce() -> Res<String> + Sen
         return;
     }
     a.save_all();
+    if let Some(p) = a.project.as_deref() {
+        crate::win::local_history::label(p, &format!("Before Git: {title}"));
+    }
     BUSY.with(|b| *b.borrow_mut() = Some(title.to_string()));
     a.flash(format!("{title}…"));
     let project = a.project.clone();
@@ -159,6 +171,7 @@ pub fn failed(a: &mut App, title: &str, e: &str) {
 
 /// Everything that shows repository state: Commit, Git, the open files and the project tree.
 pub fn refresh(a: &mut App) {
+    super::blame::stale();
     a.with_panel(Tool::Commit, |p, a| {
         if let Some(v) = p.as_any().downcast_mut::<super::commit::CommitView>() {
             v.refresh(a);

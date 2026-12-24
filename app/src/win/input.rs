@@ -258,7 +258,7 @@ impl App {
         }
         if self.dialog.is_none() && !matches!(h, Some(Hit::Dbg(i)) if i >= super::expr::PANEL_ROW - 1) { self.dbg.expr.close() }
         if h == Some(Hit::HoverPopup) && let Some(url) = self.card_link(x, y) {
-            super::update::open_url(&url);
+            if !super::vcs::blame::follow_link(self, &url) { super::update::open_url(&url); }
             return Command::Repaint;
         }
         self.mouse_hover = None;
@@ -371,6 +371,8 @@ impl App {
                 self.click_problem(i);
             }
             Some(Hit::ProblemAct(i)) => self.problem_action(i),
+            Some(Hit::InlineBlame) => super::vcs::blame::press_inline(self),
+            Some(Hit::Gutter) if super::vcs::blame::press(self, x, y) => {}
             Some(Hit::Gutter) => {
                 self.ide.comp = None;
                 self.ide.hover = None;

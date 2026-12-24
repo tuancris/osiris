@@ -117,8 +117,8 @@ enum Drag {
     Divider,
 }
 
-pub(super) struct Viewer {
-    set: DiffSet,
+pub(in crate::win) struct Viewer {
+    pub(in crate::win) set: DiffSet,
     preview: bool,
     pub panes: [Pane; 2],
     uni: Option<Pane>,

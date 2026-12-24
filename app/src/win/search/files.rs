@@ -2,7 +2,8 @@
 //! a preview of the selected match and scopes, as in OpenIDEA. The search itself streams from
 //! `model::nav::search` on worker threads and is cancelled by the next keystroke or by closing.
 
-use super::super::app::{App, Focus as AppFocus, Hit, history_dir, write_revision};
+use super::super::app::{App, Focus as AppFocus, Hit};
+use super::super::local_history;
 use super::super::gfx::{Align, Font, R};
 use super::super::input::Mods;
 use super::super::menu::{Action, MenuItem};
@@ -259,7 +260,7 @@ impl FindInFiles {
                     3 => q.files = Some(open()),
                     4 => {
                         let mut all = open();
-                        all.extend(a.closed_history.iter().map(|h| h.0.clone()));
+                        all.extend(a.closed_tabs.iter().cloned());
                         all.sort();
                         all.dedup();
                         q.files = Some(all);
@@ -518,6 +519,7 @@ impl FindInFiles {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let seen = Arc::new(AtomicUsize::new(0));
+        let history = parking_lot::Mutex::new(local_history::store());
         let (root, notify, cancel, count) = (self.root.clone(), a.notify(), stop.clone(), seen.clone());
         std::thread::spawn(move || {
             let out = parking_lot::Mutex::new(Outcome::default());
@@ -525,7 +527,7 @@ impl FindInFiles {
                 if open.iter().any(|o| o == p) {
                     return;
                 }
-                match rewrite(p, &re, &r, None) {
+                match rewrite(&history.lock().clone(), p, &re, &r, None) {
                     Ok(0) => {}
                     Ok(n) => {
                         let mut o = out.lock();
@@ -881,7 +883,7 @@ fn diff_rows(text: &str, edits: &[(usize, usize, String)]) -> Vec<(u8, usize, St
 
 /// Replaces in an open editor (one undo step) or in the file. Returns the number of replacements.
 fn replace_file(a: &mut App, path: &Path, re: &regex::Regex, r: &Replacement, line: Option<usize>) -> Result<usize, String> {
-    let Some(i) = a.docs.iter().position(|d| d.page.is_none() && d.doc.path.as_deref() == Some(path)) else { return rewrite(path, re, r, line) };
+    let Some(i) = a.docs.iter().position(|d| d.page.is_none() && d.doc.path.as_deref() == Some(path)) else { return rewrite(&local_history::store(), path, re, r, line) };
     let d = &mut a.docs[i];
     let text = d.doc.rope.to_string();
     let edits: Vec<(usize, usize, String)> =
@@ -896,7 +898,7 @@ fn replace_file(a: &mut App, path: &Path, re: &regex::Regex, r: &Replacement, li
 }
 
 /// Rewrites a closed UTF-8 file, keeping its BOM and line ends and its old text in Local History.
-fn rewrite(path: &Path, re: &regex::Regex, r: &Replacement, line: Option<usize>) -> Result<usize, String> {
+fn rewrite(history: &local_history::Store, path: &Path, re: &regex::Regex, r: &Replacement, line: Option<usize>) -> Result<usize, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(0);
@@ -909,13 +911,11 @@ fn rewrite(path: &Path, re: &regex::Regex, r: &Replacement, line: Option<usize>)
     if edits.is_empty() {
         return Ok(0);
     }
-    if let Some(dir) = history_dir(path) {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        write_revision(&dir, &ropey::Rope::from_str(text), now);
-    }
+    history.before_write(path);
     let mut out = if bom { b"\xEF\xBB\xBF".to_vec() } else { Vec::new() };
     out.extend(search::apply_edits(text, &edits).into_bytes());
     std::fs::write(path, out).map_err(|e| e.to_string())?;
+    history.written(path, "Replace in Files");
     Ok(edits.len())
 }
 
