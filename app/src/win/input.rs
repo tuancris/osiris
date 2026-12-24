@@ -463,7 +463,7 @@ impl App {
             Some(Hit::SearchTab(i))=>{if let Some(p)=&mut self.popup{p.tab=i;}self.filter_popup();}
             Some(Hit::Tab(i)) => {
                 self.active = i;
-                self.focus = if self.agent_page().is_some() { Focus::Panel(Tool::Agents) } else { Focus::Editor };
+                self.focus = if self.agent_page().is_some_and(|p| !super::panels::database::is_page(&p)) { Focus::Panel(Tool::Agents) } else { Focus::Editor };
                 self.refresh_title();
             }
             Some(Hit::ConsoleInput) => self.console_press(x, y, clicks, mods().shift),
@@ -708,6 +708,10 @@ impl App {
         }
         if super::whatsnew::active(self).is_some() && lay.editor.contains(x, y) && self.popup.is_none() {
             super::whatsnew::wheel(self, lines);
+            return;
+        }
+        if self.agent_page().is_some_and(|p| super::panels::database::is_page(&p)) && lay.editor.contains(x, y) && self.popup.is_none() {
+            super::panels::database::page_wheel(self, x, y, lines, horizontal);
             return;
         }
         if self.agent_page().is_some() && lay.editor.contains(x, y) && self.popup.is_none() {
@@ -964,7 +968,7 @@ impl App {
             return (Command::Repaint,true)
             }
         }
-        if self.focus==Focus::Panel(Tool::Terminal) && key==VK_ESCAPE && self.with_panel(Tool::Terminal,|p,a|p.key(a,vk,&m)).unwrap_or(false){
+        if let Focus::Panel(t @ (Tool::Terminal | Tool::DatabaseOutput))=self.focus && key==VK_ESCAPE && self.with_panel(t,|p,a|p.key(a,vk,&m)).unwrap_or(false){
             return (Command::Repaint,true)
         }
         // Global shortcuts.
@@ -1212,6 +1216,9 @@ impl App {
             return (Command::Repaint, used || key == VK_ESCAPE);
         }
         if self.focus == Focus::Editor {
+            if m.ctrl && !m.shift && !m.alt && key == VK_RETURN && super::panels::database::run_console(self) {
+                return (Command::Repaint, true);
+            }
             // Tool windows may claim editor keys (Ctrl+Enter in a SQL console, F11 bookmarks...).
             let tools: Vec<Tool> = self.panels.keys().copied().collect();
             for t in tools {

@@ -630,6 +630,7 @@ impl App {
             Hit::RunBar(B_FIND) => s("Find", "Ctrl+F"),
             Hit::RunBar(B_LEVELS) => s("Log Levels", ""),
             Hit::RunBar(B_WRAP) => s("Soft-Wrap", ""),
+            Hit::Panel(Tool::DatabaseOutput, id) => super::panels::database::tip(id),
             _ => None,
         }
     }

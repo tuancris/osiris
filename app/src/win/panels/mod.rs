@@ -4,7 +4,7 @@
 use super::panel::Panel;
 use super::tools::Tool;
 
-mod database;
+pub(super) mod database;
 mod nav;
 pub(super) use nav::Nav;
 mod notifications;

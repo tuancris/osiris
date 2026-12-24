@@ -765,6 +765,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let cursor = with_app(|a| match a.hit_at(x, y) {
                     Some(Hit::EditorText) | Some(Hit::FindBar) | Some(Hit::FindReplace) | Some(Hit::PopupInput) | Some(Hit::ConsoleInput) => IDC_IBEAM,
                     Some(Hit::WebLink(_) | Hit::ConsoleLink(_)) | Some(Hit::Page(_)) => IDC_HAND,
+                    Some(Hit::Panel(app::Tool::DatabaseOutput, id)) if panels::database::resizing(a, id, x, y) => IDC_SIZEWE,
                     Some(Hit::Panel(t, id)) => {
                         if a.with_panel(t, |p, _| p.text_cursor(id)).unwrap_or(false) { IDC_IBEAM } else { IDC_ARROW }
                     }
