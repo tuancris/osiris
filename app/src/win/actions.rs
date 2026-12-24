@@ -345,6 +345,7 @@ impl App {
             ("navigate.gotoTest","Test"),("",""),("navigate.callHierarchy","Call Hierarchy"),("navigate.typeHierarchy","Type Hierarchy"),
             ("navigate.methodHierarchy","Method Hierarchy")])));
         items.push(MenuItem::sep());
+        items.extend(super::viewers::markdown::edit::menu(self));
         items.push(MenuItem::sub("Folding",vec![m("Expand",Action::Cmd("fold.expand")),m("Collapse",Action::Cmd("fold.collapse")),
             m("Expand All",Action::Cmd("fold.expandall")),m("Collapse All",Action::Cmd("fold.collapseall"))]));
         items.push(MenuItem::sep());

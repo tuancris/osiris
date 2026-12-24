@@ -152,7 +152,7 @@ impl App {
     // ------------------------------------------------------------ find bar
 
     pub fn open_find(&mut self, replace: bool) {
-        if self.docs.is_empty() {
+        if self.docs.is_empty() || super::viewers::open_find(self) {
             return;
         }
         let sel = self.doc().map(|d| d.doc.selected_text()).unwrap_or_default();

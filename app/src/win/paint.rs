@@ -900,6 +900,7 @@ impl App {
                     }
                 }
             }
+            super::viewers::markdown::fonts(&od.hl, &layout, line, |c| to16(c.saturating_sub(offset as u32)));
             let x0 = text_x - if wrap{0.}else{d.scroll_x};
             let ls = d.rope.line_to_char(line)+offset;
             let le = ls + text.chars().count();
@@ -1051,6 +1052,7 @@ impl App {
                 if hot { t.scrollbar_thumb_hover } else { t.scrollbar_thumb });
             self.hit(track,Hit::EditorHScroll(index));
         }
+        if !secondary { super::viewers::markdown::edit::paint_bar(self, body); }
     }
 
     // --------------------------------------------------------------- bottom

@@ -389,6 +389,7 @@ impl App {
             }
             Some(Hit::EditorText) => {
                 self.focus = Focus::Editor;
+                super::viewers::text_focus(self);
                 self.ide.comp = None;
                 self.ide.hover = None;
                 if clicks==1 && mods().alt && mods().shift && let Some(p)=self.pos_at(x,y) && let Some(od)=self.doc_mut(){od.doc.toggle_caret(p);return Command::Repaint;}
@@ -544,7 +545,7 @@ impl App {
             Some(Hit::DialogClose) => if self.with_dialog(|d, a| d.closing(a)) != Some(false) { self.close_dialog() },
             Some(Hit::BalloonClose) => self.balloon = None,
             Some(Hit::Page(id)) => super::whatsnew::click(self, id),
-            Some(Hit::View(id)) => super::viewers::click(self, id),
+            Some(Hit::View(id)) => super::viewers::click(self, id, x, y),
             Some(Hit::BalloonAction(k)) => {
                 let a = self.balloon.and_then(|(i, _)| self.notices.get(i)).and_then(|n| n.actions.get(k as usize)).map(|(_, a)| a.clone());
                 self.balloon = None;
@@ -1370,7 +1371,7 @@ impl App {
                 d.end(false);
                 d.newline();
             }
-            VK_RETURN => d.for_each_caret(|d,_| d.newline()),
+            VK_RETURN => d.for_each_caret(|d,_| if !super::viewers::markdown::edit::newline(d) { d.newline() }),
             VK_TAB if s => d.unindent(),
             VK_TAB => d.indent_or_tab(),
             VK_A if c => d.select_all(),
@@ -1471,7 +1472,7 @@ impl App {
             self.caret_on = true;
             return r;
         }
-        if super::viewers::char(self) { return true; }
+        if super::viewers::char(self, ch) { return true; }
         if super::vim::char(self, ch) { return true; }
         match self.focus {
             Focus::Panel(Tool::Agents) if super::whatsnew::active(self).is_some() => return false,

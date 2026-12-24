@@ -6,7 +6,7 @@ mod engine;
 mod export;
 mod exportdlg;
 mod form;
-mod grid;
+pub(in crate::win) mod grid;
 pub(in crate::win) mod output;
 mod schema;
 #[allow(dead_code)]

@@ -60,10 +60,17 @@ pub fn utf16_spans(lang: &LanguageId, text: &str) -> Vec<(u32, u32, SyntaxHighli
 pub struct Highlights {
     pub version: u64,
     pub lines: Vec<Vec<Span>>,
+    /// Markdown only: bold, italic… text as (line, start, end, flags), by line, and fenced code
+    /// that gets its colours when it is on screen (`viewers::markdown::source`).
+    pub fonts: Vec<(u32, u32, u32, u8)>,
+    pub fences: Vec<crate::win::viewers::markdown::source::Fence>,
 }
 
 impl Highlights {
     pub fn compute(lang: &LanguageId, rope: &Rope, version: u64) -> Self {
+        if lang.0 == "markdown" {
+            return crate::win::viewers::markdown::source::highlight(rope, version);
+        }
         let text = rope.to_string();
         let mut lines: Vec<Vec<Span>> = vec![Vec::new(); rope.len_lines()];
         if let Some(h) = languages().syntax.highlights(lang, &text) {
@@ -90,7 +97,7 @@ impl Highlights {
                 }
             }
         }
-        Self { version, lines }
+        Self { version, lines, ..Default::default() }
     }
 }
 

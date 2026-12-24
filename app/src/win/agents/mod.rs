@@ -2000,22 +2000,7 @@ fn text_origin(e: &AgentEntry, r: R, lw: f32, expanded: bool) -> Option<(f32, f3
 /// Code blocks that name their language get its colours.
 fn highlight(r: &mut md::Rendered) {
     for b in r.blocks.iter_mut().filter(|b| b.kind == md::Kind::Code && !b.marker.is_empty() && b.text.len() < 20_000) {
-        let ext = match b.marker.to_ascii_lowercase().as_str() {
-            "python" | "python3" => "py".to_string(),
-            "javascript" => "js".into(),
-            "typescript" => "ts".into(),
-            "rust" => "rs".into(),
-            "bash" | "shell" | "console" | "zsh" => "sh".into(),
-            "powershell" => "ps1".into(),
-            "csharp" | "c#" => "cs".into(),
-            "c++" => "cpp".into(),
-            "kotlin" => "kt".into(),
-            "ruby" => "rb".into(),
-            "markdown" => "md".into(),
-            "golang" => "go".into(),
-            other => other.to_string(),
-        };
-        let lang = crate::model::highlight::languages().detect(std::path::Path::new(&format!("x.{ext}")), None);
+        let Some(lang) = crate::win::viewers::markdown::source::language(&b.marker) else { continue };
         b.syntax = crate::model::highlight::utf16_spans(&lang, &b.text);
     }
 }
