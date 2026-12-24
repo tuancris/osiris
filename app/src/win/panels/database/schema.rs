@@ -97,7 +97,7 @@ impl Dialog for Diagram {
                     path: "schema.sql".into(),
                     left: DiffSide { title: self.left.clone(), text: snapshot(&first) },
                     right: DiffSide { title: self.right.clone().unwrap_or_default(), text: snapshot(&second) },
-                    right_editable: false,
+                    right_editable: false, revs: Default::default(),
                 };
                 open_diff(a, DiffSet { title: "Compare Schemas".into(), files: vec![file], selected: 0 });
             }

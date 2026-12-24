@@ -2,12 +2,12 @@
 //! the date and author of every line left of the line numbers, a card with the commit on hover,
 //! and the last change of the caret's line after its text.
 
-use super::{git, log::LogView, ops, repo};
+use super::{git, log::LogView, ops, repo, revisions};
 use crate::icons;
 use crate::win::{
     actions::gaps::set_global,
     app::{App, Hit, OpenDoc, Tool},
-    diff::{DiffRequest, DiffSet, DiffSide, open_diff_at},
+    diff::{DiffRequest, DiffSet, DiffSide, Rev, open_over},
     gfx::{Align, Font, Gfx, R},
     hover::MouseHover,
     menu::{Action, MenuItem},
@@ -49,11 +49,14 @@ const NAMES: [&str; 4] = ["Initials", "Last Name", "First Name", "Full Name"];
 const COLORS: [&str; 3] = ["Author", "Order", "Hide"];
 
 // Ids of the annotations menu (`Action::Blame`).
-const CLOSE: u32 = 0;
+pub const CLOSE: u32 = 0;
 const SHOW_DIFF: u32 = 1;
 const COPY: u32 = 2;
-const IN_LOG: u32 = 3;
+pub const IN_LOG: u32 = 3;
 const IGNORE: u32 = 4;
+const AT_REVISION: u32 = 5;
+const REVISION: u32 = 6;
+const PREVIOUS: u32 = 7;
 const COLUMN: u32 = 10;
 const COLOR: u32 = 20;
 const NAME: u32 = 30;
@@ -131,7 +134,7 @@ impl Blame {
     }
 
     /// Moves the rows along with an edit until the text is blamed again.
-    fn follow(&mut self, now: &Rope, version: u64) {
+    pub fn follow(&mut self, now: &Rope, version: u64) {
         if self.version == version {
             return;
         }
@@ -151,7 +154,7 @@ impl Blame {
         self.commits.get(i as usize).map(|c| Commit { line: origin, ..c.clone() })
     }
 
-    fn arrange(&mut self, gfx: &Gfx, dark: bool) {
+    pub fn arrange(&mut self, gfx: &Gfx, dark: bool) {
         let key = (dark, columns(), names(), colors());
         if self.look.key == Some(key) {
             return;
@@ -168,7 +171,7 @@ impl Blame {
         self.look = Look { key: Some(key), labels, tints: tints(&self.commits, colors(), dark), widths };
     }
 
-    fn width(&self) -> f32 {
+    pub fn width(&self) -> f32 {
         let shown = self.look.widths.iter().filter(|w| **w > 0.0);
         let n = shown.clone().count();
         if n == 0 { 12.0 } else { shown.sum::<f32>() + (n - 1) as f32 * 4.0 + 13.0 }
@@ -325,14 +328,20 @@ pub fn stale() {
     GEN.with(|g| g.set(g.get() + 1));
 }
 
-/// The blame of `text` and the last commit of the file.
-fn blame_now(path: &Path, text: &str) -> Result<(Vec<BlameLine>, Option<String>), String> {
+/// Changes whenever loaded blames are out of date.
+pub fn generation() -> u64 {
+    GEN.with(Cell::get)
+}
+
+/// The blame of `text`, the file at `rev` (or the working copy), and its last commit there.
+fn blame_now(path: &Path, text: &str, rev: Option<&str>) -> Result<(Vec<BlameLine>, Option<String>), String> {
     let e = |e: ide_core::IdeError| e.to_string();
-    let dir = path.parent().ok_or("No folder")?;
+    // The folder of an old name may be gone.
+    let dir = path.ancestors().skip(1).find(|d| d.is_dir()).ok_or("No folder")?;
     let repo = ide_vcs::Repo::discover(dir).map_err(e)?.ok_or("The file is not in a Git repository")?;
-    let lines = repo.blame_with_options(path, Some(text), None, encoding_rs::UTF_8.into(), OPTIONS.lock().unwrap().0).map_err(e)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let current = git::git(dir, &["log", "-1", "--format=%H", "--", &format!("./{name}")]).ok().map(|s| s.trim().to_owned());
+    let lines = repo.blame_with_options(path, Some(text), rev, encoding_rs::UTF_8.into(), OPTIONS.lock().unwrap().0).map_err(e)?;
+    let name = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    let current = git::git(dir, &["log", "-1", "--format=%H", rev.unwrap_or("HEAD"), "--", &format!("./{name}")]).ok().map(|s| s.trim().to_owned());
     Ok((lines, current.filter(|s| !s.is_empty())))
 }
 
@@ -391,7 +400,7 @@ fn load(a: &mut App, path: PathBuf, show: bool) {
     let (p, t) = (path.clone(), text.clone());
     // Freed even when the project closes before the answer.
     let project = a.project.clone();
-    ops::run_always(a, move || blame_now(&p, &t.to_string()), move |a, r| {
+    ops::run_always(a, move || blame_now(&p, &t.to_string(), None), move |a, r| {
         BUSY.with(|b| b.set(false));
         if a.project != project {
             return;
@@ -429,6 +438,24 @@ fn load(a: &mut App, path: PathBuf, show: bool) {
                 d.blame = Some(Box::new(b));
             }
         }
+    });
+}
+
+/// The blame of `text`, which is `rev`, for a diff or a lookup.
+pub fn load_rev(a: &App, rev: Rev, text: Rope, version: u64, done: impl FnOnce(&mut App, Result<Blame, String>) + 'static) {
+    OPTIONS.lock().unwrap().0 = crate::state::options().vcs.git.annotate;
+    let (p, t) = (rev.path.clone(), text.clone());
+    ops::run(a, move || blame_now(&p, &t.to_string(), rev.id.as_deref()), move |a, r| {
+        let r = match r {
+            Ok((lines, _)) if lines.iter().all(|l| l.commit.bytes().all(|b| b == b'0')) => Err("The file has no committed history in Git.".into()),
+            Ok((lines, current)) => {
+                let mut b = Blame::new(lines, &rev.path, text, version);
+                (b.shown, b.current) = (true, current);
+                Ok(b)
+            }
+            Err(e) => Err(e),
+        };
+        done(a, r)
     });
 }
 
@@ -522,18 +549,29 @@ pub fn press(a: &mut App, x: f32, y: f32) -> bool {
 pub fn context(a: &mut App, x: f32, y: f32) -> bool {
     let Some(line) = line_at(a, x, y) else { return false };
     let c = a.doc().and_then(|d| d.blame.as_ref()?.commit(line));
-    let m = |label: &str, id: u32| MenuItem::new(label, Action::Blame(id));
+    let v = menu(c.is_some(), Action::Blame);
+    MENU.with(|s| *s.borrow_mut() = c);
+    a.mouse_hover = None;
+    a.open_menu(v, x, y);
+    true
+}
+
+/// The menu of the annotations, on a committed line or beside them.
+pub fn menu(commit: bool, make: impl Fn(u32) -> Action) -> Vec<MenuItem> {
+    let m = |label: &str, id: u32| MenuItem::new(label, make(id));
     let mut v = vec![m("Close Annotations", CLOSE)];
-    if c.is_some() {
+    if commit {
         v.extend([
             m("Show Diff", SHOW_DIFF).icon(icons::DIFF),
             m("Copy Revision Number", COPY).icon(icons::COPY),
             MenuItem::sep(),
+            m("Annotate at Revision…", AT_REVISION),
+            m("Annotate Revision", REVISION),
+            m("Annotate Previous Revision", PREVIOUS),
             m("Show Commit in Git Log", IN_LOG),
             m("Ignore This Commit", IGNORE),
         ]);
     }
-    MENU.with(|s| *s.borrow_mut() = c);
     let bits = columns();
     let pick = |labels: &[&str], base: u32, now: u32| labels.iter().enumerate().map(|(i, l)| m(l, base + i as u32).checked(i as u32 == now)).collect::<Vec<_>>();
     // Date first, as in IDEA; the last visible column stays.
@@ -548,18 +586,35 @@ pub fn context(a: &mut App, x: f32, y: f32) -> bool {
         m("Detect Movements Across Files", MOVE_ACROSS).checked(g.movement == Movement::AcrossFiles),
     ]);
     v.push(MenuItem::sub("Options", options));
-    a.mouse_hover = None;
-    a.open_menu(v, x, y);
-    true
+    v
 }
 
 pub fn action(a: &mut App, id: u32) {
+    if id == CLOSE {
+        if let Some(b) = a.doc_mut().and_then(|d| d.blame.as_mut()) {
+            b.shown = false;
+        }
+        return;
+    }
     let c = MENU.with(|s| s.borrow().clone());
+    if let Some(path) = a.doc().and_then(|d| d.doc.path.clone()) {
+        run(a, id, c, &path);
+    }
+}
+
+/// Runs a menu entry for a line of `path` that `c` changed.
+pub fn run(a: &mut App, id: u32, c: Option<Commit>, path: &Path) {
     let set = |k: &str, v: u32| crate::state::set(k, &v.to_string());
     match id {
-        CLOSE => {
-            if let Some(b) = a.doc_mut().and_then(|d| d.blame.as_mut()) {
-                b.shown = false;
+        AT_REVISION => revisions::choose(a, path, true),
+        REVISION => {
+            if let Some(c) = c {
+                revisions::with_worktree(a, path, Rev { id: Some(c.id), path: c.file }, true, Some(c.line as usize));
+            }
+        }
+        PREVIOUS => {
+            if let Some(c) = c {
+                revisions::previous(a, &c.file, &c.id, c.line as usize);
             }
         }
         SHOW_DIFF => {
@@ -579,7 +634,7 @@ pub fn action(a: &mut App, id: u32) {
             }
         }
         IGNORE => {
-            let Some((c, dir)) = c.zip(a.doc().and_then(|d| d.doc.path.as_ref()?.parent().map(Path::to_path_buf))) else { return };
+            let Some((c, dir)) = c.zip(path.ancestors().skip(1).find(|d| d.is_dir()).map(Path::to_path_buf)) else { return };
             let work = move || {
                 let repo = ide_vcs::Repo::discover(&dir).map_err(|e| e.to_string())?.ok_or("No Git repository")?;
                 repo.ignore_blame_revision(&c.id).map_err(|e| e.to_string())
@@ -624,7 +679,7 @@ pub fn locate(a: &App, path: &Path) -> Option<(PathBuf, String)> {
     Some((root, rel))
 }
 
-fn show_commit(a: &mut App, c: &Commit) {
+pub fn show_commit(a: &mut App, c: &Commit) {
     a.mouse_hover = None;
     let Some((root, rel)) = locate(a, &c.file) else { return a.flash("The file is not in a Git repository") };
     let id = c.id.clone();
@@ -653,10 +708,11 @@ fn show_diff(a: &mut App, c: Commit) {
         let mut side = || super::cmds::text_of(b.next().flatten()).ok_or_else(|| "The file is binary".to_string());
         let short: String = c.id.chars().take(8).collect();
         let (left, right) = (DiffSide { title: format!("{short}^"), text: side()? }, DiffSide { title: short, text: side()? });
-        Ok(DiffRequest { path: c.file, left, right, right_editable: false })
+        let revs = [Rev::at(&format!("{}^", c.id), &c.file), Rev::at(&c.id, &c.file)];
+        Ok(DiffRequest { path: c.file, left, right, right_editable: false, revs })
     };
     ops::run(a, work, move |a, r: git::Res<DiffRequest>| match r {
-        Ok(f) => open_diff_at(a, DiffSet { title: "Diff".into(), files: vec![f], selected: 0 }, Some(line)),
+        Ok(f) => open_over(a, DiffSet { title: "Diff".into(), files: vec![f], selected: 0 }, Some((1, line)), false),
         Err(e) => a.notice("Cannot compare", e, 2, vec![]),
     });
 }

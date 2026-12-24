@@ -9,7 +9,7 @@ use super::{forms, ic};
 use crate::icons;
 use crate::win::{
     app::{App, Tool},
-    diff::{DiffRequest, DiffSet, DiffSide, open_diff},
+    diff::{DiffRequest, DiffSet, DiffSide, Rev, open_diff},
     menu::{Action, MenuItem},
 };
 use std::path::{Path, PathBuf};
@@ -241,6 +241,21 @@ fn diff_worktree(a: &mut App, root: PathBuf, r: Ref) {
     });
 }
 
+/// Compare with Branch…: the files (or those changed below the folders) against `rev`.
+pub fn compare_paths(a: &mut App, root: PathBuf, rev: String, paths: Vec<PathBuf>) {
+    a.save_all();
+    a.flash("Comparing…");
+    let name = rev.clone();
+    ops::run(a, move || worktree_diff(&root, &rev, &rev, &paths), move |a, res: Res<Vec<DiffRequest>>| {
+        a.status = None;
+        match res {
+            Err(e) => a.notice("Cannot compare", e, 2, vec![]),
+            Ok(files) if files.is_empty() => a.notice("No differences", format!("The selected files are the same as in {name}."), 0, vec![]),
+            Ok(files) => open_diff(a, DiffSet { title: format!("{name} — Working Tree"), files, selected: 0 }),
+        }
+    });
+}
+
 /// Show Diff: the files (or those changed below the folders) against HEAD, at `line` of the first.
 pub fn diff_head(a: &mut App, paths: Vec<PathBuf>, line: Option<usize>) {
     a.save_all();
@@ -291,7 +306,7 @@ fn worktree_diff(root: &Path, rev: &str, name: &str, paths: &[PathBuf]) -> Res<V
         .zip(old)
         .filter_map(|(f, o)| {
             let right = text_of(std::fs::read(root.join(f)).ok())?;
-            Some(DiffRequest { path: root.join(f), left: DiffSide { title: name.into(), text: text_of(o)? }, right: DiffSide { title: "Your version".into(), text: right }, right_editable: true })
+            Some(DiffRequest { path: root.join(f), left: DiffSide { title: name.into(), text: text_of(o)? }, right: DiffSide { title: "Your version".into(), text: right }, right_editable: true, revs: [Rev::at(rev, &root.join(f)), Rev::worktree(&root.join(f))] })
         })
         .collect())
 }

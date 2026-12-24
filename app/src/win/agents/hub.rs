@@ -718,6 +718,7 @@ impl Hub {
                         std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                     files.push(super::super::diff::DiffRequest {
                         right_editable: path.is_file(),
+                        revs: [None, super::super::diff::Rev::worktree(&path)],
                         path,
                         left: super::super::diff::DiffSide { title: "Before the task".into(), text: before.unwrap_or_default() },
                         right: super::super::diff::DiffSide { title: "Now".into(), text: now },

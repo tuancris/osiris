@@ -3,6 +3,15 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.20
+
+- **Annotate older revisions.** Right-click an annotation for **Annotate Revision**, **Annotate Previous Revision** and **Annotate at Revision…**. They open a diff with the annotations of the old version beside it, and you can go further back from there. Renamed files are followed.
+- Diffs of Git files can be annotated too: right-click either side.
+- **Compare with Revision…** picks a commit of the file from a searchable list with its message.
+- The **Git** submenu of the editor, its tabs and the project tree has the same commands, order and groups as IntelliJ IDEA. New there: Commit File…, Rollback…, Add to .gitignore, Compare with Branch…, Show Current Revision, and the push, pull, merge, branch, stash and GitHub commands.
+- **Add** in that menu no longer opens the terminal.
+- Rollback and Stash with the Commit window open no longer clear the commit message and the selected files.
+
 ## 0.2.19
 
 - **Settings > Languages & Frameworks > Language Servers** lists the servers and debuggers of each language: which one is in use, its version and where it is. Install, reinstall, **uninstall**, cancel a download, check for updates, pick one server or none, or choose your own executable. The page used to be a single line of text.

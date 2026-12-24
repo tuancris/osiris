@@ -373,9 +373,11 @@ impl App {
             i.children.insert(1,m("Show History for Selection",Action::Cmd("localHistory.showSelectionHistory")));i
         }));
         if let Some(mut git)=take(&mut files,"Git"){
-            git.children.push(MenuItem::sep());
-            git.children.push(m("Annotate with Git Blame",Action::Cmd("edit.blame")));
-            git.children.push(m("Resolve Conflicts…",Action::Cmd("edit.resolve")));
+            // On when shown, so the entry of the editor closes them too.
+            for i in &mut git.children{if i.label=="Annotate with Git Blame"{i.action=Action::Cmd("edit.blame");}}
+            if let Some(at)=git.children.iter().position(|i|i.label=="Rollback…"){
+                git.children.insert(at,m("Show History for Selection",Action::Cmd("vcs.showHistoryForSelection")));
+            }
             items.push(git);
         }
         items.push(MenuItem::sep());
@@ -448,6 +450,7 @@ impl App {
         if self.menu.is_none() && self.dialog.is_some() && let Some(Hit::Dialog(id))=self.hit_at(x,y) {
             self.with_dialog(|d,a| {
                 if let Some(run)=d.as_any().downcast_mut::<super::runconfigs::RunConfigsDialog>() { run.text_menu(a,id,x,y); }
+                else { d.context(a,id,x,y); }
             });
             return;
         }
@@ -822,7 +825,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
             let Some(text)=super::sys::clipboard_get(a.hwnd)else{a.flash("No text on clipboard");return};
             let Some(d)=a.doc()else{return};
             let Some(path)=d.doc.path.clone()else{return};
-            let file=DiffRequest{path,left:DiffSide{title:"Clipboard".into(),text},right:DiffSide{title:"Editor".into(),text:d.doc.rope.to_string()},right_editable:true};
+            let file=DiffRequest{path,left:DiffSide{title:"Clipboard".into(),text},right:DiffSide{title:"Editor".into(),text:d.doc.rope.to_string()},right_editable:true,revs:[None,Rev::worktree(&d.doc.path.clone().unwrap_or_default())]};
             open_diff(a,DiffSet{title:"Compare with Clipboard".into(),files:vec![file],selected:0});
         });}
         "update.install" => {

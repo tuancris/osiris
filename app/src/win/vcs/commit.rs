@@ -9,7 +9,7 @@ use super::{ic, pal};
 use crate::icons::{self, Icon};
 use crate::win::{
     app::{App, Focus, Hit},
-    diff::{DiffRequest, DiffSet, DiffSide, open_diff},
+    diff::{DiffRequest, DiffSet, DiffSide, Rev, open_diff},
     gfx::{Align, Font, R},
     input::Mods,
     menu::{Action, MenuItem},
@@ -130,6 +130,8 @@ enum Drag {
 pub struct CommitView {
     stash_tab: bool,
     project: Option<PathBuf>,
+    /// Files a menu wants committed, or rolled back, once the status is known.
+    wanted: Option<(bool, Vec<PathBuf>)>,
     pub repos: Vec<RepoState>,
     pub changes: Vec<Change>,
     loaded: bool,
@@ -194,6 +196,7 @@ pub fn create() -> CommitView {
         repos: vec![],
         changes: vec![],
         loaded: false,
+        wanted: None,
         error: None,
         checks: HashMap::new(),
         tree: Tree::default(),
@@ -304,6 +307,7 @@ pub(super) fn change_diff(root: &Path, c: &Change, unsaved: Option<String>) -> R
         left: DiffSide { title: "HEAD".into(), text: left },
         right: DiffSide { title: "Your version".into(), text: right },
         right_editable: true,
+        revs: [Rev::at("HEAD", &root.join(&c.path)), Rev::worktree(&root.join(&c.path))],
     })
 }
 
@@ -496,6 +500,35 @@ impl CommitView {
         }
         let items: Vec<(Change, String)> = files.iter().map(|&i| (self.changes[i].clone(), self.repos[self.changes[i].repo].info.prefix.clone())).collect();
         a.open_dialog(Box::new(RollbackDialog::new(items)));
+    }
+
+    /// Commit File… and Rollback… of a file menu, for files and folders.
+    pub fn for_files(&mut self, a: &mut App, rollback: bool, paths: Vec<PathBuf>) {
+        a.save_all();
+        self.wanted = Some((rollback, paths));
+        self.refresh(a);
+    }
+
+    fn take_files(&mut self, a: &mut App, rollback: bool, paths: &[PathBuf]) {
+        let own: Vec<usize> = (0..self.changes.len()).filter(|&i| paths.iter().any(|p| self.abs(&self.changes[i]).starts_with(p))).collect();
+        if rollback {
+            let files: Vec<(Change, String)> = own
+                .iter()
+                .map(|&i| &self.changes[i])
+                .filter(|c| matches!(c.group(), Some(Group::Changes | Group::Conflicts)))
+                .map(|c| (c.clone(), self.repos[c.repo].info.prefix.clone()))
+                .collect();
+            if files.is_empty() {
+                return a.notice("No changes to roll back", "", 0, vec![]);
+            }
+            return a.open_dialog(Box::new(RollbackDialog::new(files)));
+        }
+        if own.is_empty() {
+            return a.notice("No changes to commit", "The selected files have not changed.", 0, vec![]);
+        }
+        for i in 0..self.changes.len() {
+            self.checks.insert(self.changes[i].id(), if own.contains(&i) { Check::All } else { Check::None });
+        }
     }
 
     /// Called by the Rollback dialog.
@@ -957,7 +990,7 @@ impl CommitView {
                     path: root.join(&path),
                     left: DiffSide { title: "Base".into(), text: left },
                     right: DiffSide { title: format!("stash@{{{}}}", s.index), text: right },
-                    right_editable: false,
+                    right_editable: false, revs: Default::default(),
                 }],
                 selected: 0,
             }))
@@ -1876,6 +1909,9 @@ impl Panel for CommitView {
                             }
                             self.preview_text = None;
                             self.load_preview(a);
+                            if let Some((rollback, paths)) = self.wanted.take() {
+                                self.take_files(a, rollback, &paths);
+                            }
                         }
                     }
                 }

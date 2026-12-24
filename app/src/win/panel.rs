@@ -85,6 +85,8 @@ pub trait Dialog: Any {
     fn paint(&mut self, app: &mut App, body: R);
     fn click(&mut self, _app: &mut App, _id: u32, _x: f32, _y: f32, _clicks: u32) {}
     fn action(&mut self, _app: &mut App, _id: u32) {}
+    /// Right click on one of the dialog's hits (open a menu here).
+    fn context(&mut self, _app: &mut App, _id: u32, _x: f32, _y: f32) {}
     fn drag(&mut self, _app: &mut App, _x: f32, _y: f32) {}
     fn key(&mut self, _app: &mut App, _vk: u16, _m: &Mods) -> bool {
         false

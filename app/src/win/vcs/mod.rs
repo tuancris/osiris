@@ -12,6 +12,7 @@ mod irebase;
 pub(super) mod ops;
 pub(super) mod push;
 pub(super) mod repo;
+pub(super) mod revisions;
 mod commit;
 mod dialogs;
 pub(super) mod git;
@@ -20,8 +21,17 @@ mod tree;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use {commit::CommitView, tree::Check};
 
 use super::{panel::Panel, tools::Tool};
+
+/// Commit File… and Rollback… of a file menu; `v` is the Commit tool window.
+pub(super) fn commit_files(v: &mut dyn Panel, a: &mut super::app::App, rollback: bool, paths: Vec<std::path::PathBuf>) {
+    if let Some(v) = v.as_any().downcast_mut::<commit::CommitView>() {
+        v.for_files(a, rollback, paths);
+    }
+}
 
 pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
     match tool {

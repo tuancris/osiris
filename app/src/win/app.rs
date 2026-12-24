@@ -879,7 +879,8 @@ impl App {
         self.rehighlight();
         if !self.ide.lsp.is_empty() {self.lsp_sync();}
         self.lsp_saved();
-        if self.branch.is_some() && self.left_tool==Some(Tool::Commit){
+        // Not while the panel itself is saving: a second one would take its place.
+        if self.branch.is_some() && self.left_tool==Some(Tool::Commit) && self.panels.contains_key(&Tool::Commit){
             self.with_panel(Tool::Commit,|p,a|p.opened(a));
         }
     }

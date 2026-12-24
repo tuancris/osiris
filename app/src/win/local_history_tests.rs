@@ -1,7 +1,7 @@
 //! Annotations and Local History on real files and a real repository.
 
 use super::*;
-use crate::win::{app::{Focus, Tool}, gfx, vcs::{self, blame, log::LogView}};
+use crate::win::{app::{Focus, Tool}, gfx, menu::Action, vcs::{self, blame, log::LogView}};
 use windows::{
     Win32::{
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
@@ -347,5 +347,164 @@ fn git_history_of_a_selection() {
         shot(a, "git-selection-history.png");
         history(a, |h, a| h.select(a, h.rows.iter().position(|r| three.starts_with(&r.cells[0]) && !r.cells[0].is_empty()).unwrap(), &Mods { ctrl: false, shift: false, alt: false }));
         assert_eq!(sides(a), ("        return True\n".into(), "        return self.check()\n".into()));
+    });
+}
+
+// ------------------------------------------------------------------ revisions
+
+fn viewer<T>(a: &mut App, f: impl FnOnce(&mut Viewer) -> T) -> Option<T> {
+    a.with_dialog(|d, _| d.as_any().downcast_mut::<Viewer>().map(f)).flatten()
+}
+
+/// Waits for a diff with annotations whose left title is `rev`.
+fn annotated(a: &mut App, rev: &str) {
+    wait(a, "annotated diff", |a| viewer(a, |v| v.labels()[0] == rev[..8] && v.panes[0].blame.is_some()) == Some(true));
+    a.paint();
+}
+
+/// Picks an entry of the open menu.
+fn pick(a: &mut App, label: &str) {
+    let items = std::mem::take(&mut a.menu.as_mut().expect("menu").items);
+    a.menu = None;
+    let i = items.iter().find(|i| i.label == label).unwrap_or_else(|| panic!("no {label}"));
+    match i.action.clone() {
+        Action::Blame(id) => blame::action(a, id),
+        Action::Dialog(id) => {
+            a.with_dialog(|d, a| d.action(a, id));
+        }
+        _ => panic!("{label}"),
+    }
+}
+
+/// Right click on the annotation of a left line.
+fn left_menu(a: &mut App, line: usize) {
+    a.paint();
+    let id = viewer(a, |v| v.panes[0].blame_hit).unwrap() + line as u32;
+    let r = a.hit_rect(Hit::Dialog(id));
+    assert!(r.w > 40.0, "no annotation on line {line}");
+    a.on_right_click(r.x + 5.0, r.y + 5.0);
+}
+
+#[test]
+fn annotations_of_older_revisions() {
+    let (_t, d, [one, two, three]) = project();
+    with(|a| {
+        enter(a, &d);
+        a.open_file(&d.join("order.py"));
+        a.paint();
+        blame::toggle(a);
+        wait(a, "annotations", |a| shown(a));
+        a.paint();
+        // The line the third commit changed, before that commit.
+        assert!(blame::context(a, a.editor_rect.x + 20.0, row_y(a, 4)));
+        let labels: Vec<_> = a.menu.as_ref().unwrap().items.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, ["Close Annotations", "Show Diff", "Copy Revision Number", "", "Annotate at Revision…", "Annotate Revision", "Annotate Previous Revision", "Show Commit in Git Log", "Ignore This Commit", "Options"]);
+        pick(a, "Annotate Previous Revision");
+        annotated(a, &two);
+        let (text, by, title) = viewer(a, |v| (v.panes[0].doc.rope.to_string(), v.panes[0].blame.as_ref().unwrap().commit(4).unwrap(), v.labels()[1].clone())).unwrap();
+        assert_eq!((text.as_str(), by.id.as_str(), title.as_str()), (FIRST, one.as_str(), &three[..8]));
+        shot(a, "annotate-previous.png");
+        // From there to the first version, over this diff; its lines have nothing before them.
+        left_menu(a, 4);
+        shot(a, "annotate-previous-menu.png");
+        pick(a, "Annotate Revision");
+        annotated(a, &one);
+        assert_eq!(a.dialog_stack.len(), 1);
+        assert_eq!(viewer(a, |v| v.set.files[0].revs[0].clone()).unwrap().unwrap().path, d.join("old.py"));
+        shot(a, "annotate-revision.png");
+        left_menu(a, 0);
+        pick(a, "Annotate Previous Revision");
+        wait(a, "notice", |a| a.notices.iter().any(|n| n.title == "No Previous Revision"));
+        // Closing it goes back; annotations close and open again from the text.
+        a.close_dialog();
+        a.paint();
+        assert_eq!(viewer(a, |v| v.labels()[0].clone()).unwrap(), &two[..8]);
+        left_menu(a, 0);
+        pick(a, "Close Annotations");
+        assert!(viewer(a, |v| v.panes[0].blame.is_none()).unwrap());
+        a.paint();
+        let r = viewer(a, |v| v.panes[0].text_r).unwrap();
+        a.on_right_click(r.x + 50.0, r.y + 30.0);
+        pick(a, "Annotate with Git Blame");
+        annotated(a, &two);
+        // The log takes over from the diff.
+        left_menu(a, 0);
+        pick(a, "Show Commit in Git Log");
+        assert!(a.dialog.is_none() && a.dialog_stack.is_empty());
+        wait(a, "log", |a| log(a).0.as_ref() == Some(&one));
+        // Before a rename the file has its old name.
+        vcs::revisions::previous(a, &d.join("order.py"), &two, 0);
+        annotated(a, &one);
+        assert_eq!(viewer(a, |v| v.set.files[0].revs[0].clone()).unwrap().unwrap().path, d.join("old.py"));
+        a.close_dialog();
+        vcs::revisions::current(a, &d.join("order.py"));
+        wait(a, "current revision", |a| log(a).0.is_some());
+    });
+}
+
+#[test]
+fn revision_chooser_compares_and_annotates() {
+    let (_t, d, [one, two, _]) = project();
+    with(|a| {
+        enter(a, &d);
+        a.open_file(&d.join("order.py"));
+        let rows = |a: &App| a.hits.iter().filter(|h| matches!(h.1, Hit::Dialog(100..=199))).count();
+        vcs::revisions::choose(a, &d.join("order.py"), false);
+        wait(a, "revisions", |a| rows(a) == 3);
+        shot(a, "revision-chooser.png");
+        for c in "rename".chars() {
+            a.on_char(c);
+        }
+        a.paint();
+        assert_eq!(rows(a), 1);
+        a.on_key(VK_RETURN.0);
+        wait(a, "comparison", |a| viewer(a, |v| v.labels()) == Some([two[..8].to_string(), "Your version".into()]));
+        assert!(viewer(a, |v| v.panes[0].blame.is_none() && v.panes[1].editable).unwrap());
+        a.close_dialog();
+        vcs::revisions::choose(a, &d.join("order.py"), true);
+        wait(a, "revisions", |a| rows(a) == 3);
+        a.on_key(VK_UP.0);
+        a.on_key(VK_RETURN.0);
+        annotated(a, &one);
+        a.close_dialog();
+    });
+}
+
+#[test]
+fn git_submenu_commits_rolls_back_and_ignores() {
+    let (_t, d, _) = project();
+    std::fs::write(d.join("a.txt"), "b\n").unwrap();
+    std::fs::write(d.join("order.py"), "x = 1\n").unwrap();
+    std::fs::write(d.join("notes.log"), "n\n").unwrap();
+    with(|a| {
+        enter(a, &d);
+        a.open_file(&d.join("order.py"));
+        let menu = a.editor_context_menu().into_iter().find(|i| i.label == "Git").unwrap().children;
+        let labels: Vec<_> = menu.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+        // OpenIDEA's `editorGitMenu.spec.ts`.
+        assert_eq!(labels, ["Commit File…", "Add", "Add to .gitignore", "Annotate with Git Blame", "Show Diff", "Compare with Branch…", "Compare with Revision…", "Show History", "Show Current Revision", "Show History for Selection", "Rollback…", "Push…", "Pull…", "Fetch", "Merge…", "Rebase…", "Branches…", "New Branch…", "New Tag…", "Reset HEAD…", "Stash Changes…", "Unstash Changes…", "GitHub", "Manage Remotes…", "Get from Version Control…"]);
+        assert_eq!(menu.iter().filter(|i| i.separator).count(), 6);
+        a.open_menu(menu, 300.0, 40.0);
+        shot(a, "git-submenu.png");
+        a.menu = None;
+        a.project_command("project.commit", d.join("order.py"));
+        wait(a, "commit files", |a| a.panel::<vcs::CommitView, _>(Tool::Commit, |v, _| v.changes.len() == 3 && v.checks.len() == 3).unwrap());
+        let on = a.panel::<vcs::CommitView, _>(Tool::Commit, |v, _| v.checks.iter().filter(|c| *c.1 != vcs::Check::None).map(|c| c.0.clone()).collect::<Vec<_>>()).unwrap();
+        assert!(on.len() == 1 && on[0].ends_with("order.py"), "{on:?}");
+        shot(a, "commit-file.png");
+        // Saving from within the panel must not replace it.
+        a.panel::<vcs::CommitView, _>(Tool::Commit, |v, a| { a.save_all(); assert_eq!(v.checks.len(), 3) });
+        assert_eq!(a.panel::<vcs::CommitView, _>(Tool::Commit, |v, _| v.checks.len()), Some(3));
+        a.project_command("project.rollback", d.join("a.txt"));
+        wait(a, "rollback", |a| a.dialog.is_some());
+        shot(a, "rollback-file.png");
+        a.on_key(VK_RETURN.0);
+        wait(a, "file back", |_| std::fs::read_to_string(d.join("a.txt")).unwrap() == "a\n");
+        assert_eq!(std::fs::read_to_string(d.join("order.py")).unwrap(), "x = 1\n");
+        a.project_command("project.ignore", d.join("notes.log"));
+        wait(a, ".gitignore", |a| a.doc().is_some_and(|x| x.doc.path == Some(d.join(".gitignore"))));
+        assert!(git(&d, &["status", "--porcelain"]).lines().all(|l| !l.contains("notes.log")));
+        a.project_command("project.stage", d.join("order.py"));
+        wait(a, "added", |_| git(&d, &["diff", "--cached", "--name-only"]) == "order.py");
     });
 }

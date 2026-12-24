@@ -179,7 +179,7 @@ fn diff_viewer_steps_folds_and_edits() {
     let (old, new) = sample();
     std::fs::write(&path, new.replace('\n', "\r\n")).unwrap();
     with(|a| {
-        let f = DiffRequest { path: path.clone(), left: DiffSide { title: "HEAD".into(), text: old.clone() }, right: DiffSide { title: "Your version".into(), text: new.clone() }, right_editable: true };
+        let f = DiffRequest { path: path.clone(), left: DiffSide { title: "HEAD".into(), text: old.clone() }, right: DiffSide { title: "Your version".into(), text: new.clone() }, right_editable: true, revs: Default::default() };
         open_diff(a, DiffSet { title: "Diff".into(), files: vec![f], selected: 0 });
         shot(a, "diff-side.png");
         let (n, folded) = viewer(a, |v, _| (v.chunks.len(), v.panes[0].rows.iter().any(|r| r.is_err())));
@@ -212,7 +212,7 @@ fn diff_viewer_steps_folds_and_edits() {
         assert!(a.dialog.is_none());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), new.replace("12.5", "10").replace('\n', "\r\n"));
         // The unified viewer: both texts in one pane, with its own selection.
-        let f = DiffRequest { path: path.clone(), left: DiffSide { title: "HEAD".into(), text: old }, right: DiffSide { title: "Your version".into(), text: new }, right_editable: false };
+        let f = DiffRequest { path: path.clone(), left: DiffSide { title: "HEAD".into(), text: old }, right: DiffSide { title: "Your version".into(), text: new }, right_editable: false, revs: Default::default() };
         open_diff(a, DiffSet { title: "Diff".into(), files: vec![f.clone(), f], selected: 0 });
         a.with_dialog(|d, a| d.click(a, 9, 0., 0., 1));
         shot(a, "diff-unified.png");
@@ -234,7 +234,7 @@ fn diff_viewer_mouse() {
     let new = old.replace("value_150 = 150\n", "value_150 = 150  # changed\nextra = 1\n");
     std::fs::write(&path, &new).unwrap();
     with(|a| {
-        let f = DiffRequest { path, left: DiffSide { title: "Old".into(), text: old }, right: DiffSide { title: "New".into(), text: new }, right_editable: false };
+        let f = DiffRequest { path, left: DiffSide { title: "Old".into(), text: old }, right: DiffSide { title: "New".into(), text: new }, right_editable: false, revs: Default::default() };
         open_diff(a, DiffSet { title: "Diff".into(), files: vec![f], selected: 0 });
         a.with_dialog(|d, a| d.click(a, 12, 0., 0., 1));
         a.paint();

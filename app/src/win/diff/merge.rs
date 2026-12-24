@@ -921,7 +921,7 @@ impl Dialog for Merge {
             3 => DiffSide { title: "Base".into(), text: self.base.clone() },
             i => DiffSide { title: TITLES[i].into(), text: self.panes[i].doc.rope.to_string() },
         };
-        let f = DiffRequest { path: self.path.clone(), left: side(l), right: side(r), right_editable: false };
+        let f = DiffRequest { path: self.path.clone(), left: side(l), right: side(r), right_editable: false, revs: Default::default() };
         if let Some(v) = super::view::Viewer::new(app, DiffSet { title: "Compare Contents".into(), files: vec![f], selected: 0 }, false) {
             app.open_child_dialog(Box::new(v));
         }

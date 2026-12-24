@@ -10,7 +10,7 @@ use super::repo;
 use crate::icons;
 use crate::win::{
     app::{App, Hit},
-    diff::{DiffRequest, DiffSet, DiffSide, open_diff},
+    diff::{DiffRequest, DiffSet, DiffSide, Rev, open_diff},
     gfx::{Align, Font, R},
     input::{Mods, mods},
     menu::{Action, MenuItem},
@@ -435,7 +435,7 @@ pub fn range_diff(root: &Path, old: &str, new: &str, files: &[(char, String)]) -
     for (_, p) in files {
         let (l, r) = (b.next().flatten(), b.next().flatten());
         if let (Some(l), Some(r)) = (text_of(l), text_of(r)) {
-            v.push((p.clone(), DiffRequest { path: root.join(p), left: DiffSide { title: short(old), text: l }, right: DiffSide { title: short(new), text: r }, right_editable: false }));
+            v.push((p.clone(), DiffRequest { path: root.join(p), left: DiffSide { title: short(old), text: l }, right: DiffSide { title: short(new), text: r }, right_editable: false, revs: [Rev::at(old, &root.join(p)), Rev::at(new, &root.join(p))] }));
         }
     }
     Ok(v)

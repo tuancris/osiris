@@ -1,7 +1,7 @@
 use super::super::{
     agents,
     diff::{self, DiffRequest, DiffSet, DiffSide},
-    refactor, sys,
+    refactor, sys, vcs,
 };
 use super::*;
 use std::{collections::BTreeMap, fs, io, sync::mpsc::Receiver};
@@ -221,25 +221,7 @@ impl App {
                 vec![item("Show History", "project.history"), item("Put Label…", "project.label")],
             ));
         }
-        v.push(
-            sub(
-                "Git",
-                vec![
-                    item("Add", "project.stage"),
-                    item("Unstage", "project.unstage"),
-                    item("Show Diff", "project.diff"),
-                    item("Show Staged Changes", "project.cached"),
-                    item("Show Unstaged Changes", "project.worktree"),
-                    item("Show Changes by Commit", "project.patches"),
-                    item("Show History", "project.log").enabled(one),
-                    item("Annotate", "project.blame").enabled(one && files),
-                    sep(),
-                    m("Commit…", Action::Tool(Tool::Commit)),
-                    m("Branches…", Action::Cmd("git.branches")),
-                ],
-            )
-            .icon(icons::BRANCH),
-        );
+        v.push(sub("Git", self.git_items(path, &paths, files)).icon(icons::BRANCH));
         v.push(item("Reload from Disk", "project.reload").icon(icons::REFRESH).key("Ctrl+Alt+Y"));
         if one || paths.len() == 2 && (dirs || files) {
             v.extend([
@@ -284,6 +266,66 @@ impl App {
                     .collect(),
             ));
         }
+        v
+    }
+
+    /// Git ›, shared by the project view, the editor and its tabs, in OpenIDEA's groups.
+    fn git_items(&self, path: &Path, paths: &[PathBuf], files: bool) -> Vec<MenuItem> {
+        let one = paths.len() == 1;
+        let file = one && files;
+        let root = self.project.as_ref().is_some_and(|r| paths.contains(r));
+        let item = |label: &str, c| m(label, Action::PathCmd(c, path.into()));
+        let mut v = vec![
+            item(if file { "Commit File…" } else { "Commit…" }, "project.commit").key("Ctrl+K"),
+            item("Add", "project.stage").key("Ctrl+Alt+A"),
+        ];
+        if !root {
+            v.push(MenuItem::sub("Add to .gitignore", vec![item(".gitignore", "project.ignore"), item(".git/info/exclude", "project.exclude")]));
+        }
+        v.push(MenuItem::sep());
+        if file {
+            v.push(item("Annotate with Git Blame", "project.blame"));
+        }
+        v.push(item("Show Diff", "project.diff").icon(DIFF));
+        v.push(item("Compare with Branch…", "project.compareBranch"));
+        if file {
+            v.push(item("Compare with Revision…", "project.compareRevision"));
+        }
+        v.push(item("Show History", "project.log").enabled(one));
+        if file {
+            v.push(item("Show Current Revision", "project.currentRevision"));
+        }
+        v.extend([item("Rollback…", "project.rollback").key("Ctrl+Alt+Z"), MenuItem::sep()]);
+        v.extend(self.items(&[
+            ("vcs.push", "Push…"),
+            ("vcs.pull", "Pull…"),
+            ("vcs.fetch", "Fetch"),
+            ("", ""),
+            ("vcs.merge", "Merge…"),
+            ("vcs.rebase", "Rebase…"),
+            ("", ""),
+            ("vcs.branches", "Branches…"),
+            ("vcs.newBranch", "New Branch…"),
+            ("vcs.newTag", "New Tag…"),
+            ("vcs.resetHead", "Reset HEAD…"),
+            ("", ""),
+            ("vcs.stash", "Stash Changes…"),
+            ("vcs.unstash", "Unstash Changes…"),
+            ("", ""),
+        ]));
+        v.push(MenuItem::sub(
+            "GitHub",
+            self.items(&[
+                ("github.pullRequests", "View Pull Requests"),
+                ("github.createPullRequest", "Create Pull Request…"),
+                ("github.checkoutPullRequest", "Checkout Pull Request…"),
+                ("github.openInBrowser", "Open on GitHub"),
+                ("github.createGist", "Create Gist…"),
+                ("github.shareProject", "Share Project on GitHub"),
+                ("github.actions.show", "GitHub Actions"),
+            ]),
+        ));
+        v.extend(self.items(&[("vcs.manageRemotes", "Manage Remotes…"), ("vcs.clone", "Get from Version Control…")]));
         v
     }
 
@@ -484,36 +526,30 @@ impl App {
                 }
             }
             "project.diff" => super::super::vcs::cmds::diff_head(self, selected, None),
-            "project.cached" | "project.worktree" | "project.patches" | "project.stage" | "project.unstage" => {
-                if self.terminal.is_running() {
-                    self.flash("A terminal job is still running");
-                    return;
-                }
-                let cwd = if p.is_dir() { &p } else { p.parent().unwrap_or(&root) };
-                let base = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&root);
-                let mut args = vec!["--literal-pathspecs".to_string(), "-C".into(), base.display().to_string()];
-                args.extend(
-                    match c {
-                        "project.stage" => vec!["add"],
-                        "project.unstage" => vec!["restore", "--staged"],
-                        "project.cached"=>vec!["diff","--cached"],
-                        "project.worktree"=>vec!["diff"],
-                        "project.patches"=>vec!["log","-10","--stat","--oneline"],
-                        _ => vec!["log", "--oneline", "-100"],
-                    }
-                    .into_iter()
-                    .map(String::from),
-                );
-                args.push("--".into());
-                for path in selected {
-                    let Ok(rel) = path.strip_prefix(base) else {
-                        self.flash("Select paths in one repository");
-                        return;
-                    };
-                    args.push(if rel.as_os_str().is_empty() { ".".into() } else { rel.display().to_string() });
-                }
-                self.git_stream(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            "project.stage" => {
+                self.save_all();
+                let Some((root, _)) = vcs::blame::locate(self, &p) else { return self.flash("The file is not in a Git repository") };
+                let work = move || {
+                    let mut args = vec!["add".to_string(), "--".into()];
+                    args.extend(selected.iter().map(|p| p.to_string_lossy().into_owned()));
+                    vcs::ops::exec(&root, &args.iter().map(String::as_str).collect::<Vec<_>>())
+                };
+                vcs::ops::change(self, "Add", work, |a, r| match r {
+                    Ok(_) => a.flash("Added to Git"),
+                    Err(e) => vcs::ops::failed(a, "Add", &e),
+                });
             }
+            "project.commit" | "project.rollback" => {
+                let rollback = c == "project.rollback";
+                if !rollback && self.left_tool != Some(Tool::Commit) {
+                    self.show_tool(Tool::Commit);
+                }
+                self.with_panel(Tool::Commit, |v, a| vcs::commit_files(v, a, rollback, selected));
+            }
+            "project.ignore" | "project.exclude" => vcs::revisions::ignore(self, selected, c == "project.exclude"),
+            "project.compareBranch" => vcs::forms::compare_with(self, selected),
+            "project.compareRevision" => vcs::revisions::choose(self, &p, false),
+            "project.currentRevision" => vcs::revisions::current(self, &p),
             "project.build" => {
                 if self.terminal.is_running() {
                     self.flash("A terminal job is still running");
@@ -753,7 +789,7 @@ fn request(path: PathBuf, l: &str, a: String, r: &str, b: String) -> DiffRequest
         path,
         left: DiffSide { title: l.into(), text: a },
         right: DiffSide { title: r.into(), text: b },
-        right_editable: false,
+        right_editable: false, revs: Default::default(),
     }
 }
 fn compare(a: &Path, b: &Path) -> Result<Job, String> {

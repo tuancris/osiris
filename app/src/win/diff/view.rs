@@ -16,8 +16,10 @@ use crate::win::{
     input::{Mods, mods},
     menu::{Action, MenuItem},
     panel::Dialog,
+    vcs::blame::{self, Blame},
 };
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -64,7 +66,14 @@ const DIVIDER: u32 = 29;
 const M_POLICY: u32 = 100;
 const M_MODE: u32 = 110;
 const M_FILE: u32 = 1000;
+const M_BLAME: u32 = 200;
+const M_ANNOTATE: u32 = 300;
+const M_COPY: u32 = 310;
+const M_SOURCE: u32 = 311;
 const REVERT: u32 = 100_000;
+/// Annotations: `BLAME + side * BLAME_SIDE + line`.
+const BLAME: u32 = 1_000_000;
+const BLAME_SIDE: u32 = 4_000_000;
 const FOLD: u32 = 10_000_000;
 /// Rows above 10 million do not exist: files that large are never compared.
 const FOLD_SIDE: u32 = 100_000_000;
@@ -94,6 +103,39 @@ pub fn open_diff_at(app: &mut App, set: DiffSet, line: Option<usize>) {
             app.open_dialog(Box::new(v));
         }
         None => app.flash("No differences"),
+    }
+}
+
+/// Opens over the dialog the request came from, which comes back afterwards. `at` is a side and a
+/// line of it to show; `annotate` adds the annotations of the left side.
+pub fn open_over(app: &mut App, set: DiffSet, at: Option<(usize, usize)>, annotate: bool) {
+    let Some(mut v) = Viewer::new(app, set, false) else { return app.flash("No differences") };
+    if annotate {
+        // Only a side of its own has room for them.
+        if v.unified {
+            v.unified = false;
+            v.rebuild();
+            v.go(app, 0);
+        }
+        v.annotate(app, 0);
+    }
+    match at {
+        Some((1, l)) => {
+            if let Some(i) = v.chunks.iter().position(|c| c.r1.max(c.r0 + 1) > l) {
+                v.go(app, i);
+            }
+        }
+        Some((_, l)) => v.show_left(app, l),
+        None => {}
+    }
+    open_on_top(app, Box::new(v));
+}
+
+pub fn open_on_top(app: &mut App, d: Box<dyn Dialog>) {
+    if app.dialog.is_some() {
+        app.with_dialog(|_, a| a.open_child_dialog(d));
+    } else {
+        app.open_dialog(d);
     }
 }
 
@@ -142,7 +184,15 @@ pub(in crate::win) struct Viewer {
     drag: Drag,
     hint: Option<(bool, &'static str)>,
     done: bool,
+    /// Loaded annotations: side, the load they belong to, and the blame.
+    slot: Slot,
+    load: u64,
+    blames: u64,
+    /// The annotated line a menu was opened on.
+    menu: (usize, Option<blame::Commit>),
 }
+
+type Slot = Rc<RefCell<Vec<(usize, u64, Result<Blame, String>)>>>;
 
 impl Viewer {
     pub fn new(app: &App, set: DiffSet, preview: bool) -> Option<Self> {
@@ -170,6 +220,10 @@ impl Viewer {
             drag: Drag::None,
             hint: None,
             done: false,
+            slot: Slot::default(),
+            load: 0,
+            blames: blame::generation(),
+            menu: (0, None),
         };
         v.load(app, false);
         Some(v)
@@ -185,6 +239,10 @@ impl Viewer {
         let right = normal(&f.right.text);
         self.editable = f.right_editable && !self.preview && current_text(app, &f.path).is_some_and(|t| t == right);
         self.panes = [Pane::new(&f.path, &normal(&f.left.text), false), Pane::new(&f.path, &right, self.editable)];
+        for (s, p) in self.panes.iter_mut().enumerate() {
+            p.blame_hit = BLAME + s as u32 * BLAME_SIDE;
+        }
+        self.load += 1;
         self.synced = right;
         self.expanded.clear();
         self.hint = None;
@@ -388,6 +446,73 @@ impl Viewer {
         self.follow(app);
     }
 
+    /// Puts the caret on a line of the left side and shows it.
+    fn show_left(&mut self, app: &App, line: usize) {
+        if self.panes[0].doc.rope.len_chars() == 0 {
+            return;
+        }
+        let line = line.min(self.panes[0].doc.line_count() - 1);
+        if let Some(Err((first, _))) = self.panes[0].rows.get(self.panes[0].row(line) as usize).copied() {
+            self.expanded.insert(first);
+            self.arrange();
+        }
+        self.side = 0;
+        let p = &mut self.panes[0];
+        p.caret_to(line);
+        if p.area.h <= 0.0 {
+            p.area.h = app.height * 0.7;
+        }
+        let view = p.view_rows(app);
+        p.top = (p.row(line) - view / 3.0).floor().clamp(0.0, p.max_top(view));
+        self.follow(app);
+    }
+
+    /// Annotate with Git Blame on one side, or closes its annotations.
+    pub fn annotate(&mut self, app: &App, side: usize) {
+        if self.panes[side].blame.take().is_none() {
+            self.load_blame(app, side);
+        }
+    }
+
+    fn load_blame(&mut self, app: &App, side: usize) {
+        let Some(rev) = self.file().revs[side].clone() else { return };
+        let (d, slot, load) = (&self.panes[side].doc, self.slot.clone(), self.load);
+        blame::load_rev(app, rev, d.rope.clone(), d.version, move |_, r| slot.borrow_mut().push((side, load, r)));
+    }
+
+    fn poll_blame(&mut self, app: &mut App) {
+        for (side, load, r) in std::mem::take(&mut *self.slot.borrow_mut()) {
+            match r {
+                _ if load != self.load => {}
+                Ok(b) => self.panes[side].blame = Some(Box::new(b)),
+                Err(e) => app.notice("Cannot annotate", e, 1, vec![]),
+            }
+        }
+        if self.blames != blame::generation() {
+            self.blames = blame::generation();
+            for s in 0..2 {
+                if self.panes[s].blame.is_some() {
+                    self.load_blame(app, s);
+                }
+            }
+        }
+    }
+
+    /// The annotated commit under a hit.
+    fn blamed(&self, id: u32) -> Option<(usize, blame::Commit)> {
+        let id = Some(id).filter(|i| (BLAME..FOLD).contains(i))? - BLAME;
+        let side = (id / BLAME_SIDE) as usize;
+        Some((side, self.panes.get(side)?.blame.as_ref()?.commit((id % BLAME_SIDE) as usize)?))
+    }
+
+    /// Closes the viewer and the dialogs below it: the reader goes on in the workbench.
+    fn leave(&mut self, app: &mut App) {
+        for (mut d, _) in std::mem::take(&mut app.dialog_stack) {
+            d.flush(app);
+        }
+        self.done = true;
+    }
+
     /// Next / Previous Difference; past the last one a second press goes to the next file.
     fn step(&mut self, app: &mut App, back: bool) {
         let line = self.active().caret_line();
@@ -489,7 +614,7 @@ impl Viewer {
             algo::map_line(&self.chunks, self.panes[0].caret_line() as f32, true) as usize
         };
         let col = self.panes[1].doc.line_col(self.panes[1].doc.caret).1;
-        self.done = true;
+        self.leave(app);
         app.goto(&path, line, if self.uni.is_none() && self.side == 1 { col } else { 0 });
     }
 
@@ -567,7 +692,6 @@ impl Viewer {
     fn set_view(&mut self, app: &App) {
         save("diff.policy", self.policy);
         save("diff.mode", self.mode);
-        save("diff.unified", self.unified as usize);
         save("diff.collapse", self.collapse as usize);
         save("diff.sync", self.sync as usize);
         // Stay at the change the reader is on.
@@ -610,11 +734,13 @@ impl Dialog for Viewer {
             B_UNIFIED => s("Unified Viewer", ""),
             B_COLLAPSE => s("Collapse Unchanged Fragments", ""),
             B_SYNC => s("Synchronize Scrolling", ""),
-            i if (REVERT..FOLD).contains(&i) => s("Revert Change", ""),
+            i if (REVERT..BLAME).contains(&i) => s("Revert Change", ""),
+            i if (BLAME..FOLD).contains(&i) => self.blamed(i).map(|(_, c)| (format!("{}  {}, {}  {}", c.id.chars().take(8).collect::<String>(), c.author, blame::time(c.time_ms), c.summary), "")),
             _ => None,
         }
     }
     fn paint(&mut self, a: &mut App, b: R) {
+        self.poll_blame(a);
         let t = a.theme;
         // The dialog leaves 12px above its content; the toolbar takes them.
         let b = R::new(b.x + 1.0, b.y - 10.0, b.w - 2.0, b.h + 4.0);
@@ -705,12 +831,14 @@ impl Dialog for Viewer {
                 self.commit(app);
                 for f in &mut self.set.files {
                     std::mem::swap(&mut f.left, &mut f.right);
+                    f.revs.swap(0, 1);
                     f.right_editable = false;
                 }
                 self.load(app, false);
             }
             B_SIDE | B_UNIFIED => {
                 self.unified = id == B_UNIFIED;
+                save("diff.unified", self.unified as usize);
                 self.expanded.clear();
                 self.set_view(app);
             }
@@ -764,7 +892,15 @@ impl Dialog for Viewer {
                 self.drag = Drag::Horz(s, g);
                 self.follow(app);
             }
-            i if (REVERT..FOLD).contains(&i) => self.revert(app, (i - REVERT) as usize),
+            i if (REVERT..BLAME).contains(&i) => self.revert(app, (i - REVERT) as usize),
+            // As in the editor: a click on an annotation opens its commit.
+            i if (BLAME..FOLD).contains(&i) => {
+                if let Some((_, c)) = self.blamed(i) {
+                    self.commit(app);
+                    self.leave(app);
+                    blame::show_commit(app, &c);
+                }
+            }
             i if i >= FOLD => {
                 let i = i - FOLD;
                 let (right, row) = (i >= FOLD_SIDE, i % FOLD_SIDE);
@@ -784,8 +920,53 @@ impl Dialog for Viewer {
             _ => {}
         }
     }
+    fn context(&mut self, app: &mut App, id: u32, x: f32, y: f32) {
+        self.drag = Drag::None;
+        let m = |l: &str, id: u32| MenuItem::new(l, Action::Dialog(id));
+        let items = match id {
+            i if (BLAME..FOLD).contains(&i) => {
+                let Some((side, c)) = self.blamed(i) else { return };
+                self.menu = (side, Some(c));
+                blame::menu(true, |i| Action::Dialog(M_BLAME + i))
+            }
+            i if (PANE..PANE + 3).contains(&i) => {
+                let s = (i - PANE) as usize;
+                if s < 2 {
+                    self.side = s;
+                }
+                let mut v = vec![m("Copy", M_COPY).icon(icons::COPY).key("Ctrl+C").enabled(self.active().doc.has_selection())];
+                if s < 2 && self.file().revs[s].is_some() {
+                    let label = if self.panes[s].blame.is_some() { "Close Annotations" } else { "Annotate with Git Blame" };
+                    v.extend([MenuItem::sep(), m(label, M_ANNOTATE + s as u32)]);
+                }
+                v.extend([MenuItem::sep(), m("Jump to Source", M_SOURCE).icon(SOURCE).key("F4").enabled(self.file().path.is_file())]);
+                v
+            }
+            _ => return,
+        };
+        app.open_menu(items, x, y);
+    }
     fn action(&mut self, app: &mut App, id: u32) {
         match id {
+            i if (M_BLAME..M_ANNOTATE).contains(&i) => {
+                let (side, c) = self.menu.clone();
+                if i - M_BLAME == blame::CLOSE {
+                    self.panes[side].blame = None;
+                    return;
+                }
+                let path = self.file().path.clone();
+                if i - M_BLAME == blame::IN_LOG {
+                    self.commit(app);
+                    self.leave(app);
+                }
+                return blame::run(app, i - M_BLAME, c, &path);
+            }
+            i if (M_ANNOTATE..M_ANNOTATE + 2).contains(&i) => return self.annotate(app, (i - M_ANNOTATE) as usize),
+            M_COPY => {
+                let s = self.active().doc.selected_text();
+                return crate::win::sys::clipboard_set(app.hwnd, &s);
+            }
+            M_SOURCE => return self.source(app),
             i if (M_POLICY..M_POLICY + 4).contains(&i) => self.policy = (i - M_POLICY) as usize,
             i if (M_MODE..M_MODE + 3).contains(&i) => self.mode = (i - M_MODE) as usize,
             i if i >= M_FILE => return self.select(app, (i - M_FILE) as usize, false),

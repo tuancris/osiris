@@ -303,7 +303,7 @@ async fn transfer(
                     title: "Local".into(),
                     text: std::fs::read_to_string(path).map_err(|e| e.to_string())?,
                 },
-                right_editable: false,
+                right_editable: false, revs: Default::default(),
             }],
         }));
     }

@@ -11,6 +11,7 @@ use crate::win::{
     gfx::{Align, Font, R, wide},
     input::Mods,
     paint::hit_x,
+    vcs::blame::{self, Blame},
 };
 use ide_core::LanguageId;
 use std::{path::Path, rc::Rc};
@@ -92,6 +93,9 @@ pub struct Pane {
     pub area: R,
     thumb: (f32, f32, f32),
     hthumb: (f32, f32, f32),
+    /// Git annotations beside the line numbers; the hit of a line's is `blame_hit + line`.
+    pub blame: Option<Box<Blame>>,
+    pub blame_hit: u32,
 }
 
 /// Space beside the line numbers for the buttons of a change.
@@ -116,6 +120,8 @@ impl Pane {
             area: R::default(),
             thumb: Default::default(),
             hthumb: Default::default(),
+            blame: None,
+            blame_hit: u32::MAX,
         };
         p.color();
         p.plain_rows();
@@ -190,7 +196,7 @@ impl Pane {
             return 0.0;
         }
         let digits = self.doc.line_count().to_string().len().max(2) as f32 * app.gfx.char_w * 12.0 / 13.0 + 14.0;
-        (if self.numbers.is_some() { 2.0 * digits } else { digits }) + if ops { OPS } else { 0.0 }
+        (if self.numbers.is_some() { 2.0 * digits } else { digits }) + if ops { OPS } else { 0.0 } + self.blame.as_ref().map_or(0.0, |b| b.width())
     }
 
     /// Paints the pane into `area`. `mirror`: the gutter is on the right, as on the left side of
@@ -200,6 +206,14 @@ impl Pane {
         let t = app.theme;
         let lh = app.gfx.line_h;
         self.area = area;
+        if let Some(b) = &mut self.blame {
+            b.follow(&self.doc.rope, self.doc.version);
+            b.arrange(&app.gfx, t.dark);
+        }
+        let hot_commit = match app.hover {
+            Some(Hit::Dialog(id)) if self.blame.is_some() && id >= self.blame_hit => self.blame.as_ref().and_then(|b| b.commit((id - self.blame_hit) as usize)).map(|c| c.id),
+            _ => None,
+        };
         let gw = self.gutter_w(app, ops);
         let gutter = R::new(if mirror { area.r() - gw } else { area.x }, area.y, gw, area.h);
         self.text_r = R::new(if mirror { area.x } else { area.x + gw }, area.y, (area.w - gw).max(1.0), area.h);
@@ -232,7 +246,10 @@ impl Pane {
         }
         let (sel_a, sel_b) = self.doc.selection();
         let nx = if ops && mirror { gutter.x + OPS } else { gutter.x };
-        let nw = gw - if ops { OPS } else { 0.0 };
+        let bw = self.blame.as_ref().map_or(0.0, |b| b.width());
+        let bx = nx;
+        let nx = nx + bw;
+        let nw = gw - bw - if ops { OPS } else { 0.0 };
         let x0 = self.text_r.x + 6.0 - self.x;
         for row in self.top as usize..self.rows.len().min(last.ceil() as usize) {
             let y = self.y(app, row as f32);
@@ -264,6 +281,12 @@ impl Pane {
                     continue;
                 }
             };
+            if let Some(b) = &self.blame {
+                blame::paint_row(app, b, line, bx, y, hot_commit.as_deref());
+                if b.commit(line).is_some() {
+                    app.hit(R::new(bx, y, bw, lh), Hit::Dialog(self.blame_hit + line as u32));
+                }
+            }
             // The usual gray is lost on the color of a change.
             let banded = bands.iter().any(|b| b.l0 <= line && line < b.l1);
             let num = if banded || line == caret_line && focused { t.line_number_current } else { t.line_number };

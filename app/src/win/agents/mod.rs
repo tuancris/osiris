@@ -1797,7 +1797,7 @@ impl Agents {
                         path: path.clone(),
                         left: super::diff::DiffSide { title: "Before the task".into(), text: before.unwrap_or_default() },
                         right: super::diff::DiffSide { title: "Now".into(), text: now },
-                        right_editable: path.is_file(),
+                        right_editable: path.is_file(), revs: Default::default(),
                     };
                     super::diff::open_diff(app, super::diff::DiffSet { title: format!("Agent changes · {rel}"), files: vec![file], selected: 0 });
                 }

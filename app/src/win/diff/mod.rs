@@ -11,7 +11,7 @@ pub(super) mod view;
 #[cfg(test)]
 mod tests;
 
-pub use view::{open_diff, open_diff_at, open_preview};
+pub use view::{open_diff, open_diff_at, open_preview, open_over};
 use super::app::App;
 use std::path::PathBuf;
 
@@ -34,6 +34,24 @@ pub struct DiffRequest {
     pub right: DiffSide,
     /// The right side is the working-tree file and may be edited in place.
     pub right_editable: bool,
+    /// Where the two texts come from in Git, for their annotations.
+    pub revs: [Option<Rev>; 2],
+}
+
+/// A file (its absolute path there) at a revision; no revision for the working tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rev {
+    pub id: Option<String>,
+    pub path: PathBuf,
+}
+
+impl Rev {
+    pub fn at(id: &str, path: &std::path::Path) -> Option<Self> {
+        Some(Self { id: Some(id.into()), path: path.into() })
+    }
+    pub fn worktree(path: &std::path::Path) -> Option<Self> {
+        Some(Self { id: None, path: path.into() })
+    }
 }
 
 #[derive(Clone, Debug, Default)]

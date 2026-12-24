@@ -623,7 +623,7 @@ impl History {
             _ => row.sides.clone(),
         };
         self.viewer = sides.and_then(|(left, right)| {
-            let f = DiffRequest { path: file, left, right, right_editable: editable };
+            let f = DiffRequest { path: file, left, right, right_editable: editable, revs: Default::default() };
             Viewer::new(a, DiffSet { title: String::new(), files: vec![f], selected: 0 }, false)
         });
     }
@@ -814,6 +814,11 @@ impl Dialog for History {
                     v.click(a, id, x, y, clicks);
                 }
             }
+        }
+    }
+    fn context(&mut self, a: &mut App, id: u32, x: f32, y: f32) {
+        if id < REVERT && let Some(v) = self.viewer.as_mut() {
+            v.context(a, id, x, y);
         }
     }
     fn action(&mut self, a: &mut App, id: u32) {

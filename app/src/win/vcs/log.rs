@@ -39,7 +39,8 @@ fn diff(p: &Path, c: &File, rev: &str) -> Res<DiffRequest> {
         return Err("Binary file".into());
     }
     Ok(DiffRequest {
-        path: path.into(),
+        revs: [Rev::at(&old, &p.join(path)), Rev::at(rev, &p.join(path))],
+        path: p.join(path),
         left: DiffSide { title: old, text: left },
         right: DiffSide { title: rev.chars().take(8).collect(), text: right },
         right_editable: false,

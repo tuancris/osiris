@@ -1122,20 +1122,26 @@ impl Dialog for Remotes {
 }
 
 /// Compare with Branch or Tag…: a revision, then its difference with the working tree.
-pub fn compare_with(a: &mut App) {
+pub fn compare_with(a: &mut App, paths: Vec<PathBuf>) {
     if no_repo(a) {
         return;
     }
-    let f = with_repos(Form::new("compare", "Compare with Branch or Revision", 520.0, "Compare").labels(108.0), a)
+    // Selected files name their repository themselves.
+    let own = paths.first().and_then(|p| super::blame::locate(a, p)).map(|l| l.0);
+    let known = own.clone();
+    let form = Form::new("compare", "Compare with Branch or Revision", 520.0, "Compare").labels(108.0);
+    let f = if own.is_some() { form } else { with_repos(form, a) }
         .row("rev", "Compare with:", Kind::Pick(TextField::default().placeholder("Branch, tag or commit hash"), vec![]))
-        .on_change(|f, _| {
-            let r = f.root().map(|r| info(&r)).unwrap_or_default();
+        .on_change(move |f, _| {
+            let r = known.clone().or_else(|| f.root()).map(|r| info(&r)).unwrap_or_default();
             set_options(f, "rev", suggestions(&r, false));
             f.blocked = f.text("rev").is_empty();
         })
-        .on_ok(|f, a| {
+        .on_ok(move |f, a| {
             let rev = f.text("rev");
-            if let Some(root) = f.root() {
+            if let Some(root) = own.clone() {
+                cmds::compare_paths(a, root, rev, paths.clone());
+            } else if let Some(root) = f.root() {
                 cmds::run(a, vec![root], cmds::Cmd::DiffWorktree(Ref::rev(&rev)));
             }
             true
@@ -1151,7 +1157,7 @@ pub fn command(a: &mut App, c: &str) -> bool {
         "vcs.rebase" => rebase(a),
         "vcs.newTag" => new_tag(a, None, "HEAD"),
         "vcs.resetHead" => reset(a),
-        "vcs.compareWithBranch" => compare_with(a),
+        "vcs.compareWithBranch" => compare_with(a, vec![]),
         "vcs.newWorktree" => {
             if let Some(r) = root {
                 new_worktree(a, r, None)
