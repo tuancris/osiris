@@ -27,6 +27,8 @@ pub struct Console {
     pub pushed: usize,
     /// ANSI colour runs of lines that had escape codes, by line id (see `line_id`).
     pub colors: std::collections::HashMap<usize, Vec<Span>>,
+    /// The results of a run of tests.
+    pub tests: Option<Box<super::tests::TestRun>>,
 }
 
 /// A colour from an SGR escape: one of the 256 xterm palette entries or 24-bit RGB (RGBA).
@@ -177,6 +179,7 @@ impl Runner {
                 revision: 0,
                 pushed: 0,
                 colors: Default::default(),
+                tests: None,
             })),
             children: Mutex::new(Vec::new()),
             #[cfg(windows)]
@@ -295,12 +298,14 @@ impl Runner {
             let mut c = self.console.lock();
             c.lines.clear();
             c.colors.clear();
+            c.tests = None;
             c.title = title;
             c.generation += 1;
             generation = c.generation;
             c.pending = jobs.len();
             c.running = c.pending > 0;
         }
+        let single = jobs.len() == 1;
         for (name, (program, args, cwd, env)) in jobs {
             let config = configs.iter().find(|c| c.name == name);
             let path = |k: &str| {
@@ -337,6 +342,11 @@ impl Runner {
                     .join(" ");
                 c.push(Stream::System, format!("{prefix}{cmd}"));
             }
+            let mut launch = (program, args, cwd.clone(), env);
+            if single && let Some(tests) = super::tests::prepare(&mut launch) {
+                self.console.lock().tests = Some(Box::new(tests));
+            }
+            let (program, args, _, env) = launch;
             // CreateProcess does not search PATHEXT for Windows package-manager shims.
             #[cfg(windows)]
             let program = match program.to_str() {
@@ -361,7 +371,7 @@ impl Runner {
             }
             sdk_env(&mut cmd, sdk_root);
             cmd.args(&args)
-                .current_dir(cwd)
+                .current_dir(&cwd)
                 .stdin(if let Some(f) = input {
                     Stdio::from(f)
                 } else if interactive {
@@ -389,6 +399,7 @@ impl Runner {
             match cmd.spawn() {
                 Err(e) => {
                     let mut c = self.console.lock();
+                    c.tests = None;
                     c.push(Stream::Err, format!("{prefix}Cannot start {}: {e}", program.display()));
                     c.pending -= 1;
                     c.running = c.pending > 0;
@@ -425,7 +436,13 @@ impl Runner {
                                     if c.generation != generation {
                                         break;
                                     }
-                                    c.push(s, format!("{prefix}{line}"));
+                                    let line = match c.tests.as_mut() {
+                                        Some(t) => t.feed(s, line),
+                                        None => Some(line),
+                                    };
+                                    if let Some(line) = line {
+                                        c.push(s, format!("{prefix}{line}"));
+                                    }
                                 }
                                 notify();
                                 buf.clear();
@@ -459,6 +476,9 @@ impl Runner {
                         let mut c = console.lock();
                         if c.generation != generation {
                             return;
+                        }
+                        for (s, line) in c.tests.as_mut().map(|t| t.finish(code)).unwrap_or_default() {
+                            c.push(s, line);
                         }
                         c.push(Stream::System, String::new());
                         c.push(
@@ -562,7 +582,7 @@ mod tests {
         let (txt, spans) = strip_ansi("\x1b[38;2;1;2;3mT\x1b[K\x1b[");
         assert_eq!(txt, "T");
         assert_eq!(spans, vec![(0, 1, AnsiColor::Rgb(0x010203ff))]);
-        let mut c = Console { lines: vec![], running: false, generation: 0, pending: 0, title: String::new(), revision: 0, pushed: 0, colors: Default::default() };
+        let mut c = Console { lines: vec![], running: false, generation: 0, pending: 0, title: String::new(), revision: 0, pushed: 0, colors: Default::default(), tests: None };
         c.push(Stream::Out, "plain".into());
         c.push(Stream::Err, "\x1b[31mE\x1b[0m".into());
         assert_eq!(c.lines[1].1, "E");

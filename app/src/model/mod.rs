@@ -12,6 +12,7 @@ pub mod outline;
 pub mod run;
 pub mod runconfig;
 pub mod servers;
+pub mod tests;
 pub mod tree;
 
 /// Subsequence match on a file name: prefix and consecutive hits score higher.

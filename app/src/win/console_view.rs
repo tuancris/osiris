@@ -87,12 +87,15 @@ pub struct ConsoleUi {
     pub order: Vec<usize>,
     pub pinned: HashSet<usize>,
     pub icons: HashMap<String, Icon>,
+    /// Test results of saved logs, by the log's id, and what their view shows.
+    pub tests: HashMap<usize, Box<crate::model::tests::TestRun>>,
+    pub test: super::test_view::TestUi,
     key: (usize, usize, usize, usize, u8, bool),
 }
 
 impl Default for ConsoleUi {
     fn default() -> Self {
-        ConsoleUi { find: None, levels: 31, unfolded: HashSet::new(), rows: Vec::new(), order: Vec::new(), pinned: HashSet::new(), icons: HashMap::new(), key: (0, 0, 0, 0, 31, false) }
+        ConsoleUi { find: None, levels: 31, unfolded: HashSet::new(), rows: Vec::new(), order: Vec::new(), pinned: HashSet::new(), icons: HashMap::new(), tests: HashMap::new(), test: Default::default(), key: (0, 0, 0, 0, 31, false) }
     }
 }
 

@@ -254,6 +254,7 @@ impl App {
             "code.collapseBlock" => (C("fold.collapse"), ""),
             _ if c.starts_with("macro.") => (C(c),""),
             "run.runContext"|"run.debugContext" if path.is_some() => (C(c),""),
+            "run.rerunFailed" if self.bottom_tool == Some(Tool::Run) && self.has_tests() => (C("output.testFailed"),""),
             "debug.showExecutionPoint"|"debug.viewBreakpoints"|"debug.toggleBreakpointEnabled"|"find.highlightUsages"|"code.extendSelection"|"code.shrinkSelection"|"code.commentBlock"|"code.unwrap" => (C(c),""),
             "github.actions.show"=>(T(Tool::GitHubActions),""),
             "run.coverage"|"run.profile" if project => (C(c),""),

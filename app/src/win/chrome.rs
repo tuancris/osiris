@@ -90,11 +90,13 @@ pub fn targets(path: &Path, lines: impl Iterator<Item = String>) -> Vec<(usize, 
                     class = None;
                 }
                 // Odoo's own tests need its test runner, not pytest.
-                if !py_tests || odoo {
+                // A unittest class runs whatever its name and file.
+                let case = top && s.starts_with("class ") && s.split_once('(').is_some_and(|(_, b)| b.contains("TestCase"));
+                if odoo || !(py_tests || case || class.is_some()) {
                     continue;
                 }
-                if let Some(c) = s.strip_prefix("class Test").filter(|_| top) {
-                    let name = format!("Test{}", ident(c));
+                if let Some(c) = s.strip_prefix("class ").filter(|c| case || top && c.starts_with("Test")) {
+                    let name = ident(c);
                     class = Some(name.clone());
                     out.push((n, Target::Test { name }));
                 } else if let Some(f) = s.strip_prefix("async ").unwrap_or(s).strip_prefix("def test").filter(|_| top || class.is_some()) {
@@ -306,8 +308,8 @@ impl App {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (prog, args, cwd) = match path.extension().and_then(|e| e.to_str()) {
             Some("py") => {
-                let id = format!("{}::{name}", path.display());
-                (crate::model::run::python_for(&project), s(&["-m", "pytest", "-v", &id]), project)
+                let text = self.doc().map(|d| d.doc.rope.to_string()).unwrap_or_default();
+                (crate::model::run::python_for(&project), crate::model::tests::python_target(&project, &path, &text, &name), project)
             }
             Some("rs") => ("cargo".into(), s(&["test", &short, "--", "--nocapture"]), dir),
             Some("go") => ("go".into(), s(&["test", "-v", "-run", &format!("^{short}$"), "."]), dir),

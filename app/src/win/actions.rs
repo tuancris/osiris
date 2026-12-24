@@ -213,6 +213,7 @@ impl App {
             "output.end"=>self.console_follow=true,
             "output.wrap"=>self.console_soft_wrap(),
             "output.find"=>self.console_find_open(),
+            c if c.starts_with("output.test")=>self.test_command(c),
             c if c.starts_with("output.level")=>if let Ok(i)=c[12..].parse::<u8>(){self.con.levels^=1<<i;},
             "output.selectall"=>{self.focus=super::app::Focus::Console;self.console_select_all();}
             "output.closeAll"=>self.close_run_tabs(false,false),
@@ -223,7 +224,8 @@ impl App {
             "output.copy"|"output.clear"=>{
                 let clear=c=="output.clear";
                 let join=|lines:&[(crate::model::run::Stream,String)]|lines.iter().map(|(_,s)|s.as_str()).collect::<Vec<_>>().join("\r\n");
-                let text=if self.bottom_tool==Some(Tool::Run)&&self.run_tab>self.sessions.len(){
+                let text=if !clear&&let Some(o)=self.test_output().filter(|_|self.bottom_tool==Some(Tool::Run)){join(&o.lines)}
+                else if self.bottom_tool==Some(Tool::Run)&&self.run_tab>self.sessions.len(){
                     let Some((_,lines))=self.past_runs.get_mut(self.run_tab-1-self.sessions.len())else{return};
                     if clear{*lines=Default::default();String::new()}else{join(lines)}
                 }else{
@@ -523,6 +525,7 @@ impl App {
                 self.select_run_tab(i);
                 let v=self.run_tab_menu();self.open_menu(v,x,y);
             }
+            Some(Hit::Test(id))=>self.test_context(id,x,y),
             Some(Hit::Console|Hit::ConsoleLink(_)) if matches!(self.bottom_tool,Some(Tool::Run|Tool::Debug))=>{
                 self.open_menu(self.output_menu(false),x,y);
             }
