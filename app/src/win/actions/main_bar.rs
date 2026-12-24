@@ -184,8 +184,8 @@ impl App {
             "analyze.inspectCode" => (T(Tool::InspectionResults), ""),
             "analyze.locateDuplicates" => (T(Tool::Duplicates), ""),
             "refactor.rename" => (C(c), "Shift+F6"),
-            "refactor.move" => (single("project.move"), ""),
-            "project.copyElement" => (single("project.duplicate"), ""),
+            "refactor.move" => (single("project.move"), "F6"),
+            "project.copyElement" => (single("project.duplicate"), "F5"),
             "build.buildProject" if project => (C(c), "Ctrl+F9"),
             "build.buildModule" if project => (
                 Action::SinglePath(

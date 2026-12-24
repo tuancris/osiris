@@ -264,7 +264,6 @@ impl App {
         self.mouse_hover = None;
         self.ide.comp = None;
         self.ide.hover = None;
-        if self.tree_edit_press(h, x, y, clicks) { return Command::Repaint; }
         self.ide.signature = None;
         if let Some(Hit::MenuTitle(i)) = h {
             if self.menu.as_ref().and_then(|m|m.title)==Some(i) { self.menu=None; } else { self.open_title(i); }
@@ -318,6 +317,7 @@ impl App {
             Some(Hit::TreeRow(i)) => {
                 self.focus = Focus::Tree;
                 let extend = mods().shift;
+                if self.tree_press(i, x, y, clicks) { return Command::Repaint; }
                 self.select_tree_row(i, extend);
                 if extend { return Command::Repaint; }
                 let row_depth = self.rows[i].depth;
@@ -483,6 +483,7 @@ impl App {
     }
 
     pub fn on_mouse_up(&mut self, x: f32, y: f32) -> Command {
+        self.tree_release();
         if self.proj.drop.is_some() {
             self.drag = Drag::None;
             self.pressed = None;
@@ -831,7 +832,7 @@ impl App {
             }
             self.mouse_hover = None;
         }
-        if self.console_key_first(vk, &m) || self.debug_key(vk, &m) || self.tree_edit_key(vk, &m) { return (Command::Repaint, true); }
+        if self.console_key_first(vk, &m) || self.debug_key(vk, &m) || self.drag_files_key(vk) { return (Command::Repaint, true); }
         if self.menu.is_some() {
             if matches!(key, VK_SHIFT | VK_CONTROL | VK_MENU) {
                 return (Command::None, true);
@@ -862,27 +863,21 @@ impl App {
         if self.popup.is_none() && super::settings::extra_action(vk,&m).is_none() && let Some(c)=super::search::commands::key(self,vk,&m){return (Command::Action(Action::Cmd(c)),true)}
         if self.popup.is_none() && let Some(c)=super::actions::gaps::shortcut(self,vk,m.ctrl,m.shift,m.alt){return (if c.is_empty(){Command::Repaint}else{Command::Action(Action::Cmd(c))},true)}
         if let Some(r) = super::vim::key(self, vk) { return r; }
+        if let Some(r)=self.tree_file_key(key,&m){return r}
         if self.focus==Focus::Tree && self.popup.is_none() && m.alt && m.ctrl && !m.shift && matches!(key,VK_L|VK_Y) && let Some(r)=self.rows.get(self.tree_sel){
             return (Command::Action(Action::PathCmd(if key==VK_L{"project.format"}else{"project.reload"},r.path.clone())),true);
         }
         if self.focus == Focus::Tree && self.popup.is_none() && !m.alt && !self.rows.is_empty() {
-            if key == VK_DELETE { self.confirm_tree_delete(); return (Command::Repaint,true); }
             if let Some(r)=self.rows.get(self.tree_sel) {
                 let c=match (key,m.ctrl,m.shift) {
                     (VK_C,true,true)=>"tree.copypath",
-                    (VK_C,true,false)=>"project.copy",
-                    (VK_X,true,false)=>"project.cut",
-                    (VK_V,true,false)=>"project.paste",
                     (VK_F,true,true)=>"project.find",
                     (VK_R,true,true)=>"project.replace",
                     (VK_D,true,false)=>"project.compare",
-                    (VK_F6,false,true) if self.tree_range().count()==1 && r.depth>0=>"tree.rename",
                     _=>""
                 };
                 if !c.is_empty(){
-                    let mut p=r.path.clone();
-                    if c=="project.paste" && !r.is_dir { p.pop(); }
-                    return (Command::Action(Action::PathCmd(c,p)),true);
+                    return (Command::Action(Action::PathCmd(c,r.path.clone())),true);
                 }
             }
             if matches!(key,VK_UP|VK_DOWN|VK_HOME|VK_END|VK_PRIOR|VK_NEXT) {
@@ -1265,6 +1260,7 @@ impl App {
             return true;
         }
         self.tree_anchor = None;
+        self.proj.picked = None;
         match key {
             VK_RIGHT => {
                 let r = &self.rows[self.tree_sel];
@@ -1293,12 +1289,6 @@ impl App {
                     let p = r.path.clone();
                     self.open_file(&p);
                 }
-            }
-            VK_F5 if !m.ctrl => {
-                if let Some(t) = self.tree.as_mut() {
-                    t.refresh();
-                }
-                self.refresh_rows();
             }
             _ => return false,
         }
@@ -1476,7 +1466,6 @@ impl App {
                 self.char_find(ch);
             }
             Focus::Console => return self.console_find_char(ch) || self.console_char(ch),
-            Focus::Tree if self.proj.rename.is_some() => return self.tree_edit_char(ch),
             Focus::Tree => {
                 // Speed search: jump to the next row starting with the typed letter.
                 let lc = ch.to_lowercase().next().unwrap_or(ch);
@@ -1484,7 +1473,7 @@ impl App {
                 for k in 1..=n {
                     let i = (self.tree_sel + k) % n;
                     if self.rows[i].name.to_lowercase().starts_with(lc) {
-                        self.tree_anchor = None; self.tree_sel = i;
+                        self.select_tree_row(i, false);
                         self.scroll_tree_to_sel();
                         break;
                     }
@@ -1578,6 +1567,7 @@ fn project_range_and_python_dialog() {
         a.close_dialog();
         assert!(root.join("alpha/file.txt").exists());
         a.on_key(VK_DELETE.0); a.on_key(VK_RETURN.0);
+        super::file_ops::tests::settle(&mut a);
         assert!(!root.join("alpha").exists() && !root.join("beta").exists());
         assert!(root.join("gamma").is_dir());
         std::fs::create_dir_all(root.join(".venv/Scripts")).unwrap();

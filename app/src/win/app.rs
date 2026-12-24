@@ -88,8 +88,6 @@ pub enum Hit {
     ToolHeader(Tool),
     TreeRow(usize),
     TreeArea,
-    /// The name field of a row being renamed.
-    TreeEdit,
     OtherPane(usize),
     SearchTab(usize),
     /// The Debug window: `debug_view` ids of its toolbar, fields, scroll bars and splitter.
@@ -602,6 +600,7 @@ impl App {
     }
 
     pub fn select_tree_row(&mut self, i: usize, extend: bool) {
+        self.proj.picked = None;
         self.tree_anchor = extend.then_some(self.tree_anchor.unwrap_or(self.tree_sel));
         self.tree_sel = i;
         self.scroll_tree_to_sel();

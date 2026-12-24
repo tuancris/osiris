@@ -153,6 +153,11 @@ impl Document {
             .unwrap_or_else(|| "untitled".into())
     }
 
+    /// Nothing to save any more (its file was deleted).
+    pub fn mark_saved(&mut self) {
+        self.saved_version = self.version;
+    }
+
     pub fn dirty(&self) -> bool {
         self.version != self.saved_version
     }

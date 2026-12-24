@@ -23,14 +23,12 @@ pub struct ProjectMenuState {
 }
 enum Job {
     Preview(DiffSet, bool),
-    Copied,
-
 }
 
 pub(super) fn valid_name(s: &str) -> bool {
     !s.is_empty() && !s.ends_with([' ', '.']) && !s.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
 }
-fn top(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn top(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
     v.sort();
     let mut out = Vec::new();
     for p in v {
@@ -84,7 +82,7 @@ impl App {
         })
     }
     fn targets(&self, p: &Path) -> Vec<PathBuf> {
-        if self.rows.get(self.tree_range()).unwrap_or_default().iter().any(|r| r.path == p) {
+        if self.picked_rows().any(|r| r.path == p) {
             self.selected_paths()
         } else {
             vec![p.into()]
@@ -93,9 +91,8 @@ impl App {
     pub fn tree_context_menu(&self,path:&Path,is_dir:bool)->Vec<MenuItem>{self.path_menu(path,is_dir,self.targets(path))}
     pub(super) fn path_menu(&self,path:&Path,is_dir:bool,paths:Vec<PathBuf>)->Vec<MenuItem>{
         let one = paths.len() == 1;
-        let rows = self.rows.get(self.tree_range()).unwrap_or_default();
-        let dirs = if one { is_dir } else { rows.iter().all(|r| r.is_dir) };
-        let files = if one { !is_dir } else { rows.iter().all(|r| !r.is_dir) };
+        let dirs = if one { is_dir } else { self.picked_rows().all(|r| r.is_dir) };
+        let files = if one { !is_dir } else { self.picked_rows().all(|r| !r.is_dir) };
         let root = self.project.as_ref().is_none_or(|r| paths.contains(r));
         let dir = if is_dir { path } else { path.parent().unwrap_or(path) };
         let item = |label: &str, c| m(label, Action::PathCmd(c, path.into()));
@@ -105,18 +102,7 @@ impl App {
         let mut v = vec![
             sub(
                 "New",
-                vec![
-                    at("File", "tree.newfile"),
-                    at("Directory", "tree.newdir"),
-                    sep(),
-                    at("Python File", "tree.newpy"),
-                    at("Python Package", "tree.newpkg"),
-                    at("XML File", "project.xml"),
-                    at("JavaScript File", "project.js"),
-                    at("JSON File", "project.json"),
-                    at("HTML File", "project.html"),
-                    at("CSS File", "project.css"),
-                ],
+                super::super::new_item::new_items(self, dir),
             ),
             sep(),
             item("Cut", "project.cut").icon(CUT).key("Ctrl+X").enabled(!root),
@@ -130,7 +116,7 @@ impl App {
                     item("Path From Source Root", "project.source"),
                 ],
             ),
-            at("Paste", "project.paste").icon(icons::DB_PASTE).key("Ctrl+V").enabled(self.tree_clipboard.is_some()),
+            at("Paste", "project.paste").icon(icons::DB_PASTE).key("Ctrl+V"),
             sep(),
         ];
         if one && files {
@@ -147,29 +133,10 @@ impl App {
             v.push(rename.clone());
             methods.push(rename);
         }
+        methods.extend(super::super::file_ops::refactor_items(&paths, item));
         methods.extend([
-            item(
-                if !one {
-                    "Move…"
-                } else if dirs {
-                    "Move Directory…"
-                } else {
-                    "Move File…"
-                },
-                "project.move",
-            ),
-            item(
-                if !one {
-                    "Copy…"
-                } else if dirs {
-                    "Copy Directory…"
-                } else {
-                    "Copy File…"
-                },
-                "project.duplicate",
-            ),
             sep(),
-            item("Safe Delete…", "tree.safeDelete"),
+            item("Safe Delete…", "tree.safeDelete").key("Alt+Delete"),
         ]);
         v.extend([
             sub("Refactor", methods).enabled(!root),
@@ -352,31 +319,12 @@ impl App {
                 });
                 self.open_find_in_files(c == "project.replace");
             }
-            "project.xml" | "project.js" | "project.json" | "project.html" | "project.css" => {
-                self.open_dialog(Box::new(InputDialog::new("New File", "Name:", "", move |a, s| {
-                    let ext = &c[7..];
-                    let s = s.trim();
-                    if !valid_name(s) {
-                        a.flash("Invalid name");
-                        return;
-                    }
-                    let f = p.join(if s.ends_with(ext) { s.to_string() } else { format!("{s}{ext}") });
-                    match fs::File::create_new(&f) {
-                        Ok(_) => {
-                            a.refresh_tree_keep();
-                            a.open_file(&f)
-                        }
-                        Err(e) => a.flash(e.to_string()),
-                    }
-                })));
-            }
             "project.cut" | "project.copy" => {
                 if selected.contains(&root) {
                     self.flash("Cannot transfer project root");
                     return;
                 }
-                self.tree_clipboard = Some((selected, c == "project.cut"));
-                self.copy_tree_paths();
+                self.copy_files(selected, c == "project.cut");
                 self.flash(if c == "project.cut" { "Cut" } else { "Copied" });
             }
             "project.name" | "project.relative" | "project.source" => {
@@ -406,55 +354,11 @@ impl App {
                 sys::clipboard_set(self.hwnd, &text);
                 self.flash("Copied");
             }
-            "project.move" | "project.duplicate" | "project.paste" => {
-                let (sources, cut, dest) = if c == "project.paste" {
-                    let Some((v, cut)) = self.tree_clipboard.clone() else { return };
-                    (v, cut, p)
-                } else {
-                    let Some(dest) = sys::pick(self.hwnd, true) else { return };
-                    (selected, c == "project.move", dest)
-                };
-                if cut {
-                    if self.docs.iter().any(|d| {
-                        d.doc.dirty() && d.doc.path.as_ref().is_some_and(|p| sources.iter().any(|s| p.starts_with(s)))
-                    }) {
-                        self.flash("Save edited files before moving");
-                        return;
-                    }
-                    match plan(&sources, &dest, true) {
-                        Ok(plan) => {
-                            for (src, dst) in plan {
-                                if let Err(e) = fs::rename(&src, &dst) {
-                                    self.flash(e.to_string());
-                                    break;
-                                }
-                                for d in &mut self.docs {
-                                    if let Some(path) = &d.doc.path
-                                        && let Ok(suffix) = path.strip_prefix(&src)
-                                    {
-                                        d.doc.path = Some(if suffix.as_os_str().is_empty() {
-                                            dst.clone()
-                                        } else {
-                                            dst.join(suffix)
-                                        });
-                                    }
-                                }
-                            }
-                            if c == "project.paste" {
-                                self.tree_clipboard = None
-                            }
-                            self.refresh_tree_keep();
-                        }
-                        Err(e) => self.flash(e.to_string()),
-                    }
-                } else {
-                    self.project_job(move || {
-                        for (src, dst) in plan(&sources, &dest, false).map_err(|e| e.to_string())? {
-                            copy_new(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
-                        }
-                        Ok(Job::Copied)
-                    });
-                }
+            "project.paste" => if !self.paste_files(p.clone()) { gaps::paste_text(self, p) },
+            "project.move" | "project.duplicate" => {
+                if selected.contains(&root) { return self.flash("Cannot transfer project root") }
+                let from = selected[0].parent().unwrap_or(&root).to_path_buf();
+                if c == "project.move" { self.move_dialog(selected, &from, |_| {}) } else { self.copy_dialog(selected, &from) }
             }
             "project.open" => self.open_file(&p),
             "project.split" => {
@@ -683,10 +587,6 @@ impl App {
                 self.refresh_tree_keep();
                 self.flash(e)
             }
-            Ok(Job::Copied) => {
-                self.refresh_tree_keep();
-                self.flash("Copied")
-            }
             Ok(Job::Preview(set, true)) => diff::open_preview(self, set),
             Ok(Job::Preview(set, false)) => diff::open_diff(self, set),
 
@@ -700,53 +600,6 @@ fn plain(path: &Path) -> io::Result<bool> {
         return Err(io::Error::other("Links and junctions are not supported"));
     }
     Ok(m.is_dir())
-}
-fn plan(src: &[PathBuf], dest: &Path, cut: bool) -> io::Result<Vec<(PathBuf, PathBuf)>> {
-    let base = dest.canonicalize()?;
-    let mut out = vec![];
-    let mut used = std::collections::HashSet::new();
-    for p in src {
-        let dir = plain(p)?;
-        let full = p.canonicalize()?;
-        if base.starts_with(&full) {
-            return Err(io::Error::other("Cannot paste into a descendant"));
-        }
-        let mut dst = dest.join(p.file_name().ok_or_else(|| io::Error::other("Missing name"))?);
-        if !cut && full.parent() == Some(base.as_path()) {
-            let stem = if dir { p.file_name() } else { p.file_stem() }.unwrap_or_default().to_string_lossy();
-            let ext = if dir {
-                String::new()
-            } else {
-                p.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default()
-            };
-            for i in 1..=10000 {
-                let suffix = if i == 1 { String::new() } else { i.to_string() };
-                dst = dest.join(format!("{stem}_copy{suffix}{ext}"));
-                if !dst.try_exists()? {
-                    break;
-                }
-            }
-        }
-        if dst.try_exists()? || !used.insert(dst.to_string_lossy().to_lowercase()) {
-            return Err(io::Error::other(format!("Already exists: {}", dst.display())));
-        }
-        out.push((p.clone(), dst))
-    }
-    Ok(out)
-}
-fn copy_new(src: &Path, dst: &Path) -> io::Result<()> {
-    if plain(src)? {
-        fs::create_dir(dst)?;
-        for entry in fs::read_dir(src)? {
-            let e = entry?;
-            copy_new(&e.path(), &dst.join(e.file_name()))?;
-        }
-    } else {
-        let mut input = fs::File::open(src)?;
-        let mut output = fs::File::create_new(dst)?;
-        io::copy(&mut input, &mut output)?;
-    }
-    Ok(())
 }
 fn walk(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut pending = paths.to_vec();
@@ -845,25 +698,9 @@ pub(crate) fn apply_preview(app: &mut App, set: &DiffSet) {
 mod tests {
     use super::*;
     #[test]
-    fn multi_transfer() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let src = root.join("src");
-        let file = src.join("tên.py");
-        let other = root.join("test.py");
-        fs::create_dir(&src).unwrap();
-        fs::write(&file, "text").unwrap();
-        fs::write(&other, "other").unwrap();
-        let paths = top(vec![file.clone(), src.clone(), other.clone()]);
-        assert_eq!(paths.len(), 2);
-        assert!(plan(&paths, &src, false).is_err());
-        for (a, b) in plan(&paths, root, false).unwrap() {
-            copy_new(&a, &b).unwrap();
-        }
-        assert_eq!(fs::read_to_string(root.join("src_copy/tên.py")).unwrap(), "text");
-        assert!(copy_new(&other, &file).is_err());
-        assert_eq!(fs::read_to_string(&file).unwrap(), "text");
-        assert!(plan(&paths, root, true).is_err());
+    fn names_and_top_folders() {
+        let paths = top(["a/b.py", "a", "c.py"].map(PathBuf::from).to_vec());
+        assert_eq!(paths, ["a", "c.py"].map(PathBuf::from));
         assert!(!valid_name("../x"));
         assert!(!valid_name(".."));
         assert!(!valid_name("x:ads"));
