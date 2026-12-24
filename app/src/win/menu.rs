@@ -37,6 +37,7 @@ pub enum Action {
     CheckUpdates,
     /// Installs the language server of a language, or never asks again.
     InstallServer(&'static str, bool),
+    StopLsp(&'static str),
     /// Theme by name (see `Theme::by_name`).
     Theme(String),
     Preset(usize),

@@ -3,6 +3,13 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.19
+
+- **Settings > Languages & Frameworks > Language Servers** lists the servers and debuggers of each language: which one is in use, its version and where it is. Install, reinstall, **uninstall**, cancel a download, check for updates, pick one server or none, or choose your own executable. The page used to be a single line of text.
+- The language server icon in the status bar is always there for supported files. Its menu starts, stops, restarts or installs the server and opens the new page.
+- Odoo projects no longer show false errors such as "no attribute `with_delay`" for methods and fields that Odoo adds through `_inherit`. Other errors are still reported.
+- Links in notifications are no longer cut off, and an answered install offer loses its buttons.
+
 ## 0.2.18
 
 - **Annotate with Git Blame** colors lines by commit age, shows date and author, and stays in place while you type. Hover for the commit, click to open it in the Git log, right-click for its diff, revision number, ignoring the commit, and column, name and color options.

@@ -499,7 +499,7 @@ impl App {
         let path = d.doc.path.clone();
         let sep = if d.doc.crlf { "CRLF" } else if d.doc.cr { "CR" } else { "LF" };
         let lang = path.as_deref().and_then(crate::model::lsp::language_id);
-        let lsp = lang.filter(|l| self.ide.lsp.contains_key(*l)).is_some();
+        let lsp = lang.is_some_and(|l| crate::model::servers::language(l).is_some());
         let python = path.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e == "py" || e == "pyi" || e == "pyw"));
         // Right to left.
         if let Some(p) = &path {
@@ -655,8 +655,26 @@ impl App {
             Hit::Chrome(PYTHON) => self.pending_action = Some(Action::Settings(Some("Python Interpreter".into()))),
             Hit::Chrome(LSP) => {
                 let Some(lang) = self.doc().and_then(|d| crate::model::lsp::language_id(d.doc.path.as_deref()?)) else { return };
-                let name = self.ide.lsp.get(lang).map(|l| l.name).unwrap_or(lang);
-                up(self, vec![MenuItem::new(name, Action::None).enabled(false), MenuItem::new("Restart Language Server", Action::RestartLsp(lang)).icon(icons::RERUN)]);
+                use crate::model::{lsp, servers};
+                let mut v = match self.ide.lsp.get(lang).map(|l| l.name) {
+                    Some(name) => vec![
+                        MenuItem::new(format!("{name}: running"), Action::None).enabled(false),
+                        MenuItem::new("Restart Language Server", Action::RestartLsp(lang)).icon(icons::RERUN),
+                        MenuItem::new("Stop Language Server", Action::StopLsp(name)).icon(icons::STOP),
+                    ],
+                    None => {
+                        let found = self.project.as_deref().is_some_and(|p| lsp::find_server(lang, p).is_ok());
+                        let mut v = vec![MenuItem::new("No language server is running", Action::None).enabled(false)];
+                        if found {
+                            v.push(MenuItem::new("Start Language Server", Action::RestartLsp(lang)).icon(icons::RERUN));
+                        } else if let Some((tool, _)) = lsp::installable(lang).filter(|t| servers::enabled(t.0) && !servers::busy(t.0)) {
+                            v.push(MenuItem::new(format!("Install {tool}"), Action::InstallServer(lang, true)).icon(icons::DOWNLOAD));
+                        }
+                        v
+                    }
+                };
+                v.push(MenuItem::new("Language Servers…", Action::Settings(Some("Language Servers".into()))).icon(icons::SETTINGS16));
+                up(self, v);
             }
             _ => {}
         }

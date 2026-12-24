@@ -101,6 +101,11 @@ fn candidates(lang: &str) -> &'static [Candidate] {
     }
 }
 
+/// (tool, executable) of the servers for `lang`, in the order they are tried.
+pub fn servers(lang: &str) -> Vec<(&'static str, &'static str)> {
+    candidates(lang).iter().map(|c| (c.name, c.command)).collect()
+}
+
 /// The server Osiris offers to install for `lang`: (tool name, what to call it).
 pub fn installable(lang: &str) -> Option<(&'static str, &'static str)> {
     Some(match lang {
@@ -139,6 +144,15 @@ pub fn odoo_paths(project: &Path) -> Vec<PathBuf> {
     found.sort_by_key(|p| p.file_name().map(|n| n.len()));
     found.truncate(1);
     found
+}
+
+/// A folder of Odoo modules, a single module, or an Odoo checkout.
+pub fn odoo_project(project: &Path) -> bool {
+    let module = |d: &Path| d.join("__manifest__.py").is_file();
+    project.join("odoo-bin").is_file()
+        || module(project)
+        || std::fs::read_dir(project).into_iter().flatten().flatten().any(|e| module(&e.path()))
+        || !odoo_paths(project).is_empty()
 }
 
 /// Finds an executable: the project's virtualenv first (as the original does for
@@ -183,7 +197,11 @@ pub fn which(project: &Path, command: &str) -> Option<PathBuf> {
 pub fn find_server(lang: &str, project: &Path) -> Result<ServerSpec, String> {
     let list = candidates(lang);
     for c in list {
-        if let Some(program) = which(project, c.command) {
+        // Off in Settings, or being replaced right now.
+        if !super::servers::enabled(c.name) || super::servers::busy(c.name) {
+            continue;
+        }
+        if let Some(program) = super::servers::custom(c.name).or_else(|| which(project, c.command)) {
             let (init_options, settings) = match c.name {
                 "basedpyright" | "pyright" => {
                     let analysis = json!({ "typeCheckingMode": "standard", "autoSearchPaths": true, "diagnosticMode": "openFilesOnly", "extraPaths": odoo_paths(project) });
@@ -202,7 +220,13 @@ pub fn find_server(lang: &str, project: &Path) -> Result<ServerSpec, String> {
                     if python.is_absolute() {
                         env["python"] = json!(python);
                     }
-                    let options = json!({ "configuration": { "environment": env }, "completions": { "autoImport": true } });
+                    let mut config = json!({ "environment": env });
+                    if odoo_project(project) {
+                        // `_inherit` adds methods and fields at run time (`self.with_delay()`): on a
+                        // real 40-module project half of all reported errors were this one, all wrong.
+                        config["rules"] = json!({ "missing-attribute": "ignore" });
+                    }
+                    let options = json!({ "configuration": config, "completions": { "autoImport": true } });
                     (options.clone(), json!({ "ty": options }))
                 }
                 "vscode-css-language-server" | "vscode-html-language-server" | "vscode-json-language-server" => (json!({ "provideFormatter": true }), json!({})),

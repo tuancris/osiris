@@ -1761,14 +1761,14 @@ pub static PAGES: &[Page] = &[
         title: "Language Servers",
         group: LANGUAGES,
         order: 400,
-        keywords: &["lsp", "language server", "debugger", "adapter", "dap", "install", "rust-analyzer", "gopls"],
+        keywords: &["lsp", "language server", "debugger", "adapter", "dap", "install", "uninstall", "ty", "python", "pyright", "rust-analyzer", "gopls"],
         project_scope: true,
         default_project: false,
         master: None,
         sections: &[Section {
             title: "",
             opts: &[Note {
-                text: "Language servers and debug adapters are installed and configured per server (languageServers in settings.toml).",
+                text: "Install, uninstall and choose the language server and debugger of each language.",
             }],
         }],
         native: "",

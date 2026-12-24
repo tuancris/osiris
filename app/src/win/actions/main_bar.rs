@@ -129,6 +129,7 @@ impl App {
             }
             "file.projectStructure" => (Action::ProjectStructure, "Ctrl+Alt+Shift+S"),
             "file.settings" => (Action::Settings(None), "Ctrl+Alt+S"),
+            "tools.languageServers" => (Action::Settings(Some("Language Servers".into())), ""),
             "file.newProjectsSettings" => (C(c), ""),
             "app.quit" => (A(EXIT), ""),
             "edit.undo" => (A(UNDO), "Ctrl+Z"),

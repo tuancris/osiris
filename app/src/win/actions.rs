@@ -600,6 +600,14 @@ pub fn run_action(hwnd: HWND, a: Action) {
         Action::RunTest(line) => {super::with_app(|a| a.run_test_at(line));}
         Action::SetIndent(n) => {super::with_app(|a| a.set_indent(n));}
         Action::RestartLsp(lang) => {super::with_app(|a| a.restart_lsp(lang));}
+        Action::StopLsp(server) => {
+            super::with_app(|a| {
+                // Stays off until restarted from the same menu, as in OpenIDEA.
+                let langs: Vec<_> = a.ide.lsp.iter().filter(|(_, l)| l.name == server).map(|(k, _)| *k).collect();
+                a.stop_server(server);
+                a.ide.lsp_failed.extend(langs);
+            });
+        }
         Action::DebugEval(e) => {
             super::with_app(|app| app.debug_eval_recall(e));
         }

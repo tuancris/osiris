@@ -71,7 +71,7 @@ impl Panel for NotificationsPanel {
                 let mut ax = card.x + 26.0;
                 let ay = card.y + 28.0 + lines.len().min(6) as f32 * 18.0;
                 for (k, (label, _)) in notice.actions.iter().enumerate() {
-                    let w = app.gfx.measure(label, Font::Ui13);
+                    let w = app.gfx.measure(label, Font::Ui13).ceil() + 2.0;
                     let h = Hit::Panel(tool, ACTION_BASE + i as u32 * 16 + k as u32);
                     let r = R::new(ax, ay, w, 20.0);
                     app.gfx.text(label, r, Font::Ui13, t.link, Align::Left);

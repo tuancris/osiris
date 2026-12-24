@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub(crate) mod form;
+pub(crate) mod servers;
 mod spec;
 mod spec_behavior;
 mod spec_editor;
@@ -186,6 +187,7 @@ fn keymap_roundtrip(){
 }
 pub struct SettingsDialog {
     ssh:Option<super::ssh::Page>,
+    servers: servers::Page,
     creating:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
     detecting:Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     interpreters:Vec<PathBuf>,
@@ -272,7 +274,7 @@ impl SettingsDialog {
             keymap_scroll: 0.0,
             done: false,
             project,
-            ssh:None, agents: None,
+            ssh:None, servers: Default::default(), agents: None,
         };
         let start = page.as_deref().and_then(|p| d.find_page(p)).or_else(|| d.roots.first().copied()).unwrap_or(0);
         // A group folder opens on its first page, like OpenIDEA.
@@ -360,7 +362,10 @@ impl SettingsDialog {
     /// Whether the selected page is drawn entirely by native code (no option sections).
     fn ssh_page(&self)->bool{self.spec().is_some_and(|p|p.id=="tools.sshConfigurations")}
     fn full_native(&self) -> bool {
-        matches!(self.page, 3 | 10 | 11 | 12)
+        matches!(self.page, 3 | 10 | 11 | 12) || self.servers_page()
+    }
+    fn servers_page(&self) -> bool {
+        self.spec().is_some_and(|p| p.id == "languages.servers")
     }
 
     fn apply(&mut self, app: &mut App) {
@@ -401,7 +406,9 @@ impl SettingsDialog {
             if owned(k) || *k=="save.on_deactivate" { continue }
             state::set(k, if self.checks[i] { "1" } else { "0" });
         }
+        let servers_before = state::options().language_servers.clone();
         let errors = self.form.apply();
+        let servers_changed = format!("{servers_before:?}") != format!("{:?}", state::options().language_servers);
         if errors.is_empty() && let Some(p)=self.ssh.as_mut() && p.dirty && let Err(e)=p.saved(){app.flash(e);return}
         if let Some(e) = errors.first() {
             app.flash(if errors.len() > 1 { format!("{e} (and {} more)", errors.len() - 1) } else { e.clone() });
@@ -414,10 +421,8 @@ impl SettingsDialog {
             for d in &mut app.docs {d.doc.indent=crate::state::default_indent();}
         }
         // A changed interpreter restarts the language server on the next edit.
-        if state::get(&interpreter_key_before) != old_interpreter {
-            app.ide.lsp.clear();
-            app.ide.lsp_failed.clear();
-            app.lsp_sync();
+        if servers_changed || state::get(&interpreter_key_before) != old_interpreter {
+            app.restart_servers();
         }
     }
 
@@ -515,6 +520,10 @@ impl Dialog for SettingsDialog {
         if let Some(which) = self.agents_page() {
             let page = self.agents.get_or_insert_with(|| super::agents::settings::Page::new(app));
             page.paint(app, which, R::new(px, top, pw, body.b() - 60.0 - top));
+        }
+        if self.servers_page() && let Some(spec) = spec {
+            let scope = self.form.scope(spec);
+            self.servers.paint(app, &mut self.form, scope, self.project.as_deref(), R::new(px, top + 4.0, pw, body.b() - 60.0 - top));
         }
         if spec.is_none() {
             let children: Vec<(usize, &'static str)> = self.nodes[self.cur].children.iter().map(|&c| (c, self.nodes[c].title)).collect();
@@ -698,6 +707,13 @@ impl Dialog for SettingsDialog {
 
     fn click(&mut self, app: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         if self.ssh_page() && id>=90000 && let Some(p)=self.ssh.as_mut(){self.search_focus=false;p.click(app,id,x,y,clicks);return}
+        if self.servers_page() && (servers::BASE..servers::END).contains(&id) {
+            let Some(spec) = self.spec() else { return };
+            let scope = self.form.scope(spec);
+            self.search_focus = false;
+            self.servers.click(app, &mut self.form, scope, id);
+            return;
+        }
         self.capture=None;
         if self.page==3&&id==3892{
             self.by_key=!self.by_key;self.filtering=false;self.capture=None;self.search_focus=false;
@@ -1003,6 +1019,7 @@ impl Dialog for SettingsDialog {
             return;
         }
         if self.page==12 {self.plugins.market.scroll(_x,lines);return}
+        if self.servers_page() {self.servers.wheel(_x, lines);return}
         if !self.full_native() && self.spec().is_some() {
             self.form.wheel(lines);
             return;

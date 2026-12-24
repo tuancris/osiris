@@ -228,16 +228,27 @@ pub fn debugpy_path(python: &Path) -> std::io::Result<Option<PathBuf>> {
 
 /// Installs `tool` into [`tools_root`], reporting progress lines. Blocking: run off the UI thread.
 pub fn install(tool: &str, progress: &(dyn Fn(String) + Sync)) -> Result<(), String> {
-    if tool == JAVA_BRIDGE {
-        return install_java_bridge(progress);
-    }
-    let tools = ide_tools::Tools::new(&data_root());
-    let cancel = ide_core::CancellationToken::new();
-    let emit = |e: ide_tools::InstallEvent| match e {
+    install_with(tool, &ide_core::CancellationToken::new(), &|e| match e {
         ide_tools::InstallEvent::Line { text } => progress(text),
         ide_tools::InstallEvent::Progress { message, .. } => progress(message),
-    };
-    tools.install(tool, &[], &cancel, &emit).map(|_| ()).map_err(|e| e.to_string())
+    })
+}
+
+/// [`install`] that can be cancelled and reports how far a download is.
+pub fn install_with(tool: &str, cancel: &ide_core::CancellationToken, emit: &(dyn Fn(ide_tools::InstallEvent) + Sync)) -> Result<(), String> {
+    if tool == JAVA_BRIDGE {
+        return install_java_bridge(&|text| emit(ide_tools::InstallEvent::Line { text }));
+    }
+    ide_tools::Tools::new(&data_root()).install(tool, &[], cancel, emit).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Removes a tool [`install`] put into [`tools_root`]. Blocking.
+pub fn uninstall(tool: &str) -> Result<(), String> {
+    if tool == JAVA_BRIDGE {
+        let dir = tools_root().join(tool);
+        return if dir.exists() { std::fs::remove_dir_all(dir).map_err(|e| e.to_string()) } else { Ok(()) };
+    }
+    ide_tools::Tools::new(&data_root()).uninstall(tool, &[]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Bump when the bridge source or build target changes so installed copies are rebuilt.

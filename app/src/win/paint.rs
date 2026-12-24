@@ -1455,7 +1455,7 @@ impl App {
         let mut ax = r.x + 30.0;
         let ay = r.y + 34.0 + lines.len() as f32 * 18.0;
         for (k, (label, _)) in n.actions.iter().enumerate() {
-            let lw = self.gfx.measure(label, Font::Ui13);
+            let lw = self.gfx.measure(label, Font::Ui13).ceil() + 2.0;
             let ar = R::new(ax, ay, lw, 20.0);
             self.gfx.text(label, ar, Font::Ui13, t.link, Align::Left);
             if self.is_hover(Hit::BalloonAction(k as u16)) {

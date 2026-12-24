@@ -196,7 +196,7 @@ impl Form {
         Self::with_dir(&config_dir(), project)
     }
 
-    fn with_dir(dir: &Path, project: Option<&Path>) -> Self {
+    pub(super) fn with_dir(dir: &Path, project: Option<&Path>) -> Self {
         let store = SettingsStore::load(dir, project);
         let mut f = Self {
             store,

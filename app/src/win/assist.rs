@@ -10,8 +10,8 @@ use crate::icons::{self, Icon};
 use crate::model::editor::{Caret, Document};
 use crate::model::highlight::Highlights;
 use crate::model::lsp::{self, CodeAction, Completion, Diag};
+use crate::model::servers;
 use crate::model::snippet::{self, Session};
-use parking_lot::Mutex;
 use std::path::PathBuf;
 use windows::Win32::Graphics::DirectWrite::*;
 
@@ -765,11 +765,8 @@ impl App {
 
     /// No server for `lang`: offer the managed one, once per language and session.
     pub fn offer_server(&mut self, lang: &'static str) {
-        if let Some(l) = INSTALLING.lock().as_ref() && lsp::installable(l).map(|s| s.0) == lsp::installable(lang).map(|s| s.0) {
-            return;
-        }
         let Some((tool, name)) = lsp::installable(lang) else { return };
-        if self.ide.assist.offered.contains(&tool) || crate::state::get(&format!("lsp.skip.{tool}")).as_deref() == Some("1") {
+        if servers::busy(tool) || !servers::enabled(tool) || self.ide.assist.offered.contains(&tool) || crate::state::get(&format!("lsp.skip.{tool}")).as_deref() == Some("1") {
             return;
         }
         self.ide.assist.offered.push(tool);
@@ -782,58 +779,74 @@ impl App {
     }
 
     pub fn install_server(&mut self, lang: &'static str, yes: bool) {
-        let Some((tool, name)) = lsp::installable(lang) else { return };
-        if !yes {
+        let Some((tool, _)) = lsp::installable(lang) else { return };
+        if yes {
+            self.tool_job(tool, false);
+        } else {
             crate::state::set(&format!("lsp.skip.{tool}"), "1");
+        }
+    }
+
+    /// Installs, reinstalls or removes a language server or debugger in the background.
+    pub fn tool_job(&mut self, tool: &'static str, remove: bool) {
+        if servers::busy(tool) {
             return;
         }
-        {
-            let mut busy = INSTALLING.lock();
-            if busy.is_some() {
-                drop(busy);
-                return self.flash("Another language server is being installed");
-            }
-            *busy = Some(lang);
+        // A removed server is not offered again; Settings still has it.
+        crate::state::set(&format!("lsp.skip.{tool}"), if remove { "1" } else { "" });
+        let stopped = self.stop_server(tool);
+        servers::start(tool, remove, stopped, self.notify());
+        self.flash(if remove { format!("Uninstalling {tool}…") } else { format!("Installing {tool}…") });
+    }
+
+    /// Stops the running copies of a server and takes its problems out of the editor.
+    pub fn stop_server(&mut self, server: &str) -> bool {
+        let langs: Vec<&'static str> = self.ide.lsp.iter().filter(|(_, l)| l.name == server).map(|(k, _)| *k).collect();
+        for lang in &langs {
+            self.ide.lsp.remove(lang);
+            self.ide.diags.retain(|p, _| lsp::language_id(p) != Some(lang));
         }
-        self.flash(format!("Installing {tool}…"));
-        let notify = self.notify();
-        std::thread::spawn(move || {
-            let n = notify.clone();
-            let progress = move |line: String| {
-                if !line.trim().is_empty() {
-                    PROGRESS.lock().replace(line.trim().chars().take(140).collect());
-                    n();
-                }
-            };
-            let r = crate::model::adapters::install(tool, &progress);
-            RESULTS.lock().push((lang, name, r));
-            *INSTALLING.lock() = None;
-            notify();
-        });
+        self.ide.comp = None;
+        self.mouse_hover = None;
+        !langs.is_empty()
+    }
+
+    /// After a change in Settings › Language Servers: every file gets the server it should have.
+    pub fn restart_servers(&mut self) {
+        self.ide.lsp.clear();
+        self.ide.lsp_failed.clear();
+        self.ide.diags.clear();
+        self.lsp_sync();
     }
 
     pub fn poll_servers(&mut self) {
-        if let Some(line) = PROGRESS.lock().take() {
-            self.flash(line);
-        }
-        let done = std::mem::take(&mut *RESULTS.lock());
-        for (lang, name, r) in done {
-            match r {
-                Ok(()) => {
-                    self.ide.lsp_failed.clear();
-                    self.lsp_sync();
-                    self.notice(format!("{name} code assistance is ready"), "Suggestions appear as you type. Ctrl+Space opens them, Ctrl+Q shows documentation.", 0, vec![]);
+        for d in servers::take_done() {
+            // A debugger is not a language's server: `None`.
+            let lang = servers::LANGUAGES.iter().find(|l| l.servers().iter().any(|s| s.0 == d.tool));
+            let manage = vec![("Language Servers…".to_owned(), Action::Settings(Some("Language Servers".into())))];
+            match (d.result, lang) {
+                _ if d.cancelled => self.flash(format!("Installing {} was cancelled", d.tool)),
+                (Err(e), _) => {
+                    let verb = if d.removed { "uninstall" } else { "install" };
+                    self.notice(format!("Could not {verb} {}", d.tool), e, 2, manage);
                 }
-                Err(e) => self.notice(format!("Could not install {name} code assistance"), e, 2, vec![("Retry".into(), Action::InstallServer(lang, true))]),
+                (Ok(()), _) if d.removed => self.notice(format!("{} was uninstalled", d.tool), "You can install it again in Settings.", 0, manage),
+                (Ok(()), Some(l)) => {
+                    // The offer it answers has nothing left to click.
+                    for n in &mut self.notices {
+                        if n.actions.iter().any(|(_, a)| matches!(a, Action::InstallServer(id, _) if l.ids.contains(id))) {
+                            n.actions.clear();
+                        }
+                    }
+                    self.notice(format!("{} code assistance is ready", l.name), "Suggestions appear as you type. Ctrl+Space opens them, Ctrl+Q shows documentation.", 0, manage);
+                }
+                (Ok(()), None) => self.notice(format!("{} installed", d.tool), "Ready for debugging.", 0, manage),
             }
+            self.ide.lsp_failed.clear();
+            self.lsp_sync();
         }
     }
 }
-
-static INSTALLING: Mutex<Option<&'static str>> = Mutex::new(None);
-static PROGRESS: Mutex<Option<String>> = Mutex::new(None);
-#[allow(clippy::type_complexity)]
-static RESULTS: Mutex<Vec<(&'static str, &'static str, Result<(), String>)>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 #[path = "assist_tests.rs"]
