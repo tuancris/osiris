@@ -10,12 +10,13 @@ use windows::core::w;
 
 const SQL: &str = "CREATE OR REPLACE FUNCTION dong_bo(ids integer[]) RETURNS void AS $$\nBEGIN\n    INSERT INTO ke_hoach_vat_tu (\n        step_code,\n        source_model,\n        source_id,\n        so_luong,\n        ghi_chu\n    )\n    SELECT\n        'KH',\n        'ke.hoach.san.xuat',\n        k.id,\n        SUM(l.qty) + 1,\n        k.ghi_chu\n    FROM ke_hoach k\n    JOIN line l ON l.ke_hoach_id = k.id\n    WHERE k.id = ANY(ids);\n\n    INSERT INTO users (id, name) VALUES (42, 'Đỗ Lan'), (43, 'Minh');\nEND;\n$$ LANGUAGE plpgsql;\n";
 
-fn app(file: &std::path::Path, height: f32) -> App {
+fn app(file: &std::path::Path, height: f32, project: Option<PathBuf>) -> App {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Osiris inlay test"), WS_POPUP, 0, 0, 1280, 900, None, None, None, None).unwrap();
         let mut a = App::new(h, gfx::Gfx::new(h, 96.0).unwrap(), true);
         (a.width, a.height, a.active_window) = (1280.0, height, true);
+        a.project = project;
         a.open_file(file);
         a.focus = Focus::Editor;
         a.paint();
@@ -57,7 +58,7 @@ fn insert_columns_beside_their_values() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("dong_bo.sql");
     std::fs::write(&file, SQL).unwrap();
-    let mut a = app(&file, 860.0);
+    let mut a = app(&file, 860.0, None);
     let model = line_of(&a, "'ke.hoach");
     until(&mut a, "hints", |a| !labels(a, model).is_empty());
     assert_eq!(labels(&a, model), ["source_model"]);
@@ -105,7 +106,7 @@ fn headers_stick_and_lead_back() {
     }
     src += "\n    def cancel(self):\n        pass\n";
     std::fs::write(&file, src).unwrap();
-    let mut a = app(&file, 700.0);
+    let mut a = app(&file, 700.0, None);
     assert!(sticky::lines(&a.docs[a.active]).is_empty());
     assert!(!a.docs[a.active].doc.regions.is_empty(), "fold arrows need the regions of a file just opened");
     a.doc_mut().unwrap().doc.scroll_line = 30.0;
@@ -141,8 +142,7 @@ fn inlay_flow() {
     let root = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
     let file = root.join("sale.py");
     std::fs::write(&file, "def confirm(date: str, force: bool = False) -> int:\n    return 1\n\n\ntotal = confirm('today', True)\nnames = [str(total)]\n").unwrap();
-    let mut a = app(&file, 860.0);
-    a.project = Some(root);
+    let mut a = app(&file, 860.0, Some(root));
     until(&mut a, "hints of the call", |a| labels(a, 4).len() == 3);
     let l = labels(&a, 4);
     assert!(l[0].contains("int") && l[1].starts_with("date") && l[2].starts_with("force"), "{l:?}");

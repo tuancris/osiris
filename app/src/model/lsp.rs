@@ -1281,7 +1281,9 @@ fn parse_inlay(h: &Value) -> Option<crate::win::inlays::Raw> {
         Some(2) => Kind::Parameter,
         _ => Kind::Other,
     };
-    Some(Raw { line, col, label: label.trim().to_owned(), kind })
+    // Code made at run time (Odoo's `self.env[...]`) would show ": Unknown" on every other line.
+    let vague = kind == Kind::Type && (label.contains("Unknown") || label.contains("@Todo") || label.trim_matches([':', ' ', '-', '>']) == "Any");
+    (!vague).then(|| Raw { line, col, label: label.trim().to_owned(), kind })
 }
 
 fn pos_of(v: &Value) -> (u32, u32) {
@@ -1654,6 +1656,15 @@ pub fn filter_completions(items: &[Completion], prefix: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inlay_labels() {
+        let hint = |label: Value, kind: u64| parse_inlay(&json!({ "position": { "line": 4, "character": 5 }, "label": label, "kind": kind })).map(|h| h.label);
+        assert_eq!(hint(json!([{ "value": ": " }, { "value": "int" }]), 1).as_deref(), Some(": int"));
+        assert_eq!(hint(json!("Unknown="), 2).as_deref(), Some("Unknown="));
+        assert_eq!(hint(json!(": list[Unknown]"), 1), None);
+        assert_eq!(hint(json!(": Any"), 1), None);
+    }
 
     #[test]
     fn utf16_positions_round_trip() {
