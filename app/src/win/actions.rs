@@ -623,7 +623,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         }
         return;
     }
-    if super::with_app(|a| super::viewers::command(a, c) || super::http::command(a, c) || super::panels::services::command(a, c)) == Some(true) { return; }
+    if super::with_app(|a| super::viewers::command(a, c) || super::http::command(a, c) || super::panels::services::command(a, c) || super::panels::database::command(a, c)) == Some(true) { return; }
     if (c.starts_with("vcs.") || c.starts_with("git.")) && super::with_app(|a| super::vcs::forms::command(a,c)) == Some(true) { return; }
     if let Some(tool) = c.strip_prefix("debugger.install:") {
         super::with_app(|app| app.install_debugger(tool));

@@ -100,7 +100,7 @@ pub(super) fn icon(kind: u8) -> Option<Icon> {
         15 => super::templates::TEMPLATE,
         17 => icons::FT_TEXT,
         25 => icons::N_TYPE,
-        _ => return None,
+        _ => return super::panels::database::kind_icon(kind),
     })
 }
 
@@ -270,6 +270,10 @@ impl App {
             l.completion(&path, &od.doc.rope, od.doc.caret, trigger);
             return;
         }
+        if let Some(items) = super::panels::database::completions(self, start, trigger, explicit) {
+            self.ide.assist.asked = Some((path.clone(), start, explicit && !items.is_empty()));
+            return self.completion_answer(&path, items, false);
+        }
         let prose = path.extension().and_then(|e| e.to_str()).is_none_or(|e| matches!(e, "txt" | "md" | "log"));
         if trigger.is_some_and(|c| c != '.') || (prose && !explicit) || (trigger.is_some() && !self.has_postfix()) {
             return;
@@ -423,6 +427,9 @@ impl App {
         self.mark_edit();
         self.ensure_caret_visible();
         self.after_edit();
+        if item.kind == super::panels::database::SCHEMA_KIND {
+            self.complete(Some('.'), false);
+        }
         if ins.call && crate::state::options().editor.completion.parameter_info {
             self.parameter_info(Some('('));
         }

@@ -25,6 +25,9 @@ pub struct Console {
     pub revision: u64,
     /// Lines ever pushed; with `lines.len()` it gives each line a stable id across trimming and clears.
     pub pushed: usize,
+    /// Size of `lines`, and the cycle buffer it is kept in (0: only the number of lines counts).
+    pub chars: usize,
+    pub max_chars: usize,
     /// ANSI colour runs of lines that had escape codes, by line id (see `line_id`).
     pub colors: std::collections::HashMap<usize, Vec<Span>>,
     /// The results of a run of tests.
@@ -134,14 +137,27 @@ impl Console {
     pub fn push(&mut self, s: Stream, line: String) {
         let (line, spans) = if line.contains('\x1b') { strip_ansi(&line) } else { (line, Vec::new()) };
         self.pushed += 1;
+        self.chars = if self.lines.is_empty() { 0 } else { self.chars } + line.len();
         if !spans.is_empty() {
             self.colors.insert(self.pushed - 1, spans);
         }
         self.lines.push((s, line));
-        if self.lines.len() > MAX_LINES {
-            // Amortize shifting the contiguous log during sustained output.
-            let drop = (self.lines.len() - MAX_LINES).max(256);
-            self.lines.drain(..drop);
+        // A larger buffer holds more lines too.
+        let most = MAX_LINES.max(self.max_chars / 50);
+        // Amortize shifting the contiguous log during sustained output.
+        let mut drop = if self.lines.len() > most { (self.lines.len() - most).max(256) } else { 0 };
+        if self.max_chars > 0 && self.chars > self.max_chars {
+            let keep = self.max_chars - self.max_chars / 16;
+            let (mut n, mut left) = (0, self.chars);
+            while left > keep && n + 1 < self.lines.len() {
+                left = left.saturating_sub(self.lines[n].1.len());
+                n += 1;
+            }
+            drop = drop.max(n);
+        }
+        if drop > 0 {
+            let gone: usize = self.lines.drain(..drop).map(|l| l.1.len()).sum();
+            self.chars = self.chars.saturating_sub(gone);
             let first = self.line_id(0);
             self.colors.retain(|k, _| *k >= first);
         }
@@ -178,6 +194,8 @@ impl Runner {
                 title: String::new(),
                 revision: 0,
                 pushed: 0,
+                chars: 0,
+                max_chars: 0,
                 colors: Default::default(),
                 tests: None,
             })),
@@ -582,7 +600,7 @@ mod tests {
         let (txt, spans) = strip_ansi("\x1b[38;2;1;2;3mT\x1b[K\x1b[");
         assert_eq!(txt, "T");
         assert_eq!(spans, vec![(0, 1, AnsiColor::Rgb(0x010203ff))]);
-        let mut c = Console { lines: vec![], running: false, generation: 0, pending: 0, title: String::new(), revision: 0, pushed: 0, colors: Default::default(), tests: None };
+        let mut c = Console { lines: vec![], running: false, generation: 0, pending: 0, title: String::new(), revision: 0, pushed: 0, chars: 0, max_chars: 0, colors: Default::default(), tests: None };
         c.push(Stream::Out, "plain".into());
         c.push(Stream::Err, "\x1b[31mE\x1b[0m".into());
         assert_eq!(c.lines[1].1, "E");

@@ -3,7 +3,7 @@
 
 use super::engine::{self, Inbox, engine};
 use super::view::{DataView, IDS, Origin, Reply, discard_dialog};
-use super::{console, dbicons as ic, exportdlg};
+use super::{dbicons as ic, exportdlg, sqlbar};
 use crate::icons::{self, Icon};
 use crate::win::app::{App, Focus, Hit, OpenDoc, Tool};
 use crate::win::gfx::{Align, Font, R};
@@ -11,11 +11,10 @@ use crate::win::input::Mods;
 use crate::win::menu::{Action, MenuItem};
 use crate::win::panel::Panel;
 use crate::win::sys;
-use ide_core::CancellationToken;
 use ide_db::{DataSource, QueryResult};
 use std::any::Any;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const T: Tool = Tool::DatabaseOutput;
 const CLEAR: u32 = 1;
@@ -34,9 +33,8 @@ const LINE_H: f32 = 18.0;
 /// What background work reports to the panel.
 pub enum Msg {
     View(u32, u64, Reply),
-    /// A console statement finished: (console run, source, console, statement, limit, result).
-    Ran { run: u64, source: DataSource, console: PathBuf, sql: String, result: Result<QueryResult, String> },
-    RunDone(u64),
+    /// News from the statements of SQL files.
+    Sql(sqlbar::Event),
     Clip(String),
     Exported(PathBuf, Result<usize, String>),
 }
@@ -61,8 +59,6 @@ pub struct Output {
     in_page: Option<u32>,
     dragged: u32,
     next: u32,
-    run: Option<(u64, CancellationToken)>,
-    runs: u64,
     exported: Option<PathBuf>,
 }
 
@@ -111,7 +107,7 @@ pub fn page_wheel(a: &mut App, x: f32, y: f32, lines: f32, horizontal: bool) {
 
 /// An editor tab is about to close: `false` while the user is asked about unsubmitted changes.
 pub fn closing(a: &mut App, i: usize) -> bool {
-    let Some(id) = a.docs.get(i).and_then(|d| d.page.as_deref()).and_then(page_id) else { return true };
+    let Some(id) = a.docs.get(i).and_then(|d| d.page.as_deref()).and_then(page_id) else { return sqlbar::closing(a, i) };
     let dirty = a.panel::<Output, _>(T, |o, _| {
         let dirty = o.pages.iter().any(|v| v.id == id && v.dirty());
         if !dirty {
@@ -135,6 +131,9 @@ pub fn closing(a: &mut App, i: usize) -> bool {
 /// Quitting or switching the project: shows the first table with unsubmitted changes and asks
 /// about them. `true` keeps everything open.
 pub fn unsubmitted(a: &mut App) -> bool {
+    if sqlbar::uncommitted(a) {
+        return true;
+    }
     if !a.panels.contains_key(&T) {
         return false;
     }
@@ -207,7 +206,7 @@ impl Output {
         }
     }
 
-    fn line(&mut self, text: impl Into<String>, error: bool) {
+    pub fn line(&mut self, text: impl Into<String>, error: bool) {
         for l in text.into().lines() {
             self.log.push_back(Line { text: l.chars().take(2000).collect(), error });
         }
@@ -217,36 +216,16 @@ impl Output {
         self.follow = true;
     }
 
-    /// Runs statements of a console one after the other, stopping at the first error.
-    pub fn execute(&mut self, a: &App, source: DataSource, console: PathBuf, statements: Vec<String>) {
-        if let Some((_, c)) = self.run.take() {
-            c.cancel();
-        }
-        self.runs += 1;
-        let (run, cancel) = (self.runs, CancellationToken::new());
-        self.run = Some((run, cancel.clone()));
-        // The console's former results make room for the new ones.
-        self.results.retain(|v| v.console.as_ref() != Some(&console));
+    /// The former results of a console make room for new ones.
+    pub fn clear_console(&mut self, console: &Path) {
+        self.results.retain(|v| v.console.as_deref() != Some(console));
         self.tab = 0;
         self.in_page = None;
-        let eng = engine(a.notify());
-        let db = eng.db(a.project.as_deref());
-        let limit = DataView::new(a, 0, source.clone(), Origin::Query { sql: String::new() }).limit() as usize;
-        eng.run(Inbox::Output, async move {
-            for sql in statements {
-                let result = db.execute(&source.id, &sql, limit, &cancel).await.map_err(engine::msg);
-                let failed = result.is_err();
-                eng.post(Inbox::Output, Msg::Ran { run, source: source.clone(), console: console.clone(), sql, result });
-                if failed {
-                    break;
-                }
-            }
-            Msg::RunDone(run)
-        });
     }
 
-    fn ran(&mut self, a: &App, source: DataSource, console: PathBuf, sql: String, result: Result<QueryResult, String>) {
-        self.line(format!("{}> {}", source.name, sql.trim()), false);
+    pub fn ran(&mut self, a: &App, source: DataSource, console: PathBuf, origin: Origin, result: Result<QueryResult, String>) {
+        let plan = if matches!(origin, Origin::Plan { .. }) { "EXPLAIN " } else { "" };
+        self.line(format!("{}> {plan}{}", source.name, origin.sql().trim()), false);
         let r = match result {
             Ok(r) => r,
             Err(e) => {
@@ -269,7 +248,7 @@ impl Output {
         let n = if r.has_more { format!("{}+ rows", r.rows.len()) } else { super::sqltext::rows_label(r.rows.len()) };
         self.line(format!("{n} retrieved in {took}"), false);
         let id = self.new_id();
-        let mut v = DataView::new(a, id, source, Origin::Query { sql });
+        let mut v = DataView::new(a, id, source, origin);
         v.console = Some(console);
         v.show(r);
         self.results.push(v);
@@ -348,7 +327,7 @@ impl Panel for Output {
     }
     fn actions(&self, _: &App) -> Vec<(u32, Icon, &'static str)> {
         let mut v = vec![(CLEAR, icons::DELETE, "Clear All")];
-        if self.run.is_some() {
+        if sqlbar::running() {
             v.insert(0, (STOP, icons::STOP, "Stop"));
         }
         v
@@ -360,7 +339,7 @@ impl Panel for Output {
             self.in_page = None;
         }
         if self.log.is_empty() && self.results.is_empty() {
-            let text = if self.run.is_some() { "Executing…" } else { "Execute a statement in a query console with Ctrl+Enter" };
+            let text = if sqlbar::running() { "Executing…" } else { "Execute a statement of an SQL file with Ctrl+Enter" };
             return a.ui_empty(b, text, &[]);
         }
         self.tab = self.tab.min(self.results.len());
@@ -389,17 +368,16 @@ impl Panel for Output {
         }
     }
     fn action(&mut self, a: &mut App, id: u32) {
+        if sqlbar::chosen(a, id) {
+            return;
+        }
         match id {
             CLEAR => {
                 self.log.clear();
                 self.results.clear();
                 self.tab = 0;
             }
-            STOP => {
-                if let Some((_, c)) = &self.run {
-                    c.cancel();
-                }
-            }
+            STOP => sqlbar::cancel_all(),
             CLOSE_ALL => {
                 self.results.clear();
                 self.tab = 0;
@@ -484,16 +462,7 @@ impl Panel for Output {
                         v.reply(a, seq, r);
                     }
                 }
-                Msg::Ran { run, source, console, sql, result } => {
-                    if self.run.as_ref().is_some_and(|(r, _)| *r == run) {
-                        self.ran(a, source, console, sql, result);
-                    }
-                }
-                Msg::RunDone(run) => {
-                    if self.run.as_ref().is_some_and(|(r, _)| *r == run) {
-                        self.run = None;
-                    }
-                }
+                Msg::Sql(e) => sqlbar::event(a, self, e),
                 Msg::Clip(text) => {
                     sys::clipboard_set(a.hwnd, &text);
                     a.flash("Copied to the clipboard");
@@ -509,20 +478,6 @@ impl Panel for Output {
     }
 }
 
-/// Ctrl+Enter in a query console: runs the statement at the caret or the selected ones.
-pub fn run_console(a: &mut App) -> bool {
-    let Some((source, path, statements)) = console::to_run(a) else { return false };
-    if statements.is_empty() {
-        a.flash("Nothing to run: put the caret in a statement");
-        return true;
-    }
-    let focus = a.focus;
-    a.show_tool(T);
-    a.focus = focus;
-    a.panel::<Output, _>(T, |o, a| o.execute(a, source, path, statements));
-    true
-}
-
 #[cfg(test)]
 impl Output {
     pub fn page_ids(&self) -> Vec<u32> {
@@ -535,6 +490,6 @@ impl Output {
         self.log.iter().map(|l| format!("{}{}\n", if l.error { "! " } else { "" }, l.text)).collect()
     }
     pub fn running(&self) -> bool {
-        self.run.is_some()
+        sqlbar::running()
     }
 }

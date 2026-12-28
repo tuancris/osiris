@@ -495,7 +495,7 @@ fn backend(a: &mut App, c: &str) {
     };
     a.archive_run();
     a.runner.start(c.into(), program, args, &root, a.notify());
-    a.bottom_tool = Some(Tool::Run);
+    a.show_run(Tool::Run);
 }
 #[test]
 fn moves_elements() {

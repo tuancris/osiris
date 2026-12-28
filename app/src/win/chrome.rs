@@ -234,6 +234,7 @@ impl App {
         if !breakpoint && self.target_at(line).is_some() {
             self.gfx.icon(GUTTER_RUN, dark, gx - FOLD - BAR - ICONS + 3.0, y + (lh - 14.0) / 2.0, 14.0);
         }
+        super::panels::database::sql_gutter(self, d, line, gx - FOLD - BAR - ICONS + 3.0, y);
         let folded = d.fold_at(line).is_some();
         if crate::state::options().editor.folding.show_outline && (folded || hover && d.region_at(line).is_some_and(|r| r.end > r.start)) {
             let ic = if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
@@ -326,7 +327,7 @@ impl App {
         };
         self.archive_run();
         self.runner.start_opts(short, prog, args, &cwd, &[], true, self.notify());
-        self.bottom_tool = Some(Tool::Run);
+        self.show_run(Tool::Run);
         self.console_follow = true;
     }
 

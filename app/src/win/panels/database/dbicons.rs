@@ -33,6 +33,16 @@ pub const TABLE: Icon = icon!("table", light_only);
 pub const VIEW: Icon = icon!("view", light_only);
 pub const MATVIEW: Icon = icon!("matview", light_only);
 pub const COLUMN: Icon = icon!("column", light_only);
+pub const COLUMNS: Icon = icon!("columns", light_only);
+pub const PLAN: Icon = icon!("plan", light_only);
+pub const COMMIT: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/vcs/commit.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/vcs/commit_dark.svg"))),
+};
+pub const ROLLBACK: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/vcs/revert.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/vcs/revert_dark.svg"))),
+};
 pub const COLUMN_KEY: Icon = icon!("columnKey");
 pub const COLUMN_FK: Icon = icon!("columnForeignKey");
 pub const KEY: Icon = icon!("key");

@@ -388,6 +388,12 @@ pub fn command(app: &mut App, c: &str) -> bool {
 }
 
 pub fn tip(id: u32) -> Option<(String, &'static str)> {
+    if let Some(t) = super::panels::database::sql_tip(id) {
+        return Some(t);
+    }
+    if id == super::runopts::TO_CURSOR_HIT {
+        return Some(("Run to Cursor".into(), "Alt+F9"));
+    }
     if let Some(m) = MODES.iter().find(|m| m.0 == id) {
         return Some((m.3.into(), ""));
     }
@@ -457,6 +463,12 @@ pub fn drag(app: &mut App, x: f32, y: f32) {
 
 /// Mouse released on the control it was pressed on.
 pub fn click(app: &mut App, id: u32, x: f32, y: f32) {
+    if super::panels::database::sql_click(app, id) {
+        return;
+    }
+    if id == super::runopts::TO_CURSOR_HIT {
+        return app.click_to_cursor();
+    }
     if let Some(m) = MODES.iter().find(|m| m.0 == id) {
         return set_mode(app, m.1);
     }

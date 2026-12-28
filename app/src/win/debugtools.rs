@@ -197,7 +197,7 @@ pub fn poll(app: &mut App) {
                 match Dap::compiled_with(&l.program, &args, &env, &l.cwd, bps, app.notify(), &l.java) {
                     Ok(d) => {
                         app.install_debug(d);
-                        app.bottom_tool = Some(Tool::Debug);
+                        app.show_run(Tool::Debug);
                     }
                     Err(e) => app.debug_failed(e, retry),
                 }

@@ -106,7 +106,7 @@ impl App {
         let (action, key) = match c {
             _ if let Some((on, key)) = crate::win::search::commands::supports(self, c) => (if on { C(c) } else { Action::None }, if key.is_empty() { hint } else { key }),
             _ if let Some((on, key)) = crate::win::navwin::supports(self, c) => (if on { C(c) } else { Action::None }, key),
-            _ if let Some(on) = crate::win::viewers::supports(self, c).or_else(|| crate::win::http::supports(self, c)).or_else(|| crate::win::panels::services::supports(self, c)) => (if on { C(c) } else { Action::None }, ""),
+            _ if let Some(on) = crate::win::viewers::supports(self, c).or_else(|| crate::win::http::supports(self, c)).or_else(|| crate::win::panels::services::supports(self, c)).or_else(|| crate::win::panels::database::supports(self, c)) => (if on { C(c) } else { Action::None }, ""),
             "file.importSettings"
             | "workspace.create"
             | "workspace.open"
@@ -610,8 +610,7 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
                 "code.commentBlock"|"code.unwrap"=>{if let Some(d)=a.doc_mut(){extended::selection(&mut d.doc,c);a.rehighlight();a.ensure_caret_visible()}}
                 "code.parameterInfo" => a.parameter_info(None),
                 "build.buildProject" if a.project.is_some() => {
-                    a.show_tool(Tool::Build);
-                    a.with_panel(Tool::Build, |p, a| p.action(a, 1));
+                    crate::win::runopts::build_project(a);
                 }
                 "run.chooseConfig" | "run.chooseDebugConfig" => {
                     a.open_config_chooser(if c == "run.chooseConfig" { Mode::Run } else { Mode::Debug })

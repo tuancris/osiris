@@ -1,11 +1,10 @@
 //! Query consoles: SQL files in `<data>\consoles\db\<data source>`, edited like any other file.
 //! Ctrl+Enter runs the statement at the caret; results show in Database Output.
 
-use super::engine::{consoles_dir, engine};
-use super::sqltext::{safe_name, statements_to_run};
+use super::engine::consoles_dir;
+use super::sqltext::safe_name;
 use crate::win::app::App;
 use ide_db::DataSource;
-use std::path::PathBuf;
 
 /// Opens the console of a data source, creating it on first use.
 pub fn open(a: &mut App, source: &DataSource) {
@@ -20,17 +19,4 @@ pub fn open(a: &mut App, source: &DataSource) {
     } else {
         a.notice("Cannot open the query console", path.to_string_lossy(), 2, vec![]);
     }
-}
-
-/// The active editor's data source, file and the statements Ctrl+Enter runs, when it is a console.
-pub fn to_run(a: &App) -> Option<(DataSource, PathBuf, Vec<String>)> {
-    let d = a.doc().filter(|d| d.page.is_none())?;
-    let path = d.doc.path.clone()?;
-    let folder = path.strip_prefix(consoles_dir()).ok()?.components().next()?.as_os_str().to_string_lossy().into_owned();
-    let sources = engine(a.notify()).db(a.project.as_deref()).sources().unwrap_or_default();
-    let source = sources.into_iter().find(|s| safe_name(&s.id) == folder)?;
-    let text = d.doc.rope.to_string();
-    let selection = d.doc.has_selection().then(|| d.doc.selection());
-    let statements = statements_to_run(&text, d.doc.caret, selection, source.driver);
-    Some((source, path, statements))
 }

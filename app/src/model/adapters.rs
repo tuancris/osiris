@@ -116,9 +116,15 @@ pub fn netcoredbg() -> std::io::Result<PathBuf> {
     exe(NETCOREDBG, "netcoredbg", &[])
 }
 
+/// The LLDB DAP of Settings › Debugger, when it is there.
+pub fn lldb_dap_setting() -> Option<PathBuf> {
+    let s = crate::state::options().debugger.cpp.lldb_dap_executable.trim().trim_matches('"').to_owned();
+    Some(PathBuf::from(s)).filter(|p| p.is_absolute() && p.is_file())
+}
+
 #[cfg(target_os = "macos")]
 pub fn lldb_dap() -> Option<PathBuf> {
-    on_path("lldb-dap").or_else(|| {
+    lldb_dap_setting().or_else(|| on_path("lldb-dap")).or_else(|| {
         let output = std::process::Command::new("/usr/bin/xcrun").args(["--find", "lldb-dap"]).output().ok()?;
         let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
         (output.status.success() && path.is_file()).then_some(path)

@@ -59,7 +59,7 @@ pub fn open(a: &mut App, v: &DataView) {
     let source = match &v.origin {
         Origin::Table { schema, table } if !schema.is_empty() => format!("{schema}.{table}"),
         Origin::Table { table, .. } => table.clone(),
-        Origin::Query { sql } => sql.split_whitespace().collect::<Vec<_>>().join(" "),
+        Origin::Query { sql, .. } | Origin::Plan { sql, .. } => sql.split_whitespace().collect::<Vec<_>>().join(" "),
     };
     let mut d = ExportDialog {
         source,

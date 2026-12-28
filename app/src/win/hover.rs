@@ -176,7 +176,7 @@ impl App {
     fn hover_timer(&self) {
         #[cfg(not(test))]
         unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, DELAY_MS, None);
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, self.hover_delay(DELAY_MS), None);
         }
     }
 
@@ -184,6 +184,9 @@ impl App {
         let d = &self.doc()?.doc;
         let path = d.path.clone()?;
         let pos = self.pos_at(x, y)?;
+        if let Some(s) = self.selected_value(pos) {
+            return Some(s);
+        }
         let line = d.rope.char_to_line(pos);
         let start = d.rope.line_to_char(line);
         let chars: Vec<char> = d.rope.line(line).chars().take(2000).collect();
@@ -228,12 +231,13 @@ impl App {
         if h.pos == super::vcs::blame::CARD {
             return super::vcs::blame::fire(self);
         }
-        let (path, pos, expr) = (h.path.clone(), h.pos, h.expr.clone());
+        let (path, pos, expr, range) = (h.path.clone(), h.pos, h.expr.clone(), h.range);
+        let value = self.shows_value(range);
         let diags = self.problems_at(&path, pos);
         if let Some(h) = self.mouse_hover.as_mut() {
             h.diags = diags.clone();
         }
-        if let Some(d) = self.ide.dap.as_mut().filter(|d| d.state == crate::model::dap::State::Stopped && !expr.is_empty()) {
+        if let Some(d) = self.ide.dap.as_mut().filter(|d| value && d.state == crate::model::dap::State::Stopped && !expr.is_empty()) {
             d.hover_eval(&expr);
             return;
         }
@@ -270,7 +274,7 @@ impl App {
         if h.pos == super::vcs::blame::CARD {
             return h.md.clone();
         }
-        if let Some(d) = self.ide.dap.as_ref().filter(|d| d.state == crate::model::dap::State::Stopped && !h.expr.is_empty()) {
+        if let Some(d) = self.ide.dap.as_ref().filter(|d| d.state == crate::model::dap::State::Stopped && !h.expr.is_empty() && self.shows_value(h.range)) {
             let (expr, v) = d.hover_value.as_ref()?;
             let v = v.as_ref().filter(|_| *expr == h.expr)?;
             let value: String = v.value.chars().take(400).collect::<String>().replace("```", "'''");

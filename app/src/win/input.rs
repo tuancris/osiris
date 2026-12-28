@@ -239,7 +239,7 @@ impl App {
             // Start the shell while the pointer travels to the click.
             self.panel::<super::terminal::Terminal, _>(Tool::Terminal, |t, a| t.prewarm(a));
         }
-        let hover_changed = self.hover_track(x, y, h == Some(Hit::EditorText));
+        let hover_changed = self.hover_track(x, y, h == Some(Hit::EditorText)) | self.to_cursor_moved();
         if h != self.hover || header_hover_changed {
             if h != self.hover { self.tip_track(h); }
             self.hover = h;
@@ -508,8 +508,10 @@ impl App {
         }
         let was = self.pressed.take();
         if let Drag::Panel(t) = self.drag { self.with_panel(t, |p, app| p.release(app, x, y)); }
-        self.drag = Drag::None;
+        let selected = std::mem::replace(&mut self.drag, Drag::None) == Drag::Select;
         let h = self.hit_at(x, y);
+        // The value of what was just selected.
+        if selected { self.hover_track(x, y, h == Some(Hit::EditorText)); }
         if let Some(Hit::Tab(i))=was && (x<0.||y<0.||x>=self.width||y>=self.height)
             && let Some(d)=self.docs.get(i) && let Some(path)=d.doc.path.as_ref(){
             if d.doc.dirty(){self.flash("Save changes before moving to a new window");}
@@ -578,8 +580,9 @@ impl App {
             }
             Some(Hit::Run) => {
                 let name=self.run_widget().map(|w|w.0).unwrap_or_else(||self.run_title());
-                if self.run_live(&name) { self.stop_run_named(&name,true); }
-                self.run_selected(false);
+                if self.run_live(&name) {
+                    super::runopts::confirm_rerun(self, &name.clone(), move |a| { a.stop_run_named(&name,true); a.run_selected(false); });
+                } else { self.run_selected(false); }
             }
             Some(Hit::Debug) => {
                 self.run_selected(true);
@@ -774,7 +777,7 @@ impl App {
         }
     }
 
-    pub(super) fn slot(&mut self, a: Anchor) -> &mut Option<Tool> {
+    pub fn slot(&mut self, a: Anchor) -> &mut Option<Tool> {
         match a {
             Anchor::Left => &mut self.left_tool,
             Anchor::Right => &mut self.right_tool,

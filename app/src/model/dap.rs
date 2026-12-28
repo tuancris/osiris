@@ -331,6 +331,8 @@ impl Dap {
             title,
             revision: 0,
             pushed: 0,
+            chars: 0,
+            max_chars: 0,
             colors: Default::default(),
             tests: None,
         }));
@@ -396,7 +398,10 @@ impl Dap {
                 ad::java_bridge()?;
                 ("java", bridge_java(cwd).map_or_else(||ad::java("java"),Ok)?)
             }
-            "exe" if cfg!(windows) => ("lldb", ad::codelldb()?),
+            "exe" if cfg!(windows) => match ad::lldb_dap_setting() {
+                Some(exe) => ("lldb-dap", exe),
+                None => ("lldb", ad::codelldb()?),
+            },
             "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => {
                 ad::js_debug()?;
                 ("pwa-node", super::run::sdk_path(cwd,"node").map_or_else(ad::node,Ok)?)
@@ -532,6 +537,8 @@ impl Dap {
             title: program.display().to_string(),
             revision: 0,
             pushed: 0,
+            chars: 0,
+            max_chars: 0,
             colors: Default::default(),
             tests: None,
         }));
@@ -688,6 +695,8 @@ impl Dap {
             title: title.clone(),
             revision: 0,
             pushed: 0,
+            chars: 0,
+            max_chars: 0,
             colors: Default::default(),
             tests: None,
         }));
@@ -863,6 +872,9 @@ impl Dap {
         }
     }
     /// Reload Changed Classes (HotSwap): the Java adapter's `redefineClasses`.
+    pub fn is_java(&self) -> bool {
+        self.launch["type"] == "java"
+    }
     pub fn redefine_classes(&mut self) -> Result<(), &'static str> {
         if self.launch["type"] != "java" {
             return Err("Reload Changed Classes applies to JVM debug sessions");

@@ -17,6 +17,9 @@ use windows::{
     core::w,
 };
 
+#[path = "tests/sqlfiles.rs"]
+mod sqlfiles;
+
 const OUT: Tool = Tool::DatabaseOutput;
 
 fn with(f: impl FnOnce(&mut App, &Path, DataSource)) {
@@ -471,6 +474,8 @@ fn console_runs_statements_into_result_tabs() {
         a.focus = Focus::Editor;
         key(a, "ctrl+a");
         key(a, "ctrl+enter");
+        // The UPDATE has no WHERE: the editor asks.
+        press(a, Hit::View(0x50000 + 11));
         wait(a, "second run", done);
         assert_eq!(a.panel::<Output, _>(OUT, |o, _| o.result_ids().len()).unwrap(), 2);
         assert_eq!(cell(a, 0, 0).as_deref(), Some("203"));

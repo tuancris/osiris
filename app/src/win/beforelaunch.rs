@@ -133,7 +133,7 @@ impl App {
                     self.runner.configured(name.clone(), vec![(config.name.clone(), launch)], true, self.notify(), std::slice::from_ref(&*config), &project);
                     let console = self.runner.console.clone();
                     self.prelaunch.as_mut().unwrap().current = Some((console, name));
-                    self.bottom_tool = Some(Tool::Run);
+                    self.show_run(Tool::Run);
                     self.console_follow = true;
                     return;
                 }

@@ -9,6 +9,9 @@ mod form;
 pub(in crate::win) mod grid;
 pub(in crate::win) mod output;
 mod schema;
+mod sql;
+mod sqlbar;
+mod sqldialogs;
 #[allow(dead_code)]
 mod sqltext;
 mod value;
@@ -26,7 +29,8 @@ use crate::{icons, model::runconfig::fresh_id};
 use dbicons as ic;
 use engine::{Inbox, engine};
 use ide_db::{DataSource, DbDriver as D, DbManager, DbSourceFolder, DbTableKind, source};
-pub use output::{closing, is_page, page_icon, page_title, page_wheel, paint_page, resizing, run_console, tip};
+pub use output::{closing, is_page, page_icon, page_title, page_wheel, paint_page, resizing, tip};
+pub use sqlbar::{SCHEMA_KIND, click as sql_click, command, completes, completions, gutter as sql_gutter, kind_icon, line as sql_line, run_console, supports, tip as sql_tip, toolbar as sql_toolbar};
 use std::{any::Any, path::PathBuf, sync::Arc};
 
 pub fn create(tool: Tool) -> Option<Box<dyn Panel>> {
@@ -73,6 +77,7 @@ impl Explorer {
     fn reload(&mut self, a: &App) {
         let db = engine(a.notify()).db(a.project.as_deref());
         self.root = a.project.clone();
+        sqlbar::refresh();
         match db.sources() {
             Ok(v) => self.sources = v,
             Err(e) => self.status = e.message,

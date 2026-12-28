@@ -98,6 +98,7 @@ pub fn create(t: Tool) -> Option<Box<dyn Panel>> {
         rev: 0,
         error: String::new(),
         started: false,
+        building: false,
         response: vec![],
         build: Default::default(),
     }))
@@ -344,6 +345,8 @@ struct View {
     rev: u64,
     error: String,
     started: bool,
+    /// Build runs, and what comes after it is still to be done.
+    building: bool,
     response: Vec<(Stream, String)>,
     build: BuildTree,
 }
@@ -415,6 +418,7 @@ impl View {
             args[3] = "sample".into();
         }
         self.started = true;
+        self.building = self.t == Build;
         self.run.start_opts(
             self.t.title().into(),
             exe.clone(),
@@ -508,7 +512,12 @@ impl Panel for View {
             _ => (),
         }
     }
-    fn poll(&mut self, _: &mut App) {
+    fn poll(&mut self, a: &mut App) {
+        if self.building && !self.run.is_running() {
+            self.building = false;
+            let ok = self.run.console.lock().lines.last().is_some_and(|(_, l)| l.ends_with("exit code 0"));
+            crate::win::runopts::built(a, ok);
+        }
         if let Some(scan) = &self.scan {
             match scan.rx.try_recv() {
                 Ok(Ok(rows)) => {

@@ -1,9 +1,7 @@
-//! Pure text logic of the Database tool windows: the statement(s) to run for
-//! a caret or selection, identifier quoting, the URL preview of the data
+//! Pure text logic of the Database tool windows: identifier quoting, the URL preview of the data
 //! source dialog, and copying result cells as TSV / CSV / INSERT statements.
 
 use ide_db::DbDriver;
-use ide_db::split::{statement_at, statements_in};
 
 /// A data source type of New ▸ Data Source (OpenIDEA's `vendors.ts`, built-in drivers only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,15 +75,6 @@ pub fn stored_vendor(v: &Vendor) -> String {
 /// UTF-16 offset of char index `ch` in `text`.
 pub fn utf16_of_char(text: &str, ch: usize) -> u32 {
     text.chars().take(ch).map(|c| c.len_utf16() as u32).sum()
-}
-
-/// The statements to run for a caret (char index) or a selection (`sel` = char range):
-/// the selection's statements, else the one under (or right before) the caret.
-pub fn statements_to_run(text: &str, caret: usize, sel: Option<(usize, usize)>, driver: DbDriver) -> Vec<String> {
-    match sel.filter(|(a, b)| a != b) {
-        Some((a, b)) => statements_in(text, utf16_of_char(text, a), utf16_of_char(text, b), driver).into_iter().map(|s| s.text).filter(|s| !s.trim().is_empty()).collect(),
-        None => statement_at(text, utf16_of_char(text, caret), driver).map(|s| s.text).into_iter().collect(),
-    }
 }
 
 /// Whether an identifier can be written without quotes.
@@ -246,40 +235,6 @@ pub fn rows_label(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn statement_under_caret() {
-        let text = "select 1;\nselect 'a;b' -- x;\n;\nselect 3";
-        // Caret inside the second statement (in its string literal).
-        let caret = text.find("a;b").unwrap() + 1;
-        assert_eq!(statements_to_run(text, caret, None, DbDriver::Postgres), vec!["select 'a;b' -- x;".to_string()]);
-        // Caret at the very start.
-        assert_eq!(statements_to_run(text, 0, None, DbDriver::Postgres), vec!["select 1".to_string()]);
-        // Caret at the end: the last statement.
-        assert_eq!(statements_to_run(text, text.chars().count(), None, DbDriver::Postgres), vec!["select 3".to_string()]);
-    }
-
-    #[test]
-    fn statement_after_semicolon_is_previous() {
-        let text = "select 1;   \n\n\nselect 2;";
-        assert_eq!(statements_to_run(text, 9, None, DbDriver::Sqlite), vec!["select 1".to_string()]);
-    }
-
-    #[test]
-    fn selection_splits() {
-        let text = "select 1; select 2; select 3";
-        let a = text.find("select 2").unwrap();
-        let sel = Some((a, text.chars().count()));
-        assert_eq!(statements_to_run(text, 0, sel, DbDriver::Mysql), vec!["select 2".to_string(), "select 3".to_string()]);
-    }
-
-    #[test]
-    fn non_ascii_offsets() {
-        let text = "select 'é😀';\nselect 2";
-        let caret = text.chars().count();
-        assert_eq!(statements_to_run(text, caret, None, DbDriver::Postgres), vec!["select 2".to_string()]);
-        assert_eq!(statements_to_run(text, 3, None, DbDriver::Postgres), vec!["select 'é😀'".to_string()]);
-    }
 
     #[test]
     fn quoting() {
