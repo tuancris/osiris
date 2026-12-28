@@ -3,7 +3,7 @@
 <p align="center"><strong>One native Rust IDE for your entire stack. Fast startup, low memory use, and parallel AI agents.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.15/Osiris-0.2.15-macos-universal.dmg"><img alt="Download macOS Universal 0.2.15" src="https://img.shields.io/badge/macOS_Universal-0.2.15-7956E8?style=for-the-badge&amp;logo=apple"></a>
+  <a href="https://github.com/tuancris/osiris/releases/download/v0.2.26/Osiris-0.2.26-macos-universal.dmg"><img alt="Download macOS Universal 0.2.26" src="https://img.shields.io/badge/macOS_Universal-0.2.26-7956E8?style=for-the-badge&amp;logo=apple"></a>
   <a href="https://github.com/tuancris/osiris/releases/download/v0.2.26/Osiris-0.2.26-windows-x64-setup.exe"><img alt="Download Windows x64 0.2.26" src="https://img.shields.io/badge/Windows_x64-0.2.26-087AC1?style=for-the-badge"></a>
   <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/Apache-2.0-25845E?style=for-the-badge"></a>
 </p>
@@ -54,7 +54,7 @@ Take the breakpoint in the screenshot. The red dot has to stay aligned with the 
 | Platform | Window and input | Drawing and text |
 |---|---|---|
 | [Windows renderer](app/src/win/gfx.rs) | Win32 | Direct2D draws the gutter, selection and panels. DirectWrite lays out the text. |
-| [macOS renderer](app/src/mac/gfx.rs) | AppKit | Core Graphics draws the same elements. Core Text lays out the text. |
+| [macOS renderer](app/src/win/macos/gfx.rs) | AppKit | Core Graphics draws the same elements. Core Text lays out the text. |
 
 Maintaining two renderers means chasing down the same one-pixel misalignment on two operating systems. I chose that work because I want opening a single Python file to feel as quick as opening a text editor, even with a full debugger built in.
 
@@ -139,7 +139,7 @@ While the agents work, you can keep your own checkout open in the debugger. If t
 
 ### Start your first task
 
-On Windows, open **New Agent Task**, choose an installed provider and select a model. Use **Refresh models** to query the CLI again. Try pasting a screenshot of a UI bug, describing the expected behavior and asking for a regression test. The macOS agent panel has a different set of controls.
+Open **New Agent Task**, choose an installed provider and select a model. Use **Refresh models** to query the CLI again. Try pasting a screenshot of a UI bug, describing the expected behavior and asking for a regression test.
 
 Sign in through your provider’s CLI, such as Claude Code or Codex. Image input requires a compatible provider. Agent processes use additional memory and your provider may charge for usage.
 
