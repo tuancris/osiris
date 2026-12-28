@@ -256,7 +256,7 @@ impl App {
         } else {
             self.ide.comp = None;
             self.lsp_sync();
-            if ch == '.' && self.has_postfix() {
+            if ch == '.' && (self.has_postfix() || super::panels::database::completes(self)) {
                 self.complete(Some(ch), false);
             }
         }
@@ -468,7 +468,7 @@ impl App {
         match Dap::start_python(&python_for(&project), &file, &args, &cwd, self.ide.breakpoints.clone(), self.notify()) {
             Ok(d) => {
                 self.install_debug(d);
-                self.bottom_tool = Some(Tool::Debug);
+                self.show_run(Tool::Debug);
             }
             Err(e) => self.debug_failed(e, super::debugtools::Retry::Current),
         }

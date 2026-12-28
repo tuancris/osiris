@@ -234,6 +234,7 @@ impl App {
         if !breakpoint && super::shell::gutter_icon("run") && self.target_at(line).is_some() {
             self.gfx.icon(GUTTER_RUN, dark, gx - FOLD - BAR - ICONS + 3.0, y + (lh - 14.0) / 2.0, 14.0);
         }
+        super::panels::database::sql_gutter(self, d, line, gx - FOLD - BAR - ICONS + 3.0, y);
         let folded = d.fold_at(line).is_some();
         let o = &crate::state::options().editor.folding;
         let arrows = hover || o.outline_visibility == ide_core::settings::FoldingOutlineVisibility::Always;
@@ -335,7 +336,7 @@ impl App {
         };
         self.archive_run();
         self.runner.start_opts(short, prog, args, &cwd, &[], true, self.notify());
-        self.bottom_tool = Some(Tool::Run);
+        self.show_run(Tool::Run);
         self.console_follow = true;
     }
 

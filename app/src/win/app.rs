@@ -960,7 +960,7 @@ impl App {
         let title = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let cwd = if file.file_name().is_some_and(|n| n == "odoo-bin") { file.parent().unwrap_or(&project).to_path_buf() } else { project.clone() };
         self.archive_run();self.runner.start_opts(title, prog, args, &cwd, &[], true, self.notify());
-        self.bottom_tool = Some(Tool::Run);
+        self.show_run(Tool::Run);
         self.console_follow = true;
     }
 
@@ -1006,12 +1006,12 @@ impl App {
             let run = if index == 0 { &self.runner } else { &self.sessions[index-1] };
             if run.is_running() && !confirmed {
                 let console = run.console.clone();
-                let msg = format!("Stop '{}' and close its console?", console.lock().title);
-                self.open_dialog(Box::new(super::dialogs::ConfirmDialog::new("Close Run", &msg, "Stop and Close", move |app| {
+                let name = console.lock().title.clone();
+                super::runopts::confirm_terminate(self, &name, 1, move |app| {
                     let pos = std::iter::once(&app.runner).chain(&app.sessions)
                         .position(|r| Arc::ptr_eq(&r.console, &console));
                     if let Some(i) = pos { app.close_run(i, true); }
-                })));
+                });
                 return;
             }
             run.stop();
@@ -1048,6 +1048,14 @@ impl App {
 
     /// Rerun the console's configuration, or (RunView's Debug button) start it again under the debugger.
     pub fn rerun_console_as(&mut self, debug: bool) {
+        if self.run_tab == 0 && self.runner.is_running() {
+            let name = self.runner.console.lock().title.clone();
+            return super::runopts::confirm_rerun(self, &name, move |a| a.rerun_now(debug));
+        }
+        self.rerun_now(debug);
+    }
+
+    fn rerun_now(&mut self, debug: bool) {
         let title = if self.run_tab == 0 {
             self.runner.console.lock().title.clone()
         } else if let Some((name,_)) = self.past_runs.get(self.run_tab.saturating_sub(1+self.sessions.len())) {
@@ -1075,6 +1083,10 @@ impl App {
     }
 
     pub fn archive_run(&mut self){
+        self.archive_last();
+        self.new_run();
+    }
+    fn archive_last(&mut self){
         self.run_tab=0;self.run_page=0;self.run_horizontal=0.;self.console_follow=true;
         self.sessions.retain(|s|s.is_running());
         if self.runner.is_running(){

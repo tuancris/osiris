@@ -32,6 +32,50 @@ pub struct Row {
     pub end: usize,
     /// The command line, shown as its program and ` ...`.
     pub folded: bool,
+    /// Lines after this one (first, count) that fold into one placeholder at its end; shown or not.
+    pub fold: Option<(usize, usize, bool)>,
+}
+
+/// The lines of a console that match the fold patterns, kept while the output streams in.
+#[derive(Default)]
+pub struct Folds {
+    console: usize,
+    patterns: Vec<String>,
+    /// Lines up to this id were looked at.
+    seen: usize,
+    hits: Vec<usize>,
+    /// First lines of the runs the user unfolded.
+    open: HashSet<usize>,
+    /// The painted placeholders with the first line of their run.
+    rects: Vec<(R, usize)>,
+}
+
+impl Folds {
+    /// Looks at new lines; `base` is the id of `lines[0]`. The runs as (first line, count, open).
+    fn scan(&mut self, console: usize, patterns: &[String], base: usize, lines: &[(Stream, String)]) -> Vec<(usize, usize, bool)> {
+        if self.console != console || self.patterns != patterns || self.seen > base + lines.len() {
+            let open = if self.console == console { std::mem::take(&mut self.open) } else { HashSet::new() };
+            *self = Folds { console, patterns: patterns.to_vec(), open, ..Default::default() };
+        }
+        let patterns = || self.patterns.iter().filter(|p| !p.is_empty());
+        for (i, (s, text)) in lines.iter().enumerate().skip(self.seen.saturating_sub(base)) {
+            if !matches!(s, Stream::System) && patterns().any(|p| text.contains(p.as_str())) {
+                self.hits.push(base + i);
+            }
+        }
+        self.seen = base + lines.len();
+        let gone = self.hits.partition_point(|h| *h < base);
+        self.hits.drain(..gone);
+        let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+        for h in &self.hits {
+            let i = h - base;
+            match runs.last_mut() {
+                Some(r) if r.0 + r.1 == i => r.1 += 1,
+                _ => runs.push((i, 1, self.open.contains(h))),
+            }
+        }
+        runs
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +151,7 @@ pub struct ConsoleUi {
     /// Consoles whose command line was unfolded.
     pub unfolded: HashSet<usize>,
     pub rows: Vec<Row>,
+    folds: Folds,
     /// Run tabs in the order they were opened, the pinned ones, and their configurations' icons.
     pub order: Vec<usize>,
     pub pinned: HashSet<usize>,
@@ -114,12 +159,12 @@ pub struct ConsoleUi {
     /// Test results of saved logs, by the log's id, and what their view shows.
     pub tests: HashMap<usize, Box<crate::model::tests::TestRun>>,
     pub test: super::test_view::TestUi,
-    key: (usize, usize, usize, usize, u8, bool),
+    key: (usize, usize, usize, usize, u8, (bool, usize, usize)),
 }
 
 impl Default for ConsoleUi {
     fn default() -> Self {
-        ConsoleUi { service: None, plain: false, side: (0.0, false), drawn: [false; 2], find: None, levels: 31, unfolded: HashSet::new(), rows: Vec::new(), order: Vec::new(), pinned: HashSet::new(), icons: HashMap::new(), tests: HashMap::new(), test: Default::default(), key: (0, 0, 0, 0, 31, false) }
+        ConsoleUi { service: None, plain: false, side: (0.0, false), drawn: [false; 2], find: None, levels: 31, unfolded: HashSet::new(), rows: Vec::new(), folds: Folds::default(), order: Vec::new(), pinned: HashSet::new(), icons: HashMap::new(), tests: HashMap::new(), test: Default::default(), key: (0, 0, 0, 0, 31, (false, 0, 0)) }
     }
 }
 
@@ -160,21 +205,41 @@ fn command_line(lines: &[(Stream, String)]) -> bool {
 }
 
 /// Rows for `lines`, or none when every line is one whole row.
-pub fn build_rows(lines: &[(Stream, String)], cols: Option<usize>, levels: u8, fold: bool) -> Vec<Row> {
+pub fn build_rows(lines: &[(Stream, String)], cols: Option<usize>, levels: u8, fold: bool, runs: &[(usize, usize, bool)]) -> Vec<Row> {
     let fold = fold && command_line(lines);
-    if cols.is_none() && levels == 31 && !fold {
+    if cols.is_none() && levels == 31 && !fold && runs.is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::with_capacity(lines.len());
+    let mut out: Vec<Row> = Vec::with_capacity(lines.len());
+    let mut runs = runs.iter().copied().peekable();
+    let mut hidden = 0;
     for (i, (_, text)) in lines.iter().enumerate() {
+        if i < hidden {
+            continue;
+        }
+        let mut own = None;
+        if let Some(run) = runs.next_if(|r| r.0 == i) {
+            // Its placeholder goes to the end of the line before.
+            match out.last_mut() {
+                Some(r) => r.fold = Some(run),
+                None => own = Some(run),
+            }
+            if !run.2 {
+                hidden = run.0 + run.1;
+                if own.is_some() {
+                    out.push(Row { line: i, start: 0, end: 0, folded: false, fold: own });
+                }
+                continue;
+            }
+        }
         if i == 0 && fold {
-            out.push(Row { line: 0, start: 0, end: program_end(text), folded: true });
+            out.push(Row { line: 0, start: 0, end: program_end(text), folded: true, fold: None });
             continue;
         }
         if levels != 31 && log_level(text).is_some_and(|l| levels & (1 << l) == 0) {
             continue;
         }
-        let whole = Row { line: i, start: 0, end: text.len(), folded: false };
+        let whole = Row { line: i, start: 0, end: text.len(), folded: false, fold: own };
         match cols {
             Some(cols) if text.len() > cols => {
                 let mut start = 0;
@@ -191,7 +256,7 @@ pub fn build_rows(lines: &[(Stream, String)], cols: Option<usize>, levels: u8, f
     }
     // Everything filtered out still has to differ from "no mapping".
     if out.is_empty() && !lines.is_empty() {
-        out.push(Row { line: 0, start: 0, end: 0, folded: false });
+        out.push(Row { line: 0, start: 0, end: 0, folded: false, fold: None });
     }
     out
 }
@@ -405,9 +470,13 @@ impl App {
         let cols = wrap.then(|| (((body.w - 24.0) / self.gfx.char_w) as usize).max(20));
         let levels = if ours { self.con.levels } else { 31 };
         let fold = ours && !self.con.unfolded.contains(&id);
+        let base = colors.map_or(0, |c| c.1);
+        let runs = if ours { self.con.folds.scan(id, &opts.console.fold_patterns, base, lines) } else { Vec::new() };
+        self.con.folds.rects.clear();
+        let fold = (fold, runs.iter().map(|r| r.1).sum(), self.con.folds.open.len());
         let key = (id, lines.len(), lines.last().map_or(0, |l| l.1.len()).wrapping_add(colors.map_or(0, |c| c.1) << 20), cols.unwrap_or(0), levels, fold);
         if key != self.con.key {
-            self.con.rows = build_rows(lines, cols, levels, fold);
+            self.con.rows = build_rows(lines, cols, levels, fold.0, &runs);
             self.con.key = key;
         }
         let rows = std::mem::take(&mut self.con.rows);
@@ -425,7 +494,7 @@ impl App {
         let mut links = Vec::new();
         let first = (self.console_scroll / lh) as usize;
         let n = (body.h / lh) as usize + 2;
-        let row_at = |i: usize| rows.get(i).copied().unwrap_or_else(|| Row { line: i, start: 0, end: lines.get(i).map_or(0, |l| l.1.len()), folded: false });
+        let row_at = |i: usize| rows.get(i).copied().unwrap_or_else(|| Row { line: i, start: 0, end: lines.get(i).map_or(0, |l| l.1.len()), folded: false, fold: None });
         let mut dx = 0.;
         if !wrap && (self.bottom_tool == Some(Tool::Run) || self.service_log().is_some()) && self.run_horizontal > 0. {
             let longest = (first..(first + n).min(count)).map(|i| { let r = row_at(i); self.gfx.measure(&lines[r.line].1[r.start..r.end], Font::Code) }).fold(0., f32::max);
@@ -512,6 +581,15 @@ impl App {
                     self.gfx.icon(icons::CHEVRON_UP, t.dark, fr.x, fr.y, 16.0);
                     fold_hit = Some(fr);
                 }
+                if let Some((from, n, open)) = row.fold.filter(|_| ours && (row.end == full.len() || row.folded || row.end == 0)) {
+                    let text = if open { "Fold".to_owned() } else { format!("<{n} internal line{}>", if n == 1 { "" } else { "s" }) };
+                    let x = x_end + if row.end > row.start { self.gfx.char_w } else { 0.0 } + if row.folded { 40.0 } else { 0.0 };
+                    let fr = R::new(x, y + 1.0, self.gfx.measure(&text, Font::Code) + 8.0, lh - 2.0);
+                    let hot = fr.contains(self.mouse.0, self.mouse.1);
+                    self.gfx.fill_round(fr, 3.0, if hot { t.toolbar_pressed } else { t.toolbar_hover });
+                    self.gfx.text(&text, R::new(fr.x + 4.0, y, fr.w, lh), Font::Code, t.fg_muted, Align::Left);
+                    self.con.folds.rects.push((fr, base + from));
+                }
                 if let Some(l) = crate::model::nav::links::find(full, self.project.as_deref())
                     && self.console_links.len() < u16::MAX as usize
                     && let Some((a, b)) = shown(l.start, l.end)
@@ -547,10 +625,18 @@ impl App {
             if let Some(r) = clipped(lr) { self.hit(r, Hit::ConsoleLink(i)) }
         }
         if let Some(r) = fold_hit.and_then(clipped) { self.hit(r, Hit::ConsoleFold) }
+        let folds: Vec<R> = self.con.folds.rects.iter().filter_map(|f| clipped(f.0)).collect();
+        for r in folds { self.hit(r, Hit::ConsoleFold) }
         self.vscroll(body, content, self.console_scroll, Some(Hit::ConsoleVScroll));
     }
 
     pub fn console_toggle_fold(&mut self) {
+        let (x, y) = self.mouse;
+        let f = &mut self.con.folds;
+        if let Some((_, id)) = f.rects.iter().find(|r| r.0.contains(x, y)) {
+            if !f.open.remove(id) { f.open.insert(*id); }
+            return;
+        }
         if let Some(id) = self.console_id() && !self.con.unfolded.remove(&id) {
             self.con.unfolded.insert(id);
         }
@@ -578,14 +664,14 @@ mod tests {
     fn rows_wrap_filter_and_fold() {
         let lines = vec![l(Stream::System, &format!("python.exe {}", "x".repeat(1200))), l(Stream::Out, "12 INFO ? đđđđđđđđđđđđ"), l(Stream::Out, "12 ERROR ? b"), l(Stream::Out, "tail")];
         // Nothing to map: rows are lines.
-        assert!(build_rows(&lines, None, 31, false).is_empty());
-        let r = build_rows(&lines, None, 31, true);
-        assert_eq!((r.len(), r[0]), (4, Row { line: 0, start: 0, end: 10, folded: true }));
+        assert!(build_rows(&lines, None, 31, false, &[]).is_empty());
+        let r = build_rows(&lines, None, 31, true, &[]);
+        assert_eq!((r.len(), r[0]), (4, Row { line: 0, start: 0, end: 10, folded: true, fold: None }));
         // Hide Info; the line without a level stays.
-        let r = build_rows(&lines, None, 31 & !(1 << 2), true);
+        let r = build_rows(&lines, None, 31 & !(1 << 2), true, &[]);
         assert_eq!(r.iter().map(|r| r.line).collect::<Vec<_>>(), [0, 2, 3]);
         // Wrapping cuts at char boundaries and covers the whole line.
-        let r: Vec<_> = build_rows(&lines, Some(12), 31, true).into_iter().filter(|r| r.line == 1).collect();
+        let r: Vec<_> = build_rows(&lines, Some(12), 31, true, &[]).into_iter().filter(|r| r.line == 1).collect();
         assert_eq!(r.len(), 2);
         assert_eq!((r[0].start, r[1].start, r[1].end), (0, r[0].end, lines[1].1.len()));
         assert_eq!(lines[1].1[r[0].start..r[0].end].chars().count(), 12);

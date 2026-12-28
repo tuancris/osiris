@@ -215,6 +215,7 @@ impl App {
         if self.dialog.is_none() {
             self.paint_assist();
             self.paint_bulb();
+            self.paint_to_cursor();
             self.paint_mouse_hover();
             self.paint_tip();
             self.paint_debug_expr();
@@ -693,6 +694,7 @@ impl App {
     fn paint_text(&mut self, body: R, secondary:bool) {
         let Some(body) = super::viewers::paint(self, body, secondary) else { return };
         let body = super::http::toolbar(self, body, secondary);
+        let body = super::panels::database::sql_toolbar(self, body, secondary);
         super::vcs::blame::sync(self);
         if !secondary { super::code_vision::sync(self); super::inlays::sync(self); super::sticky::sync(self); }
         let t = self.theme;
@@ -991,6 +993,7 @@ impl App {
                     tail = self.gfx.char_w * 3.0 + self.gfx.measure(&s, Font::Code);
                 }
             }
+            tail += super::panels::database::sql_line(self, d, line, offset, x0, y);
             if !secondary && let Some(p) = d_path && end >= text.chars().count() {
                 let x = x0 + tail + hit_x(&layout, text.encode_utf16().count() as u32).0 + 12.0;
                 let hits = super::code_vision::paint(self, p, line, true, x, y, area);

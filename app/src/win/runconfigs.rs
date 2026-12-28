@@ -1475,7 +1475,7 @@ impl App {
                         }
                     };
                     self.note_config_started(c); self.archive_run();self.runner.configured(c.name.clone(), jobs, true, self.notify(), &configs, &project);
-                    self.bottom_tool = Some(Tool::Run);
+                    self.show_run(Tool::Run);
                     self.console_follow = true;
                 }
                 Err(e) => self.flash(e),
@@ -1498,7 +1498,7 @@ impl App {
                 Ok(d) => {
                     self.note_config_started(c);
                     self.install_debug_as(d,&c.name);
-                    self.bottom_tool = Some(Tool::Debug);
+                    self.show_run(Tool::Debug);
                 }
                 Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
             }
@@ -1562,7 +1562,7 @@ impl App {
                     Ok(d) => {
                         self.note_config_started(c);
                         self.install_debug_as(d,&c.name);
-                        self.bottom_tool = Some(Tool::Debug);
+                        self.show_run(Tool::Debug);
                     }
                     Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
                 }
@@ -1626,7 +1626,7 @@ impl App {
             ) {
                 Ok(d) => {
                     self.note_config_started(c); self.install_debug_as(d,&c.name);
-                    self.bottom_tool = Some(Tool::Debug);
+                    self.show_run(Tool::Debug);
                 }
                 Err(e) => self.debug_failed(e, super::debugtools::Retry::Config(i)),
             }
@@ -1643,7 +1643,7 @@ impl App {
         if c.values.contains_key("$hide") {
             return;
         }
-        self.bottom_tool = Some(Tool::Run);
+        self.show_run(Tool::Run);
         self.console_follow = true;
     }
 }

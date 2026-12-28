@@ -630,7 +630,10 @@ impl Services {
     fn run(&mut self, a: &mut App, i: usize, debug: bool) {
         let Some(name) = self.configs.get(i).map(|c| c.name.clone()) else { return };
         if a.run_live(&name) {
-            a.stop_run_named(&name, true);
+            return crate::win::runopts::confirm_rerun(a, &name.clone(), move |a| {
+                a.stop_run_named(&name, true);
+                a.panel::<Services, _>(T, |p, a| p.run(a, i, debug));
+            });
         }
         let here = a.bottom_tool == Some(T);
         a.run_config(i, debug);

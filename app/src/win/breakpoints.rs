@@ -231,6 +231,8 @@ impl App {
         self.track_lines();
         if self.breakpoint_at(&path, line) {
             self.remove_breakpoint(&path, line);
+        } else if !super::runopts::takes_breakpoints(&path) {
+            self.flash("This language has no debugger. Settings › Debugger allows breakpoints in any file");
         } else if self.line_has_code(line) {
             self.add_breakpoint(&path, line, |_| {});
         }
@@ -245,7 +247,7 @@ impl App {
 
     pub fn toggle_temporary_breakpoint(&mut self, path: &Path, line: usize) {
         if !self.breakpoint_at(path, line) {
-            if self.line_has_code(line) {
+            if self.line_has_code(line) && super::runopts::takes_breakpoints(path) {
                 self.add_breakpoint(path, line, |p| p.temporary = true);
             }
         } else if bp::props(path, line).temporary {

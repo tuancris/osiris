@@ -30,6 +30,7 @@ mod debug_view;
 mod debug_dialogs;
 mod expr;
 mod run_view;
+mod runopts;
 mod test_view;
 mod project_view;
 mod tool_chrome;

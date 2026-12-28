@@ -97,7 +97,50 @@ pub fn tip(id: u32) -> Option<(&'static str, &'static str)> {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Origin {
     Table { schema: String, table: String },
-    Query { sql: String },
+    Query { sql: String, session: Session },
+    /// How a statement would run.
+    Plan { sql: String, session: Session },
+}
+
+impl Origin {
+    pub fn sql(&self) -> &str {
+        match self {
+            Origin::Table { .. } => "",
+            Origin::Query { sql, .. } | Origin::Plan { sql, .. } => sql,
+        }
+    }
+}
+
+/// Where a statement ran: its other pages come from there too.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Session {
+    pub schema: Option<String>,
+    /// The path of the SQL file.
+    pub console: String,
+}
+
+/// A plan as rows: the operations as a tree, what they work on, and each property that occurs.
+pub fn plan_table(nodes: Vec<ide_db::PlanNode>) -> ide_db::QueryResult {
+    let column = |n: &str| ide_db::ResultColumn { name: n.into(), type_name: "TEXT".into() };
+    let mut names: Vec<String> = Vec::new();
+    for p in nodes.iter().flat_map(|n| &n.properties) {
+        if !names.contains(&p.name) && names.len() < 16 {
+            names.push(p.name.clone());
+        }
+    }
+    let mut depth: Vec<usize> = Vec::new();
+    let rows = nodes
+        .iter()
+        .map(|n| {
+            let d = n.parent.and_then(|p| depth.get(p as usize)).map_or(0, |d| d + 1);
+            depth.push(d);
+            let mut row = vec![Some(format!("{}{}", "    ".repeat(d), n.operation)), Some(n.params.clone())];
+            row.extend(names.iter().map(|w| n.properties.iter().find(|p| p.name == *w).map(|p| p.value.clone())));
+            row
+        })
+        .collect();
+    let columns = ["Operation", "Params"].into_iter().chain(names.iter().map(String::as_str)).map(column).collect();
+    ide_db::QueryResult { statement: String::new(), columns, rows, affected: None, has_more: false, elapsed_ms: 0.0, execution_ms: 0.0, truncated: vec![] }
 }
 
 /// What a page shows.
@@ -126,8 +169,13 @@ pub async fn read(db: &DbManager, source: &str, origin: &Origin, r: &Request, ca
             let filter = Some(r.filter.as_str()).filter(|f| !f.is_empty());
             db.table_page(source, schema, table, filter, &r.sort, r.offset, r.limit, cancel).await.map(Loaded::Table)
         }
-        Origin::Query { sql } => {
-            db.execute_from(source, sql, r.offset as usize, r.limit as usize, cancel, None).await.map(Loaded::Query)
+        Origin::Query { sql, session } => {
+            let console = (!session.console.is_empty()).then(|| ide_db::ConsoleId::new("osiris", &session.console));
+            db.execute_in_console(source, sql, r.offset as usize, r.limit as usize, cancel, session.schema.as_deref(), console).await.map(Loaded::Query)
+        }
+        Origin::Plan { sql, session } => {
+            let console = (!session.console.is_empty()).then(|| ide_db::ConsoleId::new("osiris", &session.console));
+            db.explain_in_console(source, sql, cancel, session.schema.as_deref(), console).await.map(|n| Loaded::Query(plan_table(n)))
         }
     }
 }
@@ -206,9 +254,10 @@ impl DataView {
         let db = engine(a.notify()).db(a.project.as_deref());
         let title = match &origin {
             Origin::Table { table, .. } => table.clone(),
-            Origin::Query { sql } => query_table(sql).unwrap_or_else(|| "Result".into()),
+            Origin::Query { sql, .. } => query_table(sql).unwrap_or_else(|| "Result".into()),
+            Origin::Plan { .. } => "Query Plan".into(),
         };
-        let limit = crate::state::get("db.max_rows").and_then(|s| s.parse::<u64>().ok()).unwrap_or(500).clamp(1, 10000);
+        let limit = crate::state::get("db.max_rows").and_then(|s| s.parse::<u64>().ok()).unwrap_or(500).clamp(1, 50_000);
         let extractor = crate::state::get("db.extractor").and_then(|s| Format::ALL.into_iter().find(|f| f.label() == s));
         let mut filter = TextField::default();
         filter.bare = true;
@@ -278,7 +327,8 @@ impl DataView {
     fn target(&self) -> String {
         match &self.origin {
             Origin::Table { schema, table } => qualified(schema, table, self.source.driver),
-            Origin::Query { sql } => query_table(sql).unwrap_or_default(),
+            Origin::Query { sql, .. } => query_table(sql).unwrap_or_default(),
+            Origin::Plan { .. } => "query_plan".into(),
         }
     }
 
@@ -341,7 +391,7 @@ impl DataView {
             self.grid.select(0, 0);
         }
         self.notice = match (&self.origin, self.source.driver) {
-            (Origin::Query { .. }, _) => String::new(),
+            (Origin::Query { .. } | Origin::Plan { .. }, _) => String::new(),
             (_, DbDriver::Jdbc) => "Use the query console to change JDBC data.".into(),
             (_, DbDriver::Clickhouse) => "Use the query console to change ClickHouse data.".into(),
             _ if self.source.read_only => "Read-only data source.".into(),
@@ -353,7 +403,7 @@ impl DataView {
             Origin::Table { .. } => {
                 r.sort.iter().filter_map(|k| Some((names.iter().position(|n| *n == k.column)?, k.descending))).collect()
             }
-            Origin::Query { .. } => vec![],
+            Origin::Query { .. } | Origin::Plan { .. } => vec![],
         };
         self.filter.set(r.filter.clone());
         self.order.set(order_text(&r.sort));
@@ -418,7 +468,8 @@ impl DataView {
     fn can_page(&self) -> bool {
         match &self.origin {
             Origin::Table { .. } => true,
-            Origin::Query { sql } => repeatable(sql),
+            Origin::Query { sql, .. } => repeatable(sql),
+            Origin::Plan { .. } => false,
         }
     }
 
@@ -861,7 +912,7 @@ impl DataView {
         }
         keys.extend(next);
         let Some(p) = &mut self.page else { return };
-        if matches!(self.origin, Origin::Query { .. }) {
+        if !matches!(self.origin, Origin::Table { .. }) {
             p.sort_local(&keys);
             self.grid.sort = keys;
             return;

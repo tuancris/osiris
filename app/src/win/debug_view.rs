@@ -93,6 +93,8 @@ pub enum Pane {
 }
 
 pub struct DebugUi {
+    /// The line with the Run to Cursor button.
+    pub inlay: Option<usize>,
     pub pane: Pane,
     /// Width of the frames pane as a share of the window.
     split: f32,
@@ -120,6 +122,7 @@ pub struct DebugUi {
 impl Default for DebugUi {
     fn default() -> Self {
         DebugUi {
+            inlay: None,
             pane: Pane::Vars,
             split: crate::state::get("debug.split").and_then(|v| v.parse().ok()).filter(|v| (0.1..0.9).contains(v)).unwrap_or(0.34),
             scroll: [0.0; 2],

@@ -728,7 +728,7 @@ impl App {
             Ok(d) => {
                 let title = self.run_title_of_tab();
                 self.install_debug_as(d, &title);
-                self.bottom_tool = Some(Tool::Debug);
+                self.show_run(Tool::Debug);
             }
             Err(e) => self.debug_failed(e, super::debugtools::Retry::Current),
         }
@@ -758,7 +758,7 @@ impl App {
         self.runner.configured(title, vec![(name, launch)], true, self.notify(), &configs, &root);
         // Narrowing starts from the whole command again next time.
         if let Some(t) = self.runner.console.lock().tests.as_mut() { t.base = base }
-        self.bottom_tool = Some(Tool::Run);
+        self.show_run(Tool::Run);
         self.console_follow = true;
     }
 }

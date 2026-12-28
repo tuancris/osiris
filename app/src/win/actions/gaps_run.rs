@@ -96,7 +96,7 @@ pub fn execute(h: HWND, c: &'static str) {
                     ) {
                         Ok(d) => {
                             a.install_debug(d);
-                            a.bottom_tool = Some(Tool::Debug)
+                            a.show_run(Tool::Debug)
                         }
                         Err(e) => a.flash(e.to_string()),
                     }

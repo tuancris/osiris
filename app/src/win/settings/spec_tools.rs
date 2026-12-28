@@ -667,7 +667,7 @@ pub static PAGES: &[Page] = &[
         title: "Compiler",
         group: BUILD,
         order: 355,
-        keywords: &["Build tool window", "automatic build", "before launch", "Xcode", "code insight"],
+        keywords: &["Build tool window", "automatic build", "focus"],
         project_scope: true,
         default_project: false,
         master: None,
@@ -677,7 +677,7 @@ pub static PAGES: &[Page] = &[
                 Select {
                     key: "build.openToolWindow",
                     label: "Open Build tool window:",
-                    hint: "Automatic and explicit builds. Run/Debug before-launch builds stay hidden until they fail.",
+                    hint: "Builds started with Build Project.",
                     options: ASK_ALWAYS_NEVER_BUILD,
                 },
                 Select {
@@ -685,12 +685,6 @@ pub static PAGES: &[Page] = &[
                     label: "Focus Build tool window:",
                     hint: "When Build opens, whether it takes keyboard focus from the editor.",
                     options: ASK_ALWAYS_NEVER_BUILD,
-                },
-                Toggle {
-                    key: "build.xcodeIndexBuild",
-                    label: "Build Xcode projects in the background for code insight",
-                    hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
-                    children: &[],
                 },
             ],
         }],
@@ -992,7 +986,7 @@ pub static PAGES: &[Page] = &[
         title: "Debugger",
         group: BUILD,
         order: 361,
-        keywords: &["debug", "breakpoint", "hotswap", "reload classes", "built-in server", "port"],
+        keywords: &["debug", "breakpoint", "hotswap", "reload classes"],
         project_scope: true,
         default_project: false,
         master: None,
@@ -1025,26 +1019,8 @@ pub static PAGES: &[Page] = &[
                 opts: &[Select {
                     key: "debugger.hotSwapAfterCompile",
                     label: "Reload classes after compilation:",
-                    hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.",
+                    hint: "Reload changed classes into the running Java debug session after Build Project succeeds.",
                     options: &[("always", "Always"), ("ask", "Ask"), ("never", "Never")],
-                }],
-            },
-            Section {
-                title: "JavaScript",
-                opts: &[Toggle {
-                    key: "debugger.debugServerPage",
-                    label: "Debug a dev server's page in the browser",
-                    hint: "Debugging a script that starts Vite, Next.js or another dev server also opens its page in Chrome or Edge with the debugger attached.",
-                    children: &[],
-                }],
-            },
-            Section {
-                title: "Flutter",
-                opts: &[Toggle {
-                    key: "debugger.flutterHotReloadOnSave",
-                    label: "Hot reload on save",
-                    hint: "Saving a Dart file of a running Flutter debug session reloads the app, unless the file has errors.",
-                    children: &[],
                 }],
             },
             Section {
@@ -1065,27 +1041,8 @@ pub static PAGES: &[Page] = &[
                 ],
             },
             Section {
-                title: "Built-in Server",
-                opts: &[Number {
-                    key: "debugger.builtInServerPort",
-                    label: "Port:",
-                    hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
-                    min: 1024.0,
-                    max: 65535.0,
-                    integer: true,
-                    unit: "",
-                }],
-            },
-            Section {
                 title: "C/C++",
                 opts: &[
-                    Path {
-                        key: "debugger.cpp.gdbExecutable",
-                        label: "GDB executable:",
-                        hint: "Requires GDB 14 or newer. Leave blank for automatic discovery.",
-                        placeholder: "Auto",
-                        folder: false,
-                    },
                     Path {
                         key: "debugger.cpp.lldbDapExecutable",
                         label: "LLDB DAP executable:",
@@ -1112,12 +1069,6 @@ pub static PAGES: &[Page] = &[
                 title: "",
                 opts: &[
                     Toggle { key: "debugger.sortValues", label: "Sort values alphabetically", hint: "", children: &[] },
-                    Toggle {
-                        key: "debugger.liveWatches",
-                        label: "Evaluate watches while the program runs",
-                        hint: "Where the debugger can do it without suspending (JavaScript). A watch with side effects runs again on each refresh.",
-                        children: &[],
-                    },
                 ],
             },
             Section {
@@ -3016,15 +2967,7 @@ pub static PAGES: &[Page] = &[
         project_scope: false,
         default_project: false,
         master: None,
-        sections: &[Section {
-            title: "Query Output",
-            opts: &[Select {
-                key: "database.outputDestination",
-                label: "Show query results in:",
-                hint: "",
-                options: &[("databaseOutput", "Database Output"), ("services", "Services")],
-            }],
-        }],
+        sections: &[],
         native: "database",
     },
     Page {

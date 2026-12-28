@@ -900,8 +900,14 @@ impl Dialog for ConfigChooser {
             H_RUN | H_DEBUG | H_RERUN => {
                 let how = if id == H_DEBUG { How::Debug } else { How::Run };
                 if id == H_RERUN {
-                    if let Some(c) = self.active_config() {
-                        app.stop_run_named(&c.name, true);
+                    if let Some(c) = self.active_config().filter(|c| app.run_live(&c.name)) {
+                        let name = c.name.clone();
+                        let at = crate::model::runconfig::load(app.project.as_deref()).iter().position(|x| x.id == c.id);
+                        self.done = true;
+                        return super::runopts::confirm_rerun(app, &name.clone(), move |a| {
+                            a.stop_run_named(&name, true);
+                            if let Some(i) = at { a.run_config(i, false); }
+                        });
                     }
                 }
                 self.activate(app, self.active, how);

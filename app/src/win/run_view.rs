@@ -68,6 +68,7 @@ impl App {
     }
 
     pub fn paint_run(&mut self, r: R) {
+        self.limit_consoles();
         let t = self.theme;
         self.panel_header(r, Tool::Run, &[]);
         let focused = matches!(self.focus, Focus::Console | Focus::Panel(Tool::Run));
@@ -216,8 +217,8 @@ impl App {
         let tabs: Vec<_> = self.run_tabs().into_iter().filter(|t| Some(t.4) != keep).collect();
         let live = tabs.iter().filter(|t| t.2).count();
         if live > 0 && !confirmed {
-            let msg = if live == 1 { "1 process is still running. Stop it and close the tabs?".into() } else { format!("{live} processes are still running. Stop them and close the tabs?") };
-            self.open_dialog(Box::new(super::dialogs::ConfirmDialog::new("Close Run", &msg, "Stop and Close", move |a| a.close_run_tabs(others, true))));
+            let name = tabs.iter().find(|t| t.2).map(|t| t.1.clone()).unwrap_or_default();
+            super::runopts::confirm_terminate(self, &name, live, move |a| a.close_run_tabs(others, true));
             return;
         }
         // The selected session is the foreground runner or a saved log.
