@@ -3,6 +3,10 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.24
+
+- **SQL files have syntax colors:** keywords, strings, numbers and comments, including the bodies of functions and procedures between `$$`. Before, a `.sql` file was shown in a single color. Query consoles and SQL blocks in agent replies are colored too.
+
 ## 0.2.23
 
 - **Code Vision** shows usage counts and Git authors above declarations. Python, Java and JavaScript syntax colors distinguish more names.

@@ -370,6 +370,10 @@ pub(crate) fn fallback(syntax: &Syntax, lang: &LanguageId, text: &str) -> Option
         return None;
     }
     let mut painted = vec![NONE; text.len()];
+    if lang.as_str() == "sql" {
+        super::sql::paint(text, &mut painted);
+        return Some(pack(&painted, text));
+    }
     let g = syntax.web_grammar(lang)?;
     let tree = parse(&g.language, text, None)?;
     paint(syntax, g, &tree, text, &mut painted, 0).then(|| pack(&painted, text))
@@ -379,6 +383,9 @@ pub(crate) fn fallback(syntax: &Syntax, lang: &LanguageId, text: &str) -> Option
 fn paint_embedded(syntax: &Syntax, lang: &str, text: &str, out: &mut [u8], depth: u8) {
     if depth > MAX_INJECTIONS {
         return;
+    }
+    if lang == "sql" {
+        return super::sql::paint(text, out);
     }
     if let Some(g) = syntax.grammar(&LanguageId::new(lang))
         && let Some(tree) = parse(&g.language, text, None)

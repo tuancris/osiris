@@ -141,6 +141,7 @@ func main() { x := \"s\" }"),
             ("a.java", "class A { void f() { String s = \"s\"; } }"),
             ("a.c", "int main() { return 0; } // c"),
             ("a.sh", "echo \"hi\" # c"),
+            ("a.sql", "SELECT 1 FROM t -- c"),
             ("a.php", "<?php function f() { return \"s\"; }"),
             ("a.rb", "def f
   \"s\"

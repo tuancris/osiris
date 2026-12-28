@@ -23,6 +23,7 @@ mod rst;
 mod selection;
 #[cfg(all(feature = "split-grammars", windows, not(test)))]
 mod split_dll;
+mod sql;
 mod sfc;
 mod vue;
 mod web;
