@@ -174,6 +174,9 @@ pub struct Screen {
     /// Shell integration: a command is running / its last exit status.
     pub running: bool,
     pub finished: Option<i32>,
+    began: Option<std::time::Instant>,
+    /// How long the last command ran.
+    pub took: std::time::Duration,
     pub bell: bool,
     /// Text a program asked to put on the clipboard (OSC 52).
     pub clipboard: Option<String>,
@@ -222,6 +225,8 @@ impl Screen {
             cwd: None,
             running: false,
             finished: None,
+            began: None,
+            took: Default::default(),
             bell: false,
             clipboard: None,
             urls: Vec::new(),
@@ -995,9 +1000,10 @@ impl vte::Perform for Screen {
                 }
             }
             b"133" => match params.get(1).copied().unwrap_or_default() {
-                b"C" => (self.running, self.finished) = (true, None),
+                b"C" => (self.running, self.finished, self.began) = (true, None, Some(std::time::Instant::now())),
                 b"D" => {
                     if self.running {
+                        self.took = self.began.take().map(|t| t.elapsed()).unwrap_or_default();
                         self.finished = Some(text(2).parse().unwrap_or(0));
                     }
                     self.running = false

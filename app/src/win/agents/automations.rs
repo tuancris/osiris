@@ -31,10 +31,12 @@ impl Automations {
         let file = store_dir.join("automations.json");
         let mut list: Vec<AgentAutomation> =
             std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        // Runs missed while Osiris was closed are skipped: the next one is counted from now.
+        // A run missed while Osiris was closed keeps its time: `take_due` starts or skips it.
         let now = now_ms();
         for a in &mut list {
-            a.next_run_ms = next_run(a, now);
+            if !a.enabled || a.next_run_ms.is_none_or(|t| t > now) {
+                a.next_run_ms = next_run(a, now);
+            }
         }
         Self { file, list: Mutex::new(list) }
     }
@@ -118,11 +120,19 @@ impl Automations {
     pub fn take_due(&self, now: f64) -> Vec<AgentAutomation> {
         let mut list = self.list.lock();
         let mut due = Vec::new();
+        let mut skipped = false;
         for a in list.iter_mut() {
             if !a.enabled || a.next_run_ms.is_none_or(|t| t > now) {
                 continue;
             }
             let scheduled = a.next_run_ms;
+            let expired = a.disable_after_ms.is_some_and(|t| t <= now);
+            if expired || scheduled.is_some_and(|t| now - t > MISSED_MS) && skips_missed(a) {
+                a.next_run_ms = next_run(a, now + 1000.0);
+                a.enabled = a.next_run_ms.is_some();
+                skipped = true;
+                continue;
+            }
             a.run_count += 1;
             a.updated_ms = now;
             a.next_run_ms = next_run(a, now + 1000.0);
@@ -134,7 +144,7 @@ impl Automations {
             fired.next_run_ms = scheduled;
             due.push(fired);
         }
-        if !due.is_empty() {
+        if skipped || !due.is_empty() {
             self.save_locked(&list);
         }
         due
@@ -163,6 +173,15 @@ impl Automations {
     pub fn next_due(&self) -> Option<f64> {
         self.list.lock().iter().filter(|a| a.enabled).filter_map(|a| a.next_run_ms).reduce(f64::min)
     }
+}
+
+/// Later than this a run counts as missed, not merely late.
+const MISSED_MS: f64 = 90_000.0;
+
+fn skips_missed(a: &AgentAutomation) -> bool {
+    use ide_core::settings::AutomationMisfirePolicy as P;
+    let set = || ide_workspace::settings::SettingsStore::load(&crate::win::settings::form::config_dir(), None).effective().agents.automations.misfire_policy;
+    a.misfire_policy.unwrap_or_else(set) == P::Skip
 }
 
 fn next_run(a: &AgentAutomation, now: f64) -> Option<f64> {

@@ -1779,9 +1779,13 @@ fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> Id
     }
 }
 
-/// Added and removed lines from `old` to `new`; none for binary content.
+/// Files larger than this are listed without line counts: comparing a huge generated file
+/// would delay the end of the turn.
+const MAX_COUNTED_BYTES: usize = 1024 * 1024;
+
+/// Added and removed lines from `old` to `new`; none for binary or very large content.
 fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
-    if [old, new].iter().flatten().any(|b| b.contains(&0)) {
+    if [old, new].iter().flatten().any(|b| b.len() > MAX_COUNTED_BYTES || b.contains(&0)) {
         return (0, 0);
     }
     let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();

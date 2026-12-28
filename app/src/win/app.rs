@@ -517,6 +517,7 @@ impl App {
             self.notices.remove(0);
         }
         self.balloon = Some((self.notices.len() - 1, Instant::now()));
+        super::agents::alerts::mirror(self);
     }
 
     pub fn unread_notices(&self) -> usize {

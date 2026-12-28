@@ -1392,13 +1392,18 @@ impl Panel for Terminal {
     fn poll(&mut self, a: &mut App) {
         let visible = [a.left_tool, a.right_tool, a.bottom_tool].contains(&Some(Tool::Terminal));
         let mut ended = Vec::new();
+        let mut done = Vec::new();
         for tab in &mut self.tabs {
             tab.poll();
             let shown = visible && a.active_window && self.shown.get(&tab.group) == Some(&tab.id);
             let State::Ready(session) = &tab.state else { continue };
             let mut s = session.screen.lock();
-            if s.finished.take().is_some() || shown {
+            let code = s.finished.take();
+            if code.is_some() || shown {
                 tab.unseen = !shown;
+            }
+            if let Some(code) = code.filter(|_| !shown) {
+                done.extend(super::agents::alerts::command_done(&tab.name, code, s.took));
             }
             if std::mem::take(&mut s.bell) && options().terminal.audible_bell && shown && !cfg!(test) {
                 beep();
@@ -1410,6 +1415,9 @@ impl Panel for Terminal {
             if s.closed && tab.key.as_ref().is_some_and(|k| k.args.is_empty()) && options().terminal.close_on_exit && session.since.elapsed() > Duration::from_secs(2) {
                 ended.push(tab.id);
             }
+        }
+        for (title, body, kind) in done {
+            a.notice(title, body, kind, vec![("Show".into(), Action::Tool(Tool::Terminal))]);
         }
         for id in ended {
             self.remove(a, id);
@@ -1838,7 +1846,7 @@ fn plain_shift(m: &Mods) -> bool {
 }
 
 #[cfg(windows)]
-fn beep() {
+pub fn beep() {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBeep(kind: u32) -> i32;
@@ -1846,4 +1854,4 @@ fn beep() {
     unsafe { MessageBeep(0) };
 }
 #[cfg(not(windows))]
-fn beep() {}
+pub fn beep() {}

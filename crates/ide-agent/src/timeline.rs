@@ -123,6 +123,11 @@ impl Timeline {
                 self.merge_tool(index, update);
                 out.changed.push(index);
             }
+            "notice" => {
+                let severity = Some(str_field(update, "severity")).filter(|s| !s.is_empty()).unwrap_or_else(|| "info".into());
+                let entry = AgentEntry::Notice { title: str_field(update, "title"), description: str_field(update, "description"), severity };
+                out.changed.push(self.push(entry));
+            }
             "plan" => {
                 let items = update
                     .get("entries")
@@ -779,6 +784,7 @@ mod tests {
             steered: false,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -802,6 +808,7 @@ mod tests {
             steered,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));

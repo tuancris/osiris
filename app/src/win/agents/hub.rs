@@ -41,6 +41,10 @@ pub struct Store {
     pub started: HashMap<u64, Result<String, String>>,
     /// A merge or pull request changed the project's files: the editor reloads them.
     pub integrated: bool,
+    /// Usage limits by agent id, as the agents report them.
+    pub limits: HashMap<String, Vec<ide_agent::AgentLimit>>,
+    /// The message a conversation was rolled back to, for its composer.
+    pub restored: Option<(String, AgentPrompt)>,
     /// Model list lookups by agent id: whether one is running and how the last one failed.
     pub models: HashMap<String, ModelsState>,
 }
@@ -123,6 +127,7 @@ impl Store {
                     stream_append(&mut v.cursor, index as usize, output.get_or_insert_with(String::new), from, &text);
                 }
             }
+            AgentEvent::Limits { provider, limits } => drop(self.limits.insert(provider, limits)),
             AgentEvent::Providers => return true,
             // A model list arrived: the providers are listed again with their new config.
             AgentEvent::ModelCatalog { catalog } => {
@@ -330,6 +335,15 @@ impl Hub {
                 }),
             )));
         }
+        // The user's own choices, read when they matter so that a change applies at once; a
+        // project can't turn approvals off.
+        let mine = || ide_workspace::settings::SettingsStore::load(&crate::win::settings::form::config_dir(), None).effective();
+        mgr.set_new_task_approvals_hook(Arc::new(move || mine().agents.new_task_approvals));
+        mgr.set_security_hook(Arc::new(move || mine().agent_security));
+        mgr.set_recovery_settings_hook(Arc::new(move || {
+            let a = mine().agents;
+            (a.network_retry_window, a.resume_interrupted)
+        }));
         let autos = Arc::new(super::automations::Automations::load(&data.join("agents").join(&key)));
         let store: Arc<Mutex<Store>> = Arc::default();
         let version = Arc::new(AtomicU64::new(1));
@@ -349,6 +363,11 @@ impl Hub {
         hub.subscribe();
         hub.refresh_providers();
         hub.start_scheduler();
+        // Tasks cut off by the last exit go on, or wait to be resumed, as the settings say.
+        {
+            let _guard = hub.rt.enter();
+            hub.mgr.reconcile_interrupted();
+        }
         Ok(hub)
     }
 
@@ -544,15 +563,15 @@ impl Hub {
     }
 
     pub fn prompt(self: &Arc<Self>, id: &str, text: String, files: Vec<PathBuf>) {
-        self.prompt_media(id,text,files,vec![])
+        self.prompt_media(id, text, files, vec![], false)
     }
-    pub fn prompt_media(self: &Arc<Self>, id:&str,text:String,files:Vec<PathBuf>,images:Vec<ide_agent::AgentImage>){
+    pub fn prompt_media(self: &Arc<Self>, id:&str,text:String,files:Vec<PathBuf>,images:Vec<ide_agent::AgentImage>,now:bool){
         let me = self.clone();
         let id = id.to_string();
         self.rt.spawn(async move {
             let prompt =
                 AgentPrompt { text, images, files: files.into_iter().map(ide_core::IpcPath).collect(), ..Default::default() };
-            if let Err(e) = me.mgr.prompt(&id, prompt, false).await {
+            if let Err(e) = me.mgr.prompt(&id, prompt, now).await {
                 me.store.lock().messages.push(e.to_string());
                 me.wake();
             }
@@ -597,6 +616,52 @@ impl Hub {
         if let Err(e) = self.mgr.respond(id, permission, option) {
             self.store.lock().messages.push(e.to_string());
         }
+    }
+
+    /// Answers a question the agent asked without stopping; `None` skips it.
+    pub fn answer(self: &Arc<Self>, id: &str, question: &str, answer: Option<String>) {
+        let me = self.clone();
+        let (id, question) = (id.to_string(), question.to_string());
+        self.rt.spawn(async move {
+            if let Err(e) = me.mgr.answer_question(&id, &question, answer).await {
+                me.store.lock().messages.push(e.to_string());
+                me.wake();
+            }
+        });
+    }
+
+    /// Continues an interrupted task, or forgets that it was interrupted.
+    pub fn resume(&self, id: &str, resume: bool) {
+        let _guard = self.rt.enter();
+        if let Err(e) = if resume { self.mgr.resume(id) } else { self.mgr.dismiss_interrupted(id) } {
+            self.store.lock().messages.push(e.to_string());
+        }
+        self.wake();
+    }
+
+    /// Drops turn `turn` and the ones after it, with what they changed on disk.
+    pub fn roll_back_to(self: &Arc<Self>, id: &str, turn: u32) {
+        let me = self.clone();
+        let id = id.to_string();
+        self.rt.spawn(async move {
+            let r = me.mgr.rollback(&id, turn, true).await;
+            {
+                let mut s = me.store.lock();
+                match r {
+                    Ok(prompt) => {
+                        s.restored = prompt.map(|p| (id, p));
+                        s.integrated = true;
+                    }
+                    Err(e) => s.messages.push(e.to_string()),
+                }
+            }
+            me.wake();
+        });
+    }
+
+    /// Repaints without anything new to read.
+    pub fn repaint(&self) {
+        (self.notify)();
     }
 
     pub fn delete(self: &Arc<Self>, id: &str) {
@@ -1182,7 +1247,7 @@ mod tests {
                 if local{
                     assert_eq!(reply,"bytes-ok");
                     drop(store);
-                    hub.prompt_media(&id,String::new(),vec![],vec![image.clone(),image]);
+                    hub.prompt_media(&id,String::new(),vec![],vec![image.clone(),image],false);
                     loop{
                         std::thread::sleep(std::time::Duration::from_millis(100));
                         assert!(start.elapsed().as_secs()<60);

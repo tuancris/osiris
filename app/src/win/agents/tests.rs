@@ -6,24 +6,24 @@ use std::path::Path;
 
 const LONG: &str = "Bạn kiểm tra giúp mình module lương: khi nhân viên nghỉ phép nửa ngày thì công thức tính ngày công đang bị sai, nhớ xem cả file https://example.com/a/very/long/path/without/any/space/that/does/not/fit/on/a/single/row/of/the/composer/at/all/index.html rồi sửa lại cho đúng";
 
-fn git(dir: &Path, args: &[&str]) {
+pub(super) fn git(dir: &Path, args: &[&str]) {
     let o = std::process::Command::new("git").current_dir(dir).args(["-c", "user.name=T", "-c", "user.email=t@e.org"]).args(args).output().unwrap();
     assert!(o.status.success(), "{args:?}: {} {}", o.status, String::from_utf8_lossy(&o.stderr));
 }
 
-fn shot(a: &mut App, name: &str) {
+pub(super) fn shot(a: &mut App, name: &str) {
     if let Some(d) = std::env::var_os("OSIRIS_SNAPSHOT_DIR") {
         std::fs::create_dir_all(&d).unwrap();
         a.snapshot(&Path::new(&d).join(name)).unwrap();
     }
 }
 
-fn paint(a: &mut App) {
+pub(super) fn paint(a: &mut App) {
     a.hits.clear();
     a.paint();
 }
 
-fn typed(a: &mut App, s: &str) {
+pub(super) fn typed(a: &mut App, s: &str) {
     a.panel::<Agents, _>(Tool::Agents, |p, a| {
         for c in s.chars() {
             assert!(p.char(a, c));
@@ -32,12 +32,12 @@ fn typed(a: &mut App, s: &str) {
 }
 
 /// The target's box, as the mouse finds it.
-fn rect(a: &mut App, f: impl Fn(&Target) -> bool) -> R {
+pub(super) fn rect(a: &mut App, f: impl Fn(&Target) -> bool) -> R {
     let id = a.panel::<Agents, _>(Tool::Agents, |p, _| p.targets.iter().position(&f).unwrap() as u32 + DYN).unwrap();
     a.hit_rect(hit(id))
 }
 
-fn task(root: &Path, entries: serde_json::Value) -> hub::TaskView {
+pub(super) fn task(root: &Path, entries: serde_json::Value) -> hub::TaskView {
     let task = serde_json::from_value(serde_json::json!({
         "id": "t1", "title": "Sửa công thức ngày công", "provider": "claude", "previousAgents": [], "model": "Opus 5.6", "status": "ready",
         "isolation": "local", "cwd": root, "branch": null, "base": null, "baseCommit": null, "error": null, "createdMs": 1.0, "updatedMs": 1.0,
@@ -110,8 +110,8 @@ fn long_chat_text_wraps() {
         { "type": "plan", "items": [{ "content": "Đọc code", "status": "completed" }, { "content": LONG, "status": "in_progress" }, { "content": "Chạy test", "status": "pending" }] },
         { "type": "tool", "id": "x", "title": "Run tests", "kind": "execute", "status": "completed", "locations": [], "output": "ok", "diffs": [], "command": format!("python -m pytest \\\n  {LONG}") },
         { "type": "permission", "id": 7, "title": "Chạy lệnh?", "command": format!("git add -A\n{LONG}"), "chosen": null, "options": [
-            { "id": "a", "name": "Yes, and don't ask again for git commands in this project", "kind": "allow_always" },
-            { "id": "b", "name": "Yes, allow this command only once in this session", "kind": "allow_once" },
+            { "id": "a", "name": "Yes, and don't ask again for git commands in this project", "kind": "always" },
+            { "id": "b", "name": "Yes, allow this command only once in this session", "kind": "once" },
             { "id": "c", "name": "No, and tell the agent what to do differently instead", "kind": "reject_once" } ] },
         { "type": "agent", "text": reply },
     ]));
@@ -119,7 +119,7 @@ fn long_chat_text_wraps() {
     open_page(a, "agent:t1".into());
     a.panel::<Agents, _>(Tool::Agents, |p, _| {
         let s = p.session("t1");
-        s.expanded.insert(2);
+        s.expanded.insert(2, true);
         s.follow = false;
     });
     paint(a);
