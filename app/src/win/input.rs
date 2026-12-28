@@ -62,22 +62,8 @@ impl App {
         let text = d.line_text(line);
         let text=if wrap{text.chars().skip(start).take(end-start).collect::<String>()}else{text};
         let layout = self.gfx.layout(&wide(&text), super::gfx::Font::Code, line_h)?;
-        let mut trailing = windows::core::BOOL(0);
-        let mut inside = windows::core::BOOL(0);
-        let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
-        unsafe {
-            let _ = layout.HitTestPoint(x - self.text_x + if wrap{0.}else{d.scroll_x}, line_h / 2.0, &mut trailing, &mut inside, &mut m);
-        }
-        let pos16 = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
-        let mut col = 0;
-        let mut acc = 0u32;
-        for c in text.chars() {
-            if acc >= pos16 {
-                break;
-            }
-            acc += c.len_utf16() as u32;
-            col += 1;
-        }
+        super::inlays::space(&self.gfx, &layout, &text, &super::inlays::line(d, line, start, end));
+        let col = col_at(&layout, &text, x - self.text_x + if wrap{0.}else{d.scroll_x});
         Some(d.pos(line, start+col))
     }
 
@@ -89,20 +75,23 @@ impl App {
         let char_w = self.gfx.char_w;
         let text_x = self.text_x;
         let Some(od) = self.doc_mut() else { return };
+        let (line, col) = od.doc.line_col(od.doc.caret);
+        let (sticky, margin) = (super::sticky::lines(od).len(), super::sticky::margin(od, line));
         let d = &mut od.doc;
-        let (line, col) = d.line_col(d.caret);
         let view = (body.h / line_h).max(1.0);
         let l = d.line_to_row(line) as f32;
         // Coming from below, a declaration shows with the row above it.
-        if l < d.scroll_line {
-            d.scroll_line = l - d.lens_above(line) as u8 as f32;
+        if l < d.scroll_line + sticky as f32 {
+            // Below the headers that will stick, or with a declaration's own row above it.
+            d.scroll_line = (l - margin.max(d.lens_above(line) as usize) as f32).max(0.0);
         } else if l + 1.0 > d.scroll_line + view {
             d.scroll_line = l + 1.0 - view;
         }
         // Horizontal: approximate with the monospace cell (exact for ASCII).
         let text = d.line_text(line);
         let cols = crate::model::editor::carets::cells_for_col(&text,col,crate::state::options().editor.tab_size.clamp(1,16) as usize);
-        let cx = cols as f32 * char_w;
+        let hints: f32 = super::inlays::line(d, line, 0, col).iter().map(|h| h.2).sum();
+        let cx = cols as f32 * char_w + hints;
         let width = (body.r() - text_x - 16.0).max(char_w);
         if cx < d.scroll_x {
             d.scroll_x = (cx - char_w * 4.0).max(0.0);
@@ -381,6 +370,7 @@ impl App {
                 self.click_problem(i);
             }
             Some(Hit::ProblemAct(i)) => self.problem_action(i),
+            Some(Hit::Sticky(line)) => super::sticky::click(self, line, x, y),
             Some(Hit::Vision(kind, line)) => super::code_vision::click(self, kind, line),
             Some(Hit::InlineBlame) => super::vcs::blame::press_inline(self),
             Some(Hit::Gutter) if super::vcs::blame::press(self, x, y) => {}
@@ -1793,4 +1783,17 @@ fn editor_horizontal_drag_keeps_selection() {
         drop(a);
         let _=DestroyWindow(h);
     }
+}
+
+/// The column of `text` at `x` in its layout.
+pub(super) fn col_at(layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, text: &str, x: f32) -> usize {
+    let mut trailing = windows::core::BOOL(0);
+    let mut inside = windows::core::BOOL(0);
+    let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
+    unsafe {
+        let _ = layout.HitTestPoint(x, 2.0, &mut trailing, &mut inside, &mut m);
+    }
+    let pos16 = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
+    let mut acc = 0u32;
+    text.chars().take_while(|c| (acc < pos16, acc += c.len_utf16() as u32).0).count()
 }

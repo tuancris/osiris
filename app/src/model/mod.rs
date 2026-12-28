@@ -13,6 +13,7 @@ pub mod outline;
 pub mod run;
 pub mod runconfig;
 pub mod servers;
+pub mod sqlinsert;
 pub mod tests;
 pub mod tree;
 

@@ -14,6 +14,10 @@ mod templates;
 mod breakpoints;
 mod usages;
 mod code_vision;
+pub mod inlays;
+#[cfg(test)]
+mod inlays_tests;
+mod sticky;
 mod local_history;
 mod file_ops;
 mod file_refs;

@@ -764,7 +764,7 @@ impl App {
         let Some(body) = super::viewers::paint(self, body, secondary) else { return };
         let body = super::http::toolbar(self, body, secondary);
         super::vcs::blame::sync(self);
-        if !secondary { super::code_vision::sync(self); }
+        if !secondary { super::code_vision::sync(self); super::inlays::sync(self); super::sticky::sync(self); }
         let t = self.theme;
         let line_h = self.gfx.line_h;
         let gutter = self.gutter_width();
@@ -778,7 +778,7 @@ impl App {
             let d = &mut od.doc;
             let tab = crate::state::options().editor.tab_size.clamp(1,16) as usize;
             let width = if d_path_wrap(d.path.as_deref()) { 0. }
-                else { (d.longest_line_cells(tab)+1) as f32 * self.gfx.char_w };
+                else { (d.longest_line_cells(tab)+1) as f32 * self.gfx.char_w + super::inlays::extra(d.path.as_deref()) };
             let max = (width-viewport).max(0.);
             d.scroll_x = d.scroll_x.clamp(0.,max);
             if max > 0. && viewport > 32. && body.h > 24. {
@@ -811,6 +811,7 @@ impl App {
         let last_line = d.row_to_line((first + view_lines.ceil() as usize + 1).min(lines.saturating_sub(1)));
         let vis_b = if last_line + 1 < d.rope.len_lines() { d.rope.line_to_char(last_line + 1) } else { d.rope.len_chars() };
         let find_marks = if secondary { Vec::new() } else { self.find_marks(vis_a, vis_b) };
+        let peers = if secondary { vec![] } else { super::inlays::insert_pair(d) };
         let renaming = self.rename_boxes();
         let usages = self.visible_usages(d, vis_a, vis_b);
         self.gfx.clip(body);
@@ -914,6 +915,8 @@ impl App {
                 self.gfx.text(&number.to_string(), R::new(body.x, y, num_w - 4.0, line_h), Font::Code12, num_color, Align::Right);
             }
             let Some(layout) = self.gfx.layout(&w16, Font::Code, line_h) else { continue };
+            let hints = super::inlays::line(d, line, offset, end);
+            super::inlays::space(&self.gfx, &layout, &text, &hints);
             // Syntax colours.
             let to16 = |col: u32| -> u32 { text.chars().take(col as usize).map(|c| c.len_utf16() as u32).sum() };
             if let Some(spans) = od.hl.lines.get(line) {
@@ -930,7 +933,7 @@ impl App {
             let ls = d.rope.line_to_char(line)+offset;
             let le = ls + text.chars().count();
             // Usages of the identifier at the caret, then search matches.
-            let usage_marks = usages.iter().map(|&(a, b, w)| (a, b, super::usages::colors(t.dark, w).0));
+            let usage_marks = peers.iter().map(|&(a, b)| (a, b, super::usages::colors(t.dark, false).0)).chain(usages.iter().map(|&(a, b, w)| (a, b, super::usages::colors(t.dark, w).0)));
             {
                 for (a, b, color) in usage_marks.chain(find_marks.iter().map(|&(a, b)| (a, b, t.search_result))).filter(|m| m.0 < le.max(ls + 1) && m.1 > ls) {
                     let ca = (a.max(ls) - ls) as u32;
@@ -1018,6 +1021,7 @@ impl App {
                 }
             }
             self.gfx.draw_layout(&layout, x0, y, t.fg_editor);
+            super::inlays::paint(self, &hints, &layout, &text, x0, y);
             let mut tail = 0.;
             // Inline debug values on the lines leading to the execution point.
             if let Some((_, ex, vals)) = &inline
@@ -1063,6 +1067,7 @@ impl App {
         // Gutter border.
         self.gfx.fill(R::new(body.x + gutter, body.y, 1.0, body.h), t.indent_guide);
         self.gfx.unclip();
+        let sticky = super::sticky::paint(self, body, gutter, text_x);
         if !secondary {self.refactor.caret_xy = caret_xy; self.paint_code_popups(body, caret_xy);}
         let content = (lines as f32 + view_lines - 1.0) * line_h;
         let marks = vcs.clone();
@@ -1071,7 +1076,7 @@ impl App {
         if let Some(r) = inline_blame_r && r.x >= text_x && self.doc().is_some_and(super::vcs::blame::inline_clickable) {
             self.hit(r, Hit::InlineBlame);
         }
-        for (r, h) in vision { self.hit(r, h); }
+        for (r, h) in vision.into_iter().chain(sticky) { self.hit(r, h); }
         // A file that fits has no scrollbar.
         if lines as f32 > view_lines || scroll > 0.0 {
             self.vscroll(body, content, scroll * line_h, Some(Hit::EditorVScroll));

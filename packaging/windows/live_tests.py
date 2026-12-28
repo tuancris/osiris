@@ -11,7 +11,7 @@ exe, py, ty, shots = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:5])
 hide = 0x08000000
 listed = subprocess.run([exe, "--list", "--format=terse", "--ignored"], capture_output=True, text=True, encoding="utf8", creationflags=hide, cwd=ROOT / "app").stdout
 ignored = [l[:-6] for l in listed.splitlines() if l.endswith(": test")]
-FLOWS = ("debug_expressions_flow", "assist_flow", "debug_window_flow")
+FLOWS = ("inlay_flow", "debug_expressions_flow", "assist_flow", "debug_window_flow")
 live = [t for t in ignored if t.rsplit("::", 1)[-1] in FLOWS]
 t0, procs = time.time(), {}
 for t in live:

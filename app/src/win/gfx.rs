@@ -631,6 +631,16 @@ impl Gfx {
         }
     }
 
+    pub const SPACING: bool = true;
+    /// Free room before and after each character of a range.
+    pub fn space_out(&self, l: &IDWriteTextLayout, start: u32, len: u32, before: f32, after: f32) {
+        if let Ok(l) = l.cast::<IDWriteTextLayout1>() {
+            unsafe {
+                let _ = l.SetCharacterSpacing(before, after, 0.0, DWRITE_TEXT_RANGE { startPosition: start, length: len });
+            }
+        }
+    }
+
     pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: u32) {
         unsafe { self.t().DrawTextLayout(Vector2 { X: x, Y: y }, l, &self.brush(c), D2D1_DRAW_TEXT_OPTIONS_NONE) };
     }

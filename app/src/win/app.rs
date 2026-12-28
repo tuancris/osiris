@@ -104,6 +104,8 @@ pub enum Hit {
     InlineBlame,
     /// A Code Vision hint of the declaration on a line.
     Vision(super::code_vision::Kind, u32),
+    /// A sticky line.
+    Sticky(usize),
     EditorHScroll(usize),
     EditorVScroll,
     ConsoleVScroll,

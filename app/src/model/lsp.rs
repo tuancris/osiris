@@ -230,6 +230,18 @@ pub fn find_server(lang: &str, project: &Path) -> Result<ServerSpec, String> {
                     (options.clone(), json!({ "ty": options }))
                 }
                 "vscode-css-language-server" | "vscode-html-language-server" | "vscode-json-language-server" => (json!({ "provideFormatter": true }), json!({})),
+                "vtsls" => {
+                    let types = crate::state::options().editor.inlay.js_ts_types;
+                    let hints = json!({ "inlayHints": { "parameterNames": { "enabled": "all", "suppressWhenArgumentMatchesName": true }, "variableTypes": { "enabled": types, "suppressWhenTypeMatchesName": true }, "propertyDeclarationTypes": { "enabled": types }, "enumMemberValues": { "enabled": true } } });
+                    let all = json!({ "typescript": hints, "javascript": hints });
+                    (all.clone(), all)
+                }
+                "typescript-language-server" => {
+                    let types = crate::state::options().editor.inlay.js_ts_types;
+                    let hints = json!({ "includeInlayParameterNameHints": "all", "includeInlayParameterNameHintsWhenArgumentMatchesName": false, "includeInlayVariableTypeHints": types, "includeInlayVariableTypeHintsWhenTypeMatchesName": false, "includeInlayPropertyDeclarationTypeHints": types, "includeInlayEnumMemberValueHints": true });
+                    (json!({ "preferences": hints }), json!({ "typescript": { "inlayHints": hints }, "javascript": { "inlayHints": hints } }))
+                }
+                "gopls" => (json!({ "hints": { "constantValues": true } }), json!({})),
                 _ => (json!({}), json!({})),
             };
             return Ok(ServerSpec { name: c.name, program, args: c.args.iter().map(|s| s.to_string()).collect(), init_options, settings });
@@ -422,6 +434,10 @@ pub enum Event {
     /// `textDocument/documentHighlight`: ranges as (line, UTF-16 column) and whether each is a write.
     /// How many references the declaration on `line` has; `None` when the request failed.
     Count { path: PathBuf, version: u64, line: u32, n: Option<usize> },
+    /// Inlay hints of part of a file; `None` when the request failed.
+    Inlays { path: PathBuf, version: u64, items: Option<Vec<crate::win::inlays::Raw>> },
+    /// Hints given before may have changed.
+    InlayRefresh,
     Highlights { path: PathBuf, version: u64, items: Vec<([(u32, u32); 2], bool)> },
     Workspace(String,Vec<(String,PathBuf,usize,bool)>),
     Diagnostics { path: PathBuf, items: Vec<Diag> },
@@ -478,6 +494,7 @@ enum Req {
     Signature { path: PathBuf },
     Highlights { path: PathBuf, version: u64 },
     Count { path: PathBuf, version: u64, line: u32 },
+    Inlays { path: PathBuf, version: u64 },
     Ignore,
 }
 
@@ -671,7 +688,7 @@ impl Lsp {
             "initializationOptions": spec.init_options,
             "capabilities": {
                 "general": { "positionEncodings": ["utf-16"] },
-                "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true }, "configuration": true, "workspaceFolders": true, "didChangeConfiguration": { "dynamicRegistration": true } },
+                "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true }, "configuration": true, "workspaceFolders": true, "didChangeConfiguration": { "dynamicRegistration": true }, "inlayHint": { "refreshSupport": true } },
                 "window": { "workDoneProgress": true, "showMessage": {} },
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
@@ -684,6 +701,7 @@ impl Lsp {
                     "signatureHelp": { "signatureInformation": { "documentationFormat": ["plaintext", "markdown"], "parameterInformation": { "labelOffsetSupport": true }, "activeParameterSupport": true }, "contextSupport": true },
                     "definition": { "linkSupport": true },
                     "references": {},
+                    "inlayHint": { "dynamicRegistration": false },
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "callHierarchy": { "dynamicRegistration": false },
                     "typeHierarchy": { "dynamicRegistration": false },
@@ -908,6 +926,14 @@ impl Lsp {
         self.request_raw("textDocument/hover", p, Req::HoverDoc { path: path.to_path_buf(), pos }, false);
     }
 
+    /// Hints inside lines `first..=last`.
+    pub fn inlay_hints(&mut self, path: &Path, rope: &Rope, first: usize, last: usize, version: u64) {
+        self.cancel(|r| matches!(r, Req::Inlays { .. }));
+        let end = if last + 1 < rope.len_lines() { json!({ "line": last + 1, "character": 0 }) } else { let (line, character) = to_lsp(rope, rope.len_chars()); json!({ "line": line, "character": character }) };
+        let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": { "line": first, "character": 0 }, "end": end } });
+        self.request_raw("textDocument/inlayHint", p, Req::Inlays { path: path.to_path_buf(), version }, false);
+    }
+
     /// Usages of the symbol at `pos` in the same file.
     pub fn document_highlights(&mut self, path: &Path, rope: &Rope, pos: usize, version: u64) {
         self.cancel(|r| matches!(r, Req::Highlights { .. }));
@@ -1053,6 +1079,7 @@ impl Lsp {
                             Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
                             Req::CodeActions(_) => out.push(Event::CodeActions(Vec::new())),
                             Req::Signature { path } => out.push(Event::Signature { path, sig: None }),
+                            Req::Inlays { path, version } => out.push(Event::Inlays { path, version, items: None }),
                             Req::Calls { token, prepare } => out.push(Event::NavError { what: if prepare { "textDocument/prepareCallHierarchy" } else { "callHierarchy/incomingCalls" }, token, message }),
                             _ => {}
                         }
@@ -1082,7 +1109,11 @@ impl Lsp {
             "workspace/workspaceFolders" => {
                 json!([{ "uri": path_to_uri(&self.root), "name": self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }])
             }
-            "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" | "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" | "workspace/inlayHint/refresh" | "workspace/codeLens/refresh" => Value::Null,
+            "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" | "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" | "workspace/codeLens/refresh" => Value::Null,
+            "workspace/inlayHint/refresh" => {
+                self.applied.push(Event::InlayRefresh);
+                Value::Null
+            }
             "window/showDocument" => json!({ "success": false }),
             "workspace/applyEdit" => {
                 let files = parse_workspace_edit(params.get("edit").unwrap_or(&Value::Null));
@@ -1198,6 +1229,7 @@ impl Lsp {
             }
             Req::Symbols { path } => out.push(Event::Symbols { path, items: parse_symbols(&r) }),
             Req::Signature { path } => out.push(Event::Signature { path, sig: parse_signature(&r) }),
+            Req::Inlays { path, version } => out.push(Event::Inlays { path, version, items: Some(r.as_array().into_iter().flatten().filter_map(parse_inlay).collect()) }),
             Req::Count { path, version, line } => out.push(Event::Count { path, version, line, n: r.as_array().map(Vec::len) }),
             Req::Highlights { path, version } => {
                 let items = r.as_array().into_iter().flatten().map(|h| ([pos_of(&h["range"]["start"]), pos_of(&h["range"]["end"])], h["kind"] == 3)).collect();
@@ -1235,6 +1267,21 @@ impl Drop for Lsp {
             self.stop();
         }
     }
+}
+
+fn parse_inlay(h: &Value) -> Option<crate::win::inlays::Raw> {
+    use crate::win::inlays::{Kind, Raw};
+    let (line, col) = pos_of(h.get("position")?);
+    let label = match &h["label"] {
+        Value::String(s) => s.clone(),
+        parts => parts.as_array()?.iter().filter_map(|p| p["value"].as_str()).collect(),
+    };
+    let kind = match h["kind"].as_u64() {
+        Some(1) => Kind::Type,
+        Some(2) => Kind::Parameter,
+        _ => Kind::Other,
+    };
+    Some(Raw { line, col, label: label.trim().to_owned(), kind })
 }
 
 fn pos_of(v: &Value) -> (u32, u32) {

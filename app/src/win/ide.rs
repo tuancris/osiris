@@ -330,6 +330,8 @@ impl App {
                 }
                 lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
                 lsp::Event::CodeActions(items) => self.actions_answer(items),
+                lsp::Event::Inlays { path, version, items } => super::inlays::answer(self, &path, version, items),
+                lsp::Event::InlayRefresh => super::inlays::refresh(),
                 lsp::Event::Count { path, version, line, n } => super::code_vision::answer(&path, version, line, n),
                 lsp::Event::Bulb { path, version, pos, items } => self.bulb_answer(path, version, pos, items),
                 lsp::Event::Highlights { path, version, items } => {

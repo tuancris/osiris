@@ -549,6 +549,10 @@ impl Gfx {
         l.set_color(start, len, c);
     }
 
+    /// Core Text layouts have no room for inlay hints yet, so none are shown.
+    pub const SPACING: bool = false;
+    pub fn space_out(&self, _: &IDWriteTextLayout, _: u32, _: u32, _: f32, _: f32) {}
+
     pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: u32) {
         l.draw(self.c(), x, y, c);
     }

@@ -69,6 +69,8 @@ pub enum Action {
     Blame(u32),
     /// The menu of a Code Vision hint.
     Vision(u32),
+    /// The menu of an inlay hint.
+    Inlay(u32),
     /// Indentation of the active file: spaces, or 0 for tabs.
     SetIndent(u8),
     RestartLsp(&'static str),

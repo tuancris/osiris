@@ -443,6 +443,7 @@ impl App {
             Some(Hit::Vision(kind, _)) => super::code_vision::context(self, kind, x, y),
             Some(Hit::EditorText | Hit::Gutter | Hit::InlineBlame) => {
                 self.focus = Focus::Editor;
+                if h == Some(Hit::EditorText) && super::inlays::context(self, x, y) { return; }
                 if super::vcs::blame::context(self, x, y) { return; }
                 // Right click on a breakpoint: its properties, as IDEA's breakpoint balloon does.
                 if x < self.text_x - 5.0 - super::chrome::FOLD - super::chrome::BAR
@@ -577,6 +578,7 @@ pub fn run_action(hwnd: HWND, a: Action) {
                 app.git_stream(&refs);
             });
         }
+        Action::Inlay(id) => {super::with_app(|a| super::inlays::action(a, id));}
         Action::Vision(id) => {super::with_app(|a| super::code_vision::action(a, id));}
         Action::Blame(id) => {super::with_app(|a| super::vcs::blame::action(a, id));}
         Action::RunTest(line) => {super::with_app(|a| a.run_test_at(line));}

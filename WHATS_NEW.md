@@ -3,6 +3,13 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.25
+
+- **Hints inside the code:** parameter names and inferred types appear as small grey labels, as in PyCharm. In SQL, every value of `INSERT ... VALUES` and every output of `INSERT ... SELECT` shows the column it goes into, also inside functions between `$$`. Right-click a hint to turn its kind off.
+- **SQL column pairs:** put the caret on a column of an INSERT to highlight its values, or on a value to highlight its column.
+- **Sticky lines:** the class, function or block you are in stays visible at the top of the editor while you scroll. Click a line to go there. Set the number of lines in Settings > Editor > General > Sticky Lines.
+- **Folding arrows** now appear in the gutter as soon as a file is open. Before, they needed a folding command first.
+
 ## 0.2.24
 
 - **SQL files have syntax colors:** keywords, strings, numbers and comments, including the bodies of functions and procedures between `$$`. Before, a `.sql` file was shown in a single color. Query consoles and SQL blocks in agent replies are colored too.
