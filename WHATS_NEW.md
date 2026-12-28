@@ -3,6 +3,14 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.26
+
+- **SQL file toolbar & smart completion:** `.sql` files now have a toolbar above the editor to pick a data source, run statements or scripts, switch `Tx: Auto` / `Manual` (with Commit/Rollback), set the row limit (`500 rows`), view query history, and run Explain Plan. Unsafe `UPDATE` / `DELETE` / `DROP` statements ask for confirmation in the editor, parameterized queries prompt for and remember parameter values, executed statements keep gutter marks that follow edits, and table/column/join names complete directly from the attached data source.
+- **Editor upgrades:** breadcrumbs above or below the code, method separators, rainbow brackets, default folding for file headers/imports/doc comments, smooth caret animation, simultaneous HTML/XML tag editing, CamelHumps navigation, drag-and-drop text selection, rich HTML copy, pasting images directly into Markdown files, and Python Auto Import & Actions on Save (Ruff, Black, Optimize Imports, `@formatter:off`/`@formatter:on`, and Do Not Format globs).
+- **Editor tabs & tool windows:** multi-row tabs, left/right/bottom/none tab placement, preview tab, tab limit and closing policy, widescreen tool windows, tool window stripe names and badges, per-tool remembered sizes, high-contrast scrollbars, and color-vision accessibility palette.
+- **Agent chat & notifications:** upgraded conversation view with foldable reasoning and tool-call summaries, per-turn file change diffs and rollback, inline interactive cards for agent questions (`AskUserQuestion`, Codex questions, MCP forms), usage limit and duration facts, and sound/system alerts when Osiris is in the background.
+- **Run/Debug & Console options:** confirmation prompts before stopping or rerunning a live configuration, configurable console buffer size and line folding, auto-open/pinning rules, and debugger editor hover helpers.
+
 ## 0.2.25
 
 - **Hints inside the code:** parameter names and inferred types appear as small grey labels, as in PyCharm. In SQL, every value of `INSERT ... VALUES` and every output of `INSERT ... SELECT` shows the column it goes into, also inside functions between `$$`. Right-click a hint to turn its kind off.

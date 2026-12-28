@@ -468,12 +468,15 @@ impl File {
             return;
         }
         self.ask = None;
-        // Blanks after a statement leave it alone.
-        let blank = from == old_end && new.slice(from..new_end).chars().all(char::is_whitespace);
+        // Pure insertions separated by whitespace or a semicolon leave the adjacent statement alone.
+        let ins = from == old_end && new_end > from;
+        let sep = |c: char| c.is_whitespace() || c == ';';
+        let after_ok = ins && sep(new.char(from));
+        let before_ok = ins && sep(new.char(new_end - 1));
         let shift = |(a, b): Span| {
-            if b < from || blank && b == from {
+            if b < from || after_ok && b == from {
                 Some((a, b))
-            } else if a > old_end || blank && a == from {
+            } else if a > old_end || before_ok && a == from {
                 Some((a + new_end - old_end, b + new_end - old_end))
             } else {
                 None

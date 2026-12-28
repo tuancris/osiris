@@ -339,7 +339,8 @@ fn names_complete_from_the_data_source() {
         text(a, "amo");
         assert_eq!(labels(a), ["amount_total"]);
         key(a, "tab");
-        text(a, " > 1;\n");
+        text(a, " > 1;");
+        key(a, "enter");
         text(a, "select na");
         assert!(labels(a).contains(&"name".to_owned()), "{:?}", labels(a));
         // Taken before any FROM, a column brings its table along.

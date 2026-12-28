@@ -486,7 +486,7 @@ impl Document {
             };
             while after < n && line(after).starts_with(mark) { after += 1; }
         }
-        let header = (after > at + 1).then_some(FoldRegion { start: at, end: after - 1, open_col: None });
+        let header = (after > at + 1).then(|| FoldRegion { start: at, end: after - 1, open_col: None });
         let starts = |s: &str| match ext.as_str() {
             "py" | "pyi" => s.starts_with("import ") || s.starts_with("from ") && s.contains(" import"),
             "rs" => s.starts_with("use ") || s.starts_with("pub use "),
