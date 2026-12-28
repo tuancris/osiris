@@ -4611,6 +4611,40 @@ impl AgentManager {
             .await
     }
 
+    /// What turn `turn` (0-based) changed: the last one against the checkout now, an earlier one
+    /// against the checkout as the turn after it started.
+    pub async fn changes_of_turn(&self, id: &str, turn: usize) -> IdeResult<Vec<AgentChange>> {
+        let ended = {
+            let task = self.task(id)?;
+            let s = task.state.lock();
+            let turns = &s.history.turns;
+            (turn + 1 < turns.len()).then(|| (s.task.cwd.0.clone(), turns[turn].clone(), turns[turn + 1].clone(), task.turn_dir()))
+        };
+        let Some((cwd, start, next, dir)) = ended else { return self.turn_changes(id).await };
+        let (Some(start), Some(next)) = (start, next) else { return Ok(Vec::new()) };
+        read_changes(&self.shared, move || worktree::turn_changes_until(&cwd, &start, &next, &dir)).await
+    }
+
+    /// `path` as turn `turn` started and as it ended (`None`: no file). The end of the last
+    /// turn is the file now, which the caller reads: the outer `None`.
+    #[allow(clippy::type_complexity)]
+    pub async fn texts_of_turn(&self, id: &str, turn: usize, path: PathBuf) -> IdeResult<(Option<String>, Option<Option<String>>)> {
+        let (cwd, start, next, dir) = {
+            let task = self.task(id)?;
+            let s = task.state.lock();
+            let turns = &s.history.turns;
+            let at = |i: usize| turns.get(i).cloned().flatten();
+            (s.task.cwd.0.clone(), at(turn), at(turn + 1), task.turn_dir())
+        };
+        let Some(start) = start else { return Err(IdeError::unavailable("this turn's files weren't recorded")) };
+        vcs(&self.shared, move || {
+            let before = worktree::turn_text(&cwd, &path, &start, &dir)?;
+            let after = next.map(|n| worktree::turn_text(&cwd, &path, &n, &dir)).transpose()?;
+            Ok((before, after))
+        })
+        .await
+    }
+
     /// Content of `path` (in the task's directory) as `view` compares it: when the task
     /// started, in `HEAD`, or when the last turn started.
     pub async fn base_text(&self, id: &str, path: PathBuf, view: AgentChangesView) -> IdeResult<Option<String>> {
@@ -5485,13 +5519,25 @@ impl Task {
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
     async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
-        let (cwd, turn, _) = self.last_turn();
+        let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
-        let Ok((in_worktree, all)) = vcs(&self.shared, move || worktree::changed_in_turn(&cwd, &start)).await else {
+        let Ok((in_worktree, all, summary)) = vcs(&self.shared, move || {
+            let (in_worktree, all) = worktree::changed_in_turn(&cwd, &start)?;
+            let summary = worktree::turn_changes(&cwd, &start, &dir, &all).ok().filter(|c| !c.is_empty()).map(|c| {
+                AgentTurnSummary {
+                    files: c.len() as u32,
+                    added: c.iter().map(|c| c.added).sum(),
+                    removed: c.iter().map(|c| c.removed).sum(),
+                }
+            });
+            Ok((in_worktree, all, summary))
+        })
+        .await
+        else {
             return;
         };
-        {
+        let changed = {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
                 return;
@@ -5506,6 +5552,18 @@ impl Task {
             if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
             }
+            // The message that started the turn keeps its summary.
+            let entries = &mut s.history.conversation.main.entries;
+            entries.iter_mut().enumerate().rev().find_map(|(i, e)| match e {
+                AgentEntry::User { steered: false, turn_summary, .. } => {
+                    *turn_summary = summary;
+                    Some(i)
+                }
+                _ => None,
+            })
+        };
+        if let Some(i) = changed.filter(|_| summary.is_some()) {
+            self.mark_dirty([(None, i)]);
         }
         self.persist_soon_for_epoch(epoch);
     }
@@ -5883,6 +5941,7 @@ impl Task {
                         steered: false,
                         recovery: None,
                         retry_attempt: None,
+                        turn_summary: None,
                     });
                 }
                 if in_flight {
@@ -7012,6 +7071,7 @@ impl Task {
             steered: true,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         });
         Ok(())
     }
@@ -7048,6 +7108,7 @@ impl Task {
                 steered: false,
                 recovery,
                 retry_attempt,
+                turn_summary: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -8292,6 +8353,7 @@ impl Task {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_summary: None,
                 })
             }
         };

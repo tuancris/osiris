@@ -1779,9 +1779,13 @@ fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> Id
     }
 }
 
-/// Added and removed lines from `old` to `new`; none for binary content.
+/// Files larger than this are listed without line counts: comparing a huge generated file
+/// would delay the end of the turn.
+const MAX_COUNTED_BYTES: usize = 1024 * 1024;
+
+/// Added and removed lines from `old` to `new`; none for binary or very large content.
 fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
-    if [old, new].iter().flatten().any(|b| b.contains(&0)) {
+    if [old, new].iter().flatten().any(|b| b.len() > MAX_COUNTED_BYTES || b.contains(&0)) {
         return (0, 0);
     }
     let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
@@ -1825,6 +1829,30 @@ pub(crate) fn turn_changes(
             repo: at.nested.then(|| at.owner(&path).map(|r| IpcPath(r.root().to_path_buf()))).flatten(),
             path: IpcPath(path),
         });
+    }
+    Ok(out)
+}
+
+/// The files among the turn's recorded ones that differ between its start and the start of the
+/// next turn, `next` (what a finished earlier turn changed).
+pub(crate) fn turn_changes_until(cwd: &Path, start: &TurnStart, next: &TurnStart, dir: &Path) -> IdeResult<Vec<AgentChange>> {
+    let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for rel in start.changed.iter().flatten() {
+        let (kind, (added, removed)) = match (at_turn_start(&at, rel, start, dir), at_turn_start(&at, rel, next, dir)) {
+            (Ok(then), Ok(now)) if then == now => continue,
+            (Ok(then), Ok(now)) => {
+                let kind = match (&then, &now) {
+                    (None, _) => ChangeKind::Added,
+                    (_, None) => ChangeKind::Deleted,
+                    _ => ChangeKind::Modified,
+                };
+                (kind, line_stats(then.as_deref(), now.as_deref()))
+            }
+            _ => (ChangeKind::Modified, (0, 0)),
+        };
+        let path = at.base.join(rel);
+        out.push(AgentChange { rel_path: rel.clone(), kind, added, removed, old_path: None, repo: None, path: IpcPath(path) });
     }
     Ok(out)
 }

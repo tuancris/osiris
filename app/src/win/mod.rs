@@ -1033,6 +1033,12 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         return LRESULT(0);
                     }
                 }
+                if wp.0 == 0 && let Some(q) = agents::running_question() {
+                    let r = MessageBoxW(Some(hwnd), &windows::core::HSTRING::from(q), &windows::core::HSTRING::from("Agent Tasks Are Running"), MB_YESNO | MB_ICONQUESTION);
+                    if r != IDYES {
+                        return LRESULT(0);
+                    }
+                }
                 if with_app(|a| a.save_before_leaving()) != Some(true) {
                     return LRESULT(0);
                 }

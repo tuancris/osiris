@@ -603,6 +603,11 @@ pub struct AgentToolDiff {
     pub path: IpcPath,
     pub added: u32,
     pub removed: u32,
+    /// The changed lines with some context: ` `, `-` or `+` and the line, `@` between hunks.
+    /// `None` in tasks saved before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub patch: Option<String>,
 }
 
 /// What a subagent is doing, as its parent reports it.
@@ -738,6 +743,11 @@ pub enum AgentEntry {
         /// One-based automatic retry number for this continuation.
         #[serde(default)]
         retry_attempt: Option<u32>,
+        /// What the turn this message started changed; recorded when it ended, `None` when it
+        /// touched no files (and in tasks saved before this was kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        turn_summary: Option<AgentTurnSummary>,
     },
     Agent {
         text: String,
@@ -830,9 +840,28 @@ pub enum AgentEntry {
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
     },
+    /// An informational notice from the agent (ACP `notice` update).
+    Notice {
+        title: String,
+        #[serde(default)]
+        description: String,
+        /// `info`, `warning` or `error`.
+        #[serde(default)]
+        severity: String,
+    },
     Error {
         message: String,
     },
+}
+
+/// What one turn changed, recorded when it ends: how many files, and the lines added and
+/// removed among them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnSummary {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

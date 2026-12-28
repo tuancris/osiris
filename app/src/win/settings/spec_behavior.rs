@@ -691,15 +691,9 @@ pub static PAGES: &[Page] = &[
                 title: "",
                 opts: &[
                     Toggle { key: "notifications.balloons", label: "Display balloon notifications", hint: "", children: &[] },
-                    Toggle { key: "notifications.sound", label: "Play sound", hint: "", children: &[] },
-                    Toggle { key: "notifications.systemNotifications", label: "Enable system notifications", hint: "", children: &[] },
+                    Toggle { key: "notifications.sound", label: "Play sound", hint: "When a notification arrives.", children: &[] },
+                    Toggle { key: "notifications.systemNotifications", label: "Enable system notifications", hint: "While Osiris is not the active window.", children: &[] },
                 ],
-            },
-            Section {
-                title: "Groups",
-                opts: &[Note {
-                    text: "Each notification group has its own popup type (Balloon, Sticky balloon, No popup) and Show in tool window switch.",
-                }],
             },
             Section {
                 title: "Terminal",
