@@ -166,7 +166,7 @@ pub fn open_table(a: &mut App, source: DataSource, schema: String, table: String
         let lang = crate::model::highlight::languages().detect(std::path::Path::new("table.txt"), None);
         let hl = crate::model::highlight::Highlights::compute(&lang, &doc.rope, doc.version);
         let page = Some(format!("db:{id}|{}", title.unwrap_or_default()));
-        let od = OpenDoc { view: None, pinned: false, secondary: a.tab_group(), blame: None, lang_name: String::new(), comment: String::new(), lang, doc, hl, page };
+        let od = OpenDoc { tab: Default::default(), view: None, pinned: false, secondary: a.tab_group(), blame: None, lang_name: String::new(), comment: String::new(), lang, doc, hl, page };
         let at = if a.docs.is_empty() { 0 } else { a.active + 1 };
         a.docs.insert(at, od);
         a.active = at;

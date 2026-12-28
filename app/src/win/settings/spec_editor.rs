@@ -34,7 +34,6 @@ const FONT_WEIGHTS: &[(&str, &str)] = &[
     ("900", "Black"),
 ];
 
-const WORD_CASES: &[(&str, &str)] = &[("upper", "To upper"), ("lower", "To lower"), ("keep", "Do not change")];
 
 /// Code Style › <Language> › Tabs and Indents.
 macro_rules! cs_indents {
@@ -249,7 +248,7 @@ pub static PAGES: &[Page] = &[
                         key: "editor.general.wheelZoom",
                         label: "Change font size with Ctrl/Command+Mouse Wheel",
                         hint: "",
-                        children: &[Select { key: "editor.general.wheelZoomScope", label: "", hint: "", options: &[("active", "Active editor"), ("all", "All editors")] }],
+                        children: &[],
                     },
                     Toggle { key: "editor.general.dragAndDrop", label: "Enable drag-and-drop functionality in editor", hint: "", children: &[] },
                 ],
@@ -581,7 +580,6 @@ pub static PAGES: &[Page] = &[
                     Toggle { key: "editor.folding.fileHeader", label: "File header", hint: "", children: &[] },
                     Toggle { key: "editor.folding.imports", label: "Imports", hint: "", children: &[] },
                     Toggle { key: "editor.folding.docComments", label: "Documentation comments", hint: "", children: &[] },
-                    Toggle { key: "editor.folding.goShortBlocks", label: "Short Go error guards and case clauses", hint: "", children: &[] },
                 ],
             },
         ],
@@ -682,52 +680,11 @@ pub static PAGES: &[Page] = &[
                 children: &[List {
                     key: "editor.gutterIconsDisabled",
                     label: "Hidden gutter icons",
-                    hint: "Ids of hidden icons: run (Run configurations and tests), bookmarks, inheritors (Implemented and overridden declarations), supers (Implementing and overriding methods), colors (Color preview), springRequests (Spring request mappings).",
+                    hint: "Ids of hidden icons: run (run configurations and tests), bookmarks.",
                     placeholder: "run; bookmarks",
                 }],
             }],
         }],
-        native: "",
-    },
-    Page {
-        id: "editor.general.inlineCompletion",
-        title: "Inline Completion",
-        group: "Editor",
-        order: 7,
-        keywords: &["ghost text", "inline suggestions", "full line completion", "copilot"],
-        project_scope: false,
-        default_project: false,
-        master: None,
-        sections: &[
-            Section {
-                title: "",
-                opts: &[
-                    Note {
-                        text: "Gray suggestions at the caret from language servers that support inline completion. Tab accepts a suggestion, Escape dismisses it.",
-                    },
-                    Toggle {
-                        key: "editor.inlineCompletion.enabled",
-                        label: "Enable inline completion",
-                        hint: "",
-                        children: &[Toggle {
-                            key: "editor.inlineCompletion.onlyOnPause",
-                            label: "Show only when typing pauses for",
-                            hint: "",
-                            children: &[Number { key: "editor.inlineCompletion.pauseMs", label: "", hint: "", min: 0.0, max: 3000.0, integer: true, unit: MS }],
-                        }],
-                    },
-                ],
-            },
-            Section {
-                title: "Languages",
-                opts: &[List {
-                    key: "editor.inlineCompletion.disabledLanguages",
-                    label: "Hide inline completion for languages",
-                    hint: "Language ids without inline completion (Show inline completion for: unchecked languages).",
-                    placeholder: "markdown; yaml",
-                }],
-            },
-        ],
         native: "",
     },
     note_page!(
@@ -843,7 +800,7 @@ pub static PAGES: &[Page] = &[
                         key: "editor.smartKeys.reformatOnPaste",
                         label: "Reformat on paste",
                         hint: "",
-                        options: &[("none", "None"), ("indentBlock", "Indent Block"), ("indentEachLine", "Indent Each Line")],
+                        options: &[("none", "None"), ("indentEachLine", "Indent Block")],
                     },
                     Toggle { key: "editor.smartKeys.escapeOnPaste", label: "Escape text on paste in string literals", hint: "", children: &[] },
                 ],
@@ -946,7 +903,6 @@ pub static PAGES: &[Page] = &[
             Section {
                 title: "",
                 opts: &[
-                    Toggle { key: "editor.onlyMonospacedFonts", label: "Show only monospaced fonts", hint: "", children: &[] },
                     Number { key: "editor.fontSize", label: "Size:", hint: "", min: 6.0, max: 72.0, integer: false, unit: "px" },
                     Number { key: "editor.lineHeight", label: "Line height:", hint: "", min: 8.0, max: 120.0, integer: false, unit: "px" },
                     Toggle { key: "editor.ligatures", label: "Enable ligatures", hint: "", children: &[] },
@@ -956,8 +912,6 @@ pub static PAGES: &[Page] = &[
                 title: "Typography Settings",
                 opts: &[
                     Select { key: "editor.fontWeight", label: "Main font weight:", hint: "", options: FONT_WEIGHTS },
-                    Select { key: "editor.boldFontWeight", label: "Bold font weight:", hint: "Used wherever the color scheme shows text in bold", options: FONT_WEIGHTS },
-                    Text { key: "editor.fallbackFont", label: "Fallback font:", hint: "For symbols not supported by the main font", placeholder: "" },
                 ],
             },
         ],
@@ -976,19 +930,6 @@ pub static PAGES: &[Page] = &[
         sections: &[Section {
             title: "",
             opts: &[
-                Select {
-                    key: "editor.colorScheme",
-                    label: "Scheme",
-                    hint: "",
-                    options: &[
-                        ("theme-default", "Theme default"),
-                        ("light", "Islands Light"),
-                        ("dark", "Islands Dark"),
-                        ("dark-hc", "High Contrast"),
-                        ("solarized-light", "Solarized Light"),
-                        ("solarized-dark", "Solarized Dark"),
-                    ],
-                },
                 Note { text: "Token colors are edited on the Color Scheme sub-pages in the editor window." },
             ],
         }],
@@ -1021,18 +962,6 @@ pub static PAGES: &[Page] = &[
                 title: "Language Defaults",
                 opts: &[
                     Toggle {
-                        key: "editor.semanticHighlighting",
-                        label: "Semantic highlighting",
-                        hint: "Local variables and parameters get a colour derived from their name (needs a language server).",
-                        children: &[],
-                    },
-                    Toggle {
-                        key: "editor.dimInactiveCode",
-                        label: "Dim inactive preprocessor code",
-                        hint: "Grey out the #if/#ifdef branches clangd reports as inactive (C and C++).",
-                        children: &[],
-                    },
-                    Toggle {
                         key: "editor.rainbowBrackets",
                         label: "Rainbow brackets",
                         hint: "Color (), [] and {} by nesting depth; unmatched brackets use the error color.",
@@ -1040,12 +969,6 @@ pub static PAGES: &[Page] = &[
                             Toggle { key: "editor.rainbowBracketKinds.round", label: "Round brackets ( )", hint: "", children: &[] },
                             Toggle { key: "editor.rainbowBracketKinds.square", label: "Square brackets [ ]", hint: "", children: &[] },
                             Toggle { key: "editor.rainbowBracketKinds.curly", label: "Curly braces { }", hint: "", children: &[] },
-                            Toggle {
-                                key: "editor.rainbowBracketKinds.angle",
-                                label: "Angle brackets and tags < >",
-                                hint: "Type arguments and parameters, and HTML, XML and JSX tags, where the syntax tree marks them; comparisons stay uncolored. They count toward the depth of what they enclose: an element's tags take one level, its content the next.",
-                                children: &[],
-                            },
                             Number { key: "editor.rainbowBracketColors", label: "Number of colors", hint: "", min: 2.0, max: 5.0, integer: true, unit: "" },
                         ],
                     },
@@ -1196,23 +1119,11 @@ pub static PAGES: &[Page] = &[
     cs_page!(
         "sql",
         "SQL",
-        &["Scheme", "Tabs and Indents", "Wrapping", "Comment Code", "Case", "Keywords", "Identifiers", "To upper"],
+        &["Scheme", "Tabs and Indents", "Wrapping", "Comment Code"],
         &[
             cs_indents!("sql"),
             cs_wrapping!("sql"),
             cs_comments!("sql"),
-            Section {
-                title: "Case",
-                opts: &[
-                    Select { key: "editor.codeStyle.languages.sql.keywordCase", label: "Keywords", hint: "", options: WORD_CASES },
-                    Select {
-                        key: "editor.codeStyle.languages.sql.identifierCase",
-                        label: "Identifiers",
-                        hint: "Unquoted table, column and alias names; ClickHouse names keep their case.",
-                        options: WORD_CASES,
-                    },
-                ],
-            },
         ]
     ),
     // ---- Editor › Inspections ----
@@ -1298,18 +1209,11 @@ pub static PAGES: &[Page] = &[
                 title: "Properties Files (*.properties)",
                 opts: &[
                     Select { key: "editor.encodings.properties", label: "Default encoding for properties files", hint: "", options: ENCODINGS },
-                    Toggle { key: "editor.encodings.nativeToAscii", label: "Transparent native-to-ascii conversion", hint: "", children: &[] },
                 ],
             },
             Section {
                 title: "",
                 opts: &[
-                    Select {
-                        key: "editor.encodings.utf8Bom",
-                        label: "Create UTF-8 files",
-                        hint: "",
-                        options: &[("never", "with NO BOM"), ("always", "with BOM"), ("windows", "with BOM under Windows, with no BOM otherwise")],
-                    },
                     Note { text: "A charset in .editorconfig takes precedence. Change one file's encoding from the status bar." },
                 ],
             },

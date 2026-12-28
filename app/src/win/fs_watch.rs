@@ -48,6 +48,7 @@ fn files_of(p: PathBuf, out: &mut Vec<PathBuf>) {
         if out.len() > 50_000 {
             return;
         }
+        if crate::model::hidden::is(&p) { continue }
         if !p.is_dir() {
             if p.is_file() {
                 out.push(p);

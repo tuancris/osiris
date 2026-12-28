@@ -46,11 +46,13 @@ pub struct Comp {
     width: f32,
     doc_scroll: f32,
     doc_h: f32,
+    /// The selected item is shown since; its documentation waits.
+    since: std::time::Instant,
 }
 
 impl Comp {
     pub fn new(items: Vec<Completion>, start: usize) -> Self {
-        Self { items, shown: Vec::new(), sel: 0, start, incomplete: false, moved: false, templates: false, first: 0, width: 0.0, doc_scroll: 0.0, doc_h: 0.0 }
+        Self { items, shown: Vec::new(), sel: 0, start, incomplete: false, moved: false, templates: false, first: 0, width: 0.0, doc_scroll: 0.0, doc_h: 0.0, since: std::time::Instant::now() }
     }
 }
 
@@ -342,6 +344,7 @@ impl App {
     fn selected_changed(&mut self) {
         let Some(c) = self.ide.comp.as_mut() else { return };
         c.doc_scroll = 0.0;
+        c.since = std::time::Instant::now();
         let Some(item) = c.shown.get(c.sel).map(|&i| &c.items[i]) else { return };
         let lang = self.docs.get(self.active).and_then(|d| lsp::language_id(d.doc.path.as_deref()?));
         if let Some(l) = lang.and_then(|l| self.ide.lsp.get_mut(l)) {
@@ -456,6 +459,18 @@ impl App {
     }
 
     /// Keys of the open list. `false` lets the editor have the key.
+    /// "Insert selected suggestion by pressing space, dot…": true when the typed bracket is there already.
+    pub(super) fn completion_commit(&mut self, ch: char) -> bool {
+        let on = crate::state::options().editor.completion.insert_on_special_keys;
+        if !matches!(ch, '.' | ',' | ';' | '=' | ' ' | ':' | '(') || !self.ide.comp.as_ref().is_some_and(|c| !c.shown.is_empty() && !c.templates && (c.moved || on)) { return false; }
+        self.accept_completion(false);
+        ch == '(' && self.doc().is_some_and(|d| {
+            let (a, b) = d.doc.selection();
+            let before = |p: usize| p > 0 && d.doc.rope.char(p - 1) == '(';
+            before(a) || a == b && a > 1 && d.doc.rope.char(a - 1) == ')' && before(a - 1)
+        })
+    }
+
     pub fn completion_key(&mut self, key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         if key == VK_TAB && self.completion_tab() {
@@ -650,7 +665,9 @@ impl App {
         let color = if opts.sort_alphabetically { t.link } else if self.is_hover(Hit::Assist(SORT)) { t.fg } else { t.fg_muted };
         self.gfx.text("Sort by name", sr, Font::Ui12, color, Align::Left);
         self.hit(sr, Hit::Assist(SORT));
-        if opts.show_documentation && let Some(doc) = c.shown.get(c.sel).map(|&i| c.items[i].doc.clone()).filter(|d| !d.trim().is_empty()) {
+        let wait = if opts.show_documentation { (opts.documentation_delay as f32 - c.since.elapsed().as_secs_f32() * 1000.0).max(0.0) } else { 0.0 };
+        if wait > 0.0 && !cfg!(test) { self.later(super::later::DOCS, wait as u32 + 1); }
+        if opts.show_documentation && (wait <= 0.0 || cfg!(test)) && let Some(doc) = c.shown.get(c.sel).map(|&i| c.items[i].doc.clone()).filter(|d| !d.trim().is_empty()) {
             let right = self.width - r.r() - 14.0;
             let (dw, left) = if right >= 220.0 || right >= r.x { (right.clamp(120.0, 440.0), false) } else { ((r.x - 14.0).min(440.0), true) };
             let inner = natural(self, &doc, dw - 24.0).max(196.0f32.min(dw - 24.0));
@@ -706,9 +723,11 @@ impl App {
         }
         let has_text = !text.trim().is_empty();
         let problems = std::mem::take(&mut self.ide.assist.problems);
+        let by = crate::state::options().editor.code_editing.show_diagnostic_source_on_hover;
+        let origin_of = |d: &Diag| if by { d.origin() } else { String::new() };
         let mut full = 0.0;
         for (p, d) in problems.iter().zip(diags) {
-            full += p.2.h + 4.0 + if d.origin().is_empty() { 0.0 } else { 18.0 } + 8.0;
+            full += p.2.h + 4.0 + if origin_of(d).is_empty() { 0.0 } else { 18.0 } + 8.0;
         }
         if !diags.is_empty() && !fixes.is_empty() {
             full += 22.0;
@@ -738,7 +757,7 @@ impl App {
             self.gfx.icon(ic, t.dark, lx, y + 1.0, 16.0);
             md::paint(&self.gfx, &p.2, lx + 24.0, y, inner - 24.0, t.fg_strong, &t);
             y += p.2.h + 4.0;
-            let origin = d.origin();
+            let origin = origin_of(d);
             if !origin.is_empty() {
                 self.gfx.text(&origin, R::new(lx + 24.0, y, inner - 24.0, 16.0), Font::Ui12, t.fg_muted, Align::Left);
                 y += 18.0;

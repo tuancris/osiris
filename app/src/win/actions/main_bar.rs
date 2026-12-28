@@ -138,7 +138,7 @@ impl App {
             "edit.redo" => (A(REDO), "Ctrl+Shift+Z"),
             "edit.copy" => (A(COPY), "Ctrl+C"),
             "edit.cut" => (A(CUT), "Ctrl+X"),
-            "edit.paste" | "code.pasteAsPlainText" => (A(PASTE), hint),
+            "edit.paste" => (A(PASTE), hint),
             "edit.selectAll" => (A(SELECT_ALL), "Ctrl+A"),
             "editor.copyPath" => (C("edit.copypath"), "Ctrl+Shift+C"),
             "find.inFile" => (A(FIND), "Ctrl+F"),

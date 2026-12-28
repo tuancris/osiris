@@ -430,7 +430,7 @@ impl<T> Tree<T> {
             }
             a.push_hit(shown, hit);
             let node = &self.nodes[i];
-            let x = row.x + 6.0 + node.depth as f32 * 18.0;
+            let x = row.x + 6.0 + node.depth as f32 * crate::win::shell::tree_step();
             if node.branch {
                 a.gfx.icon(if self.closed.contains(&node.key) { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, t.dark, x, row.y + 4.0, 16.0);
             }

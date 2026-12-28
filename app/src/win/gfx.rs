@@ -196,6 +196,11 @@ fn family_installed(dw: &IDWriteFactory, name: &str) -> bool {
     }
 }
 
+/// Settings › Editor › Font › Main font weight.
+fn code_weight() -> DWRITE_FONT_WEIGHT {
+    DWRITE_FONT_WEIGHT(crate::state::options().editor.font_weight.clamp(100, 900) as _)
+}
+
 impl Gfx {
     pub fn new(hwnd: HWND, dpi: f32) -> windows::core::Result<Self> {
         unsafe {
@@ -253,8 +258,8 @@ impl Gfx {
             self.formats.insert(Font::Ui14, mk(&self.ui_family, ui + 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             self.formats.insert(Font::Ui18Bold, mk(&self.ui_family,ui + 5.,DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
             self.formats.insert(Font::Ui15, mk(&self.ui_family, ui + 2.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), font_collection(&self.dwrite).as_ref(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
+            self.formats.insert(Font::Code12, mk(&self.code_family, self.code_size - 1.0, code_weight())?);
+            let code = self.dwrite.CreateTextFormat(PCWSTR(self.code_family.as_ptr()), font_collection(&self.dwrite).as_ref(), code_weight(), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, self.code_size, w!("en-us"))?;
             code.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             code.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             // Measure one monospace cell for tab stops and horizontal scrolling.

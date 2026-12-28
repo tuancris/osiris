@@ -348,7 +348,7 @@ impl App {
                     let badge=R::new(tx,row.y+(m.row_h-18.)/2.,18.,18.);
                     self.gfx.fill_round(badge,5.,if it.checked{0x99610fff}else{0x4468aaff});
                     self.gfx.text(&it.label.chars().take(1).collect::<String>().to_uppercase(),badge,Font::Ui12,0xffffffff,Align::Center);
-                }else if let Some(ic) = it.icon {
+                }else if let Some(ic) = it.icon.filter(|_| !it.checked && m.projects.is_some() || crate::state::options().appearance.menu_icons) {
                     let size = if m.database { 14. } else { 16. };
                     self.gfx.icon(ic, t.dark, tx, row.y + (m.row_h-size)/2., size);
                 } else if it.checked {

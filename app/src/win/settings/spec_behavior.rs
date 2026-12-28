@@ -26,19 +26,6 @@ pub static PAGES: &[Page] = &[
             Section {
                 title: "",
                 opts: &[
-                    Select {
-                        key: "editor.colorScheme",
-                        label: "Editor color scheme:",
-                        hint: "",
-                        options: &[
-                            ("theme-default", "Theme default"),
-                            ("light", "Islands Light"),
-                            ("dark", "Islands Dark"),
-                            ("dark-hc", "High Contrast"),
-                            ("solarized-light", "Solarized Light"),
-                            ("solarized-dark", "Solarized Dark"),
-                        ],
-                    },
                     Note { text: "File icon theme: offered once a plugin contributes an icon theme." },
                     Toggle {
                         key: "appearance.differentToolWindowBackground",
@@ -120,7 +107,7 @@ pub static PAGES: &[Page] = &[
                     Toggle {
                         key: "appearance.reduceMotion",
                         label: "Reduce motion",
-                        hint: "Turns off animations and transitions, such as spinners and popup fades. Always on when the system asks for reduced motion.",
+                        hint: "The caret moves and blinks without transitions.",
                         children: &[],
                     },
                 ],
@@ -130,28 +117,14 @@ pub static PAGES: &[Page] = &[
                 opts: &[
                     Toggle { key: "appearance.showMainToolbar", label: "Show main toolbar", hint: "", children: &[] },
                     Toggle { key: "appearance.showStatusBar", label: "Show status bar", hint: "", children: &[] },
-                    Toggle { key: "appearance.showProjectTabs", label: "Show project window tabs", hint: "", children: &[] },
-                    Toggle { key: "appearance.showProjectWindowRail", label: "Show open project windows in the sidebar", hint: "", children: &[] },
                     Select {
                         key: "appearance.navigationBar",
                         label: "Navigation bar:",
                         hint: "",
                         options: &[("top", "Top"), ("statusBar", "Status Bar"), ("hidden", "Don't show")],
                     },
-                    Select {
-                        key: "appearance.mainMenuStyle",
-                        label: "Main menu:",
-                        hint: "",
-                        options: &[("hamburger", "Hamburger button"), ("merged", "Merged with main toolbar"), ("toolbar", "Separate toolbar")],
-                    },
                     Toggle { key: "appearance.compactMode", label: "Compact mode", hint: "UI elements take up less screen space", children: &[] },
                     Toggle { key: "appearance.fullPathInTitle", label: "Always show full path in window header", hint: "", children: &[] },
-                    Toggle {
-                        key: "appearance.projectTabsFitNames",
-                        label: "Size project tabs to their names",
-                        hint: "Project tabs of a window group no longer share the row equally",
-                        children: &[],
-                    },
                     Toggle {
                         key: "appearance.projectColorsInToolbar",
                         label: "Use project colors in main toolbar",
@@ -185,12 +158,6 @@ pub static PAGES: &[Page] = &[
                         hint: "When off, Alt key combinations still work but pressing Alt alone does not focus the main menu",
                         children: &[],
                     },
-                    Toggle {
-                        key: "appearance.settingsInSeparateWindow",
-                        label: "Open Settings in a separate window",
-                        hint: "When off, Settings opens as a dialog in the project window, which is faster",
-                        children: &[],
-                    },
                 ],
             },
             Section {
@@ -208,7 +175,7 @@ pub static PAGES: &[Page] = &[
                     Toggle {
                         key: "appearance.showToolWindowBadges",
                         label: "Show tool window badges",
-                        hint: "Counts on the stripe icons, e.g. changed files or agent tasks needing input",
+                        hint: "Counts on the stripe icons: changed files, errors and running configurations",
                         children: &[],
                     },
                     Toggle {
@@ -279,12 +246,6 @@ pub static PAGES: &[Page] = &[
                         ("bottom", "Bottom center"),
                         ("bottom-right", "Bottom right"),
                     ],
-                },
-                Toggle {
-                    key: "appearance.presentationAssistant.alternateKeymap",
-                    label: "Also show the other platform's shortcut",
-                    hint: "macOS shortcuts on Windows and Linux, Windows/Linux shortcuts on macOS.",
-                    children: &[],
                 },
             ],
         }],

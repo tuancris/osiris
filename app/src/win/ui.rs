@@ -568,7 +568,7 @@ impl App {
     pub fn ui_tree_row(&mut self, r: R, depth: usize, expandable: bool, expanded: bool, ic: Option<Icon>, label: &str, suffix: &str, selected: bool, focused: bool, hit: Hit) {
         let t = self.theme;
         self.ui_row_bg(r, selected, focused, hit);
-        let mut x = r.x + 6.0 + depth as f32 * 18.0;
+        let mut x = r.x + 6.0 + depth as f32 * crate::win::shell::tree_step();
         if expandable {
             self.gfx.icon(if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, r.y + (r.h - 16.0) / 2.0, 16.0);
         }
@@ -589,7 +589,7 @@ impl App {
 
     /// The chevron's x range for a tree row painted with `ui_tree_row`.
     pub fn tree_chevron_hit(r: R, depth: usize, x: f32) -> bool {
-        let cx = r.x + 6.0 + depth as f32 * 18.0;
+        let cx = r.x + 6.0 + depth as f32 * crate::win::shell::tree_step();
         x >= cx - 2.0 && x < cx + 18.0
     }
 

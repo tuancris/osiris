@@ -50,6 +50,9 @@ impl App {
         }
     }
     pub fn explicit_save(&mut self) {
+        self.save_with_actions();
+    }
+    pub fn save_and_upload(&mut self) {
         let Some((root, server)) = self.deploy.auto.clone() else {
             self.save_all();
             return;

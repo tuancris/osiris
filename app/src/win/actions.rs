@@ -789,7 +789,7 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
         });}
         "tabs.right"|"tabs.down" => {super::with_app(|app|app.split_editor(c=="tabs.down"));},
         "tabs.unsplit" => {super::with_app(|app|app.split=None);},
-        "tabs.pin"=>{super::with_app(|a|if let Some(d)=a.docs.get_mut(a.active){d.pinned=!d.pinned});}
+        "tabs.pin"=>{super::with_app(|a|if let Some(d)=a.docs.get_mut(a.active){d.pinned=!d.pinned;d.tab.preview=false});}
         "tabs.closeothers"|"tabs.closeall"|"tabs.leftclose"|"tabs.rightclose"|"tabs.unpinned"|"tabs.clean"=>{super::with_app(|a|a.close_group(c));}
         _ if c.starts_with("output.")=>{super::with_app(|a|a.output_command(c));}
         _ if c.starts_with("fold.")=>{super::with_app(|a|if let Some(d)=a.doc_mut(){match c{

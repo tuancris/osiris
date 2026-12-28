@@ -461,6 +461,8 @@ pub enum Event {
     NavError { what: &'static str, token: u64, message: String },
     /// A WorkspaceEdit to apply (rename, formatting, server `workspace/applyEdit`).
     Edits { label: String, files: Vec<FileEdits> },
+    /// Edits of one file for a step of Actions on Save or Reformat Code.
+    Step { id: u64, edits: Result<Vec<TextEdit>, String> },
     /// Quick fixes and refactorings offered at a position (Alt+Enter).
     CodeActions(Vec<CodeAction>),
     /// Whether there are any, for the bulb.
@@ -488,7 +490,9 @@ enum Req {
     Symbols { path: PathBuf },
     HoverDoc { path: PathBuf, pos: usize },
     Calls { token: u64, prepare: bool },
-    Edits { label: String, path: Option<PathBuf> },
+    Edits { label: String },
+    /// A step of `win::on_save`; `filter` is empty for formatting.
+    Step { id: u64, path: PathBuf, filter: &'static str },
     CodeActions(&'static str),
     Bulb { path: PathBuf, version: u64, pos: usize },
     Signature { path: PathBuf },
@@ -957,12 +961,19 @@ impl Lsp {
     pub fn rename(&mut self, path: &Path, rope: &Rope, pos: usize, new_name: &str) {
         let mut p = Self::pos_params(path, rope, pos);
         p["newName"] = json!(new_name);
-        self.request_raw("textDocument/rename", p, Req::Edits { label: format!("Rename to '{new_name}'"), path: None }, false);
+        self.request_raw("textDocument/rename", p, Req::Edits { label: format!("Rename to '{new_name}'") }, false);
     }
 
-    pub fn format(&mut self, path: &Path, tab_size: u32, spaces: bool) {
+    pub fn format(&mut self, path: &Path, tab_size: u32, spaces: bool, step: u64) {
         let p = json!({ "textDocument": { "uri": path_to_uri(path) }, "options": { "tabSize": tab_size, "insertSpaces": spaces, "trimTrailingWhitespace": true, "insertFinalNewline": true } });
-        self.request_raw("textDocument/formatting", p, Req::Edits { label: "Reformat Code".into(), path: Some(path.to_path_buf()) }, false);
+        self.request_raw("textDocument/formatting", p, Req::Step { id: step, path: path.to_path_buf(), filter: "" }, false);
+    }
+
+    /// A `source.…` action for the whole file; its edits answer [`Event::Step`].
+    pub fn source_action(&mut self, path: &Path, rope: &Rope, filter: &'static str, step: u64) {
+        let mut p = Self::action_params(path, rope, 0, rope.len_chars(), &[], 1);
+        p["context"]["only"] = json!([action_filter(filter).0]);
+        self.request_raw("textDocument/codeAction", p, Req::Step { id: step, path: path.to_path_buf(), filter }, false);
     }
 
     /// `textDocument/codeAction` for the range, with the diagnostics that overlap it.
@@ -1076,7 +1087,8 @@ impl Lsp {
                             Req::Locations(LocKind::Usages(token)) => out.push(Event::NavError { what: "textDocument/references", token, message }),
                             Req::Symbols { .. } => out.push(Event::NavError { what: "textDocument/documentSymbol", token: 0, message }),
                             Req::HoverDoc { path, pos } => out.push(Event::HoverDoc { path, pos, lines: Vec::new() }),
-                            Req::Edits { label, .. } => out.push(Event::Message(format!("{label}: {message}"))),
+                            Req::Step { id, .. } => out.push(Event::Step { id, edits: Err(message) }),
+                            Req::Edits { label } => out.push(Event::Message(format!("{label}: {message}"))),
                             Req::CodeActions(_) => out.push(Event::CodeActions(Vec::new())),
                             Req::Signature { path } => out.push(Event::Signature { path, sig: None }),
                             Req::Inlays { path, version } => out.push(Event::Inlays { path, version, items: None }),
@@ -1244,15 +1256,14 @@ impl Lsp {
                 let items = if prepare { arr.iter().filter_map(parse_call_item).collect() } else { arr.iter().filter_map(parse_incoming_call).collect() };
                 out.push(Event::CallItems { token, items });
             }
-            Req::Edits { label, path } => {
-                let files = match path {
-                    Some(path) => {
-                        let edits: Vec<TextEdit> = r.as_array().into_iter().flatten().filter_map(parse_text_edit).collect();
-                        vec![FileEdits { path, edits }]
-                    }
-                    None => parse_workspace_edit(&r),
+            Req::Edits { label } => out.push(Event::Edits { label, files: parse_workspace_edit(&r) }),
+            Req::Step { id, path, filter } => {
+                let edits = if filter.is_empty() {
+                    r.as_array().into_iter().flatten().filter_map(parse_text_edit).collect()
+                } else {
+                    menu_actions(&r, filter).into_iter().take(1).flat_map(|a| a.edits).filter(|f| f.path == path).flat_map(|f| f.edits).collect()
                 };
-                out.push(Event::Edits { label, files });
+                out.push(Event::Step { id, edits: Ok(edits) });
             }
             Req::Bulb { path, version, pos } => out.push(Event::Bulb { path, version, pos, items: parse_code_actions(&r) }),
             Req::CodeActions(filter) => out.push(Event::CodeActions(menu_actions(&r,filter))),

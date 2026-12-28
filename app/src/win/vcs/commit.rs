@@ -1260,7 +1260,7 @@ impl CommitView {
             }
             prev_sel = sel;
             a.push_hit(row, hit);
-            let x0 = row.x + depth as f32 * 18.0;
+            let x0 = row.x + depth as f32 * crate::win::shell::tree_step();
             let expandable = !node.children.is_empty();
             let expanded = !self.collapsed.contains(&node.key);
             if expandable {
@@ -2176,7 +2176,7 @@ impl Panel for CommitView {
                 let i = (id - ROW) as usize;
                 let Some(&(ni, depth)) = self.rows.get(i) else { return };
                 let node = self.tree.nodes[ni].clone();
-                let row_x = self.tree_r.x + INSET + depth as f32 * 18.0;
+                let row_x = self.tree_r.x + INSET + depth as f32 * crate::win::shell::tree_step();
                 let on_chevron = !node.children.is_empty() && x >= row_x - 2.0 && x < row_x + 18.0;
                 if on_chevron {
                     if !self.collapsed.remove(&node.key) {

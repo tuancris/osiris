@@ -102,6 +102,9 @@ pub fn os_notify(_hwnd: HWND, title: &str, body: &str) {
     windows::mac::os_notify(title, body);
 }
 
+/// Colours of copied text are only offered on Windows.
+pub fn clipboard_add_html(_: HWND, _: &str) {}
+
 /// Copied files: their paths as text (the Project view keeps the files itself).
 pub fn clipboard_set_files(h: HWND, _: &[PathBuf], text: &str) {
     clipboard_set(h, text);

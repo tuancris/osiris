@@ -190,10 +190,26 @@ pub(super) fn checked(a: &App, c: &str) -> Option<bool> {
 // ------------------------------------------------------------------ state for paint/input
 
 pub fn soft_wrap(p: &Path) -> bool {
-    with(|s| s.wrap.contains(p))
+    // The list in the settings decides; the action turns it around for one file.
+    let o = &crate::state::options().editor;
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let on = o.soft_wrap && o.general.soft_wrap_files.split([';', ',']).any(|g| wildcard(g.trim(), &name));
+    on != with(|s| s.wrap.contains(p))
+}
+/// `*.md` against a file name, without regard to case.
+fn wildcard(g: &str, name: &str) -> bool {
+    let (g, name) = (g.to_lowercase(), name.to_lowercase());
+    let Some((head, rest)) = g.split_once('*') else { return !g.is_empty() && g == name };
+    let Some(mut left) = name.strip_prefix(head) else { return false };
+    let parts: Vec<&str> = rest.split('*').collect();
+    for p in &parts[..parts.len() - 1] {
+        let Some(at) = left.find(p) else { return false };
+        left = &left[at + p.len()..];
+    }
+    left.ends_with(parts[parts.len() - 1])
 }
 pub fn rendered_docs(p: &Path) -> bool {
-    with(|s| s.docs.contains(p))
+    crate::state::options().editor.appearance.render_doc_comments != with(|s| s.docs.contains(p))
 }
 pub fn column_mode() -> bool {
     with(|s| s.column)
@@ -213,7 +229,7 @@ pub fn wrap_row(i: usize) -> Option<(usize, usize, usize)> {
 /// Soft-wrap segments of a line: char ranges of at most `cols` cells, broken after a space
 /// when there is one in the row.
 pub fn wrap_segments(text: &str, cols: usize) -> Vec<(usize, usize)> {
-    let cols = cols.max(8);
+    let (mut cols, rest) = (cols.max(8), cols.saturating_sub(wrap_indent(text, cols)).max(8));
     let chars: Vec<char> = text.chars().collect();
     let mut out = vec![];
     let mut a = 0;
@@ -224,9 +240,17 @@ pub fn wrap_segments(text: &str, cols: usize) -> Vec<(usize, usize)> {
         }
         out.push((a, b));
         a = b;
+        cols = rest;
     }
     out.push((a, chars.len()));
     out
+}
+/// Cells the wrapped rows of a line are moved in: its own indentation.
+pub fn wrap_indent(text: &str, cols: usize) -> usize {
+    let o = &crate::state::options().editor;
+    if !o.general.soft_wrap_indent { return 0; }
+    let lead = text.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+    crate::model::editor::carets::cells_for_col(text, lead, o.tab_size.clamp(1, 16) as usize).min(cols / 2)
 }
 /// Whether each line of `d` belongs to a documentation comment (`///`, `//!`, `/** */`, or a
 /// docstring right after a `def` or `class` line). Cached per document version.

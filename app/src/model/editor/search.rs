@@ -159,6 +159,20 @@ pub fn word_at(rope: &Rope, pos: usize) -> Option<(usize, usize)> {
     (e > s && e - s <= 128 && !rope.char(s).is_ascii_digit()).then_some((s, e))
 }
 
+/// Places of `text` among the chars `[a, b)`.
+pub fn same_text(rope: &Rope, text: &str, a: usize, b: usize) -> Vec<(usize, usize)> {
+    let b = b.min(rope.len_chars());
+    let a = a.min(b);
+    let view = rope.slice(a..b).to_string();
+    let n = text.chars().count();
+    let (mut at, mut byte) = (a, 0);
+    view.match_indices(text).take(2000).map(|(i, _)| {
+        at += view[byte..i].chars().count();
+        byte = i;
+        (at, at + n)
+    }).collect()
+}
+
 /// Whole-word occurrences of `word` among the chars `[a, b)`; used for the visible lines only.
 pub fn occurrences(rope: &Rope, word: &str, a: usize, b: usize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();

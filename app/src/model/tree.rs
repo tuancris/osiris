@@ -152,7 +152,7 @@ impl Node {
         if let Ok(rd) = std::fs::read_dir(&self.path) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if HIDDEN.contains(&name.as_str()) || (opts & SHOW_HIDDEN == 0 && name.starts_with('.')) {
+                if HIDDEN.contains(&name.as_str()) || (opts & SHOW_HIDDEN == 0 && name.starts_with('.')) || super::hidden::is(&e.path()) {
                     continue;
                 }
                 let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
@@ -181,7 +181,7 @@ impl Node {
     /// Compact Middle Packages: loads the chain of folders that hold a single folder only.
     fn probe(&mut self) {
         let Ok(rd) = std::fs::read_dir(&self.path) else { return };
-        let mut seen = rd.flatten().filter(|e| !HIDDEN.contains(&e.file_name().to_string_lossy().as_ref()));
+        let mut seen = rd.flatten().filter(|e| !HIDDEN.contains(&e.file_name().to_string_lossy().as_ref()) && !super::hidden::is(&e.path()));
         if let (Some(e), None) = (seen.next(), seen.next())
             && e.file_type().is_ok_and(|t| t.is_dir())
             && (options() & SHOW_HIDDEN != 0 || !e.file_name().to_string_lossy().starts_with('.'))

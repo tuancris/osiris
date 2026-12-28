@@ -222,6 +222,30 @@ pub fn clipboard_set_files(hwnd: HWND, paths: &[PathBuf], text: &str) {
     }
 }
 
+/// Adds the same text with its colours to what was just copied (`CF_HTML`).
+pub fn clipboard_add_html(hwnd: HWND, html: &str) {
+    if cfg!(test) { return }
+    let head = |a: usize, b: usize, c: usize, d: usize| format!("Version:0.9\r\nStartHTML:{a:010}\r\nEndHTML:{b:010}\r\nStartFragment:{c:010}\r\nEndFragment:{d:010}\r\n");
+    let (open, close) = ("<html><body><!--StartFragment-->", "<!--EndFragment--></body></html>");
+    let start = head(0, 0, 0, 0).len();
+    let from = start + open.len();
+    let to = from + html.len();
+    let data = format!("{}{open}{html}{close}\0", head(start, to + close.len(), from, to));
+    unsafe {
+        let format = windows::Win32::System::DataExchange::RegisterClipboardFormatW(w!("HTML Format"));
+        if format == 0 || OpenClipboard(Some(hwnd)).is_err() { return }
+        if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+            let p = GlobalLock(h) as *mut u8;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+                let _ = GlobalUnlock(h);
+                let _ = SetClipboardData(format, Some(HANDLE(h.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
 #[cfg(not(test))]
 pub fn clipboard_set(hwnd: HWND, text: &str) {
     let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();

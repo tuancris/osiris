@@ -178,6 +178,16 @@ impl App {
 
     /// Ranges for the text shown between the chars `[a, b)`.
     pub fn visible_usages(&self, d: &crate::model::editor::Document, a: usize, b: usize) -> Vec<(usize, usize, bool)> {
+        // Other places with the selected text.
+        if d.has_selection() && !d.has_carets() && crate::state::options().editor.code_editing.highlight_selection {
+            let (s, e) = d.selection();
+            if e - s <= 200 {
+                let word = d.rope.slice(s..e).to_string();
+                if !word.trim().is_empty() && !word.contains('\n') {
+                    return search::same_text(&d.rope, &word, a, b).into_iter().filter(|r| *r != (s, e)).map(|(a, b)| (a, b, false)).collect();
+                }
+            }
+        }
         if let Some(u) = self.usages_of(d) {
             return u.iter().filter(|r| r.1 > a && r.0 < b).copied().collect();
         }
