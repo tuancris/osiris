@@ -603,6 +603,11 @@ pub struct AgentToolDiff {
     pub path: IpcPath,
     pub added: u32,
     pub removed: u32,
+    /// The changed lines with some context: ` `, `-` or `+` and the line, `@` between hunks.
+    /// `None` in tasks saved before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub patch: Option<String>,
 }
 
 /// What a subagent is doing, as its parent reports it.

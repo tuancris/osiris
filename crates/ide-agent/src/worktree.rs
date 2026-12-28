@@ -1829,6 +1829,30 @@ pub(crate) fn turn_changes(
     Ok(out)
 }
 
+/// The files among the turn's recorded ones that differ between its start and the start of the
+/// next turn, `next` (what a finished earlier turn changed).
+pub(crate) fn turn_changes_until(cwd: &Path, start: &TurnStart, next: &TurnStart, dir: &Path) -> IdeResult<Vec<AgentChange>> {
+    let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for rel in start.changed.iter().flatten() {
+        let (kind, (added, removed)) = match (at_turn_start(&at, rel, start, dir), at_turn_start(&at, rel, next, dir)) {
+            (Ok(then), Ok(now)) if then == now => continue,
+            (Ok(then), Ok(now)) => {
+                let kind = match (&then, &now) {
+                    (None, _) => ChangeKind::Added,
+                    (_, None) => ChangeKind::Deleted,
+                    _ => ChangeKind::Modified,
+                };
+                (kind, line_stats(then.as_deref(), now.as_deref()))
+            }
+            _ => (ChangeKind::Modified, (0, 0)),
+        };
+        let path = at.base.join(rel);
+        out.push(AgentChange { rel_path: rel.clone(), kind, added, removed, old_path: None, repo: None, path: IpcPath(path) });
+    }
+    Ok(out)
+}
+
 /// The text of `path` as the turn `start` began, `None` when there was no file.
 pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) -> IdeResult<Option<String>> {
     let Some(at) = TurnRepos::of(cwd)? else { return Ok(None) };

@@ -426,8 +426,8 @@ fn merge_content(
             Some("diff") => {
                 let old = item.get("oldText").and_then(Value::as_str).unwrap_or_default();
                 let new = item.get("newText").and_then(Value::as_str).unwrap_or_default();
-                let (added, removed) = line_stats(old, new);
-                new_diffs.push(AgentToolDiff { path: IpcPath(str_field(item, "path").into()), added, removed });
+                let (added, removed, patch) = line_patch(old, new);
+                new_diffs.push(AgentToolDiff { path: IpcPath(str_field(item, "path").into()), added, removed, patch });
             }
             _ => {}
         }
@@ -474,8 +474,43 @@ fn locations(v: Option<&Value>) -> Vec<IpcPath> {
         .unwrap_or_default()
 }
 
-fn line_stats(old: &str, new: &str) -> (u32, u32) {
-    ide_vcs::diff_hunks(old, new).iter().fold((0, 0), |(a, r), h| (a + h.lines, r + h.old_lines))
+/// Most lines and bytes of a kept patch; the rest is in the file's diff.
+const PATCH_LINES: usize = 240;
+const PATCH_BYTES: usize = 24_000;
+
+/// Added and removed lines, and the changed lines with three lines of context.
+fn line_patch(old: &str, new: &str) -> (u32, u32, Option<String>) {
+    const CONTEXT: usize = 3;
+    let hunks = ide_vcs::diff_hunks(old, new);
+    let (added, removed) = hunks.iter().fold((0, 0), |(a, r), h| (a + h.lines, r + h.old_lines));
+    let (before, after): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let mut out = String::new();
+    let mut lines = 0;
+    let mut push = |mark: char, line: &str| {
+        if lines < PATCH_LINES && out.len() + line.len() < PATCH_BYTES {
+            lines += 1;
+            out.push(mark);
+            out.push_str(line);
+            out.push('\n');
+        }
+    };
+    // The next line of `after` to show.
+    let mut at = 0;
+    for (i, h) in hunks.iter().enumerate() {
+        let start = h.start as usize;
+        let from = start.saturating_sub(CONTEXT).max(at);
+        if i > 0 && from > at {
+            push('@', "");
+        }
+        after.iter().take(start).skip(from).for_each(|l| push(' ', l));
+        before.iter().skip(h.old_start as usize).take(h.old_lines as usize).for_each(|l| push('-', l));
+        after.iter().skip(start).take(h.lines as usize).for_each(|l| push('+', l));
+        let end = start + h.lines as usize;
+        let next = hunks.get(i + 1).map_or(after.len(), |n| n.start as usize);
+        at = (end + CONTEXT).min(next).min(after.len());
+        after.iter().take(at).skip(end).for_each(|l| push(' ', l));
+    }
+    (added, removed, (!out.is_empty()).then_some(out))
 }
 
 fn tail(mut text: String) -> String {
@@ -662,7 +697,7 @@ mod tests {
         assert_eq!(applied.changed, vec![0]);
         let AgentEntry::Tool { status, diffs, output, locations, .. } = &t.entries[0] else { panic!() };
         assert_eq!(*status, AgentToolStatus::Completed);
-        assert_eq!(diffs, &vec![AgentToolDiff { path: IpcPath("/p/a.rs".into()), added: 2, removed: 1 }]);
+        assert_eq!(diffs, &vec![AgentToolDiff { path: IpcPath("/p/a.rs".into()), added: 2, removed: 1, patch: Some(" a\n-b\n+B\n+c\n".into()) }]);
         assert_eq!(output.as_deref(), Some("done"));
         assert_eq!(locations, &vec![IpcPath("/p/a.rs".into())]);
         // Unknown calls are ignored.

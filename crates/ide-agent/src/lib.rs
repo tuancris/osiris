@@ -4611,6 +4611,43 @@ impl AgentManager {
             .await
     }
 
+    /// What turn `turn` (0-based) changed: the last one against the checkout now, an earlier one
+    /// against the checkout as the turn after it started.
+    pub async fn changes_of_turn(&self, id: &str, turn: usize) -> IdeResult<Vec<AgentChange>> {
+        let (cwd, start, next, dir) = {
+            let task = self.task(id)?;
+            let s = task.state.lock();
+            let turns = &s.history.turns;
+            if turn + 1 >= turns.len() {
+                drop(s);
+                return self.turn_changes(id).await;
+            }
+            (s.task.cwd.0.clone(), turns[turn].clone(), turns[turn + 1].clone(), task.turn_dir())
+        };
+        let (Some(start), Some(next)) = (start, next) else { return Ok(Vec::new()) };
+        read_changes(&self.shared, move || worktree::turn_changes_until(&cwd, &start, &next, &dir)).await
+    }
+
+    /// `path` as turn `turn` started and as it ended (`None`: no file). The end of the last
+    /// turn is the file now, which the caller reads: the outer `None`.
+    #[allow(clippy::type_complexity)]
+    pub async fn texts_of_turn(&self, id: &str, turn: usize, path: PathBuf) -> IdeResult<(Option<String>, Option<Option<String>>)> {
+        let (cwd, start, next, dir) = {
+            let task = self.task(id)?;
+            let s = task.state.lock();
+            let turns = &s.history.turns;
+            let at = |i: usize| turns.get(i).cloned().flatten();
+            (s.task.cwd.0.clone(), at(turn), at(turn + 1), task.turn_dir())
+        };
+        let Some(start) = start else { return Err(IdeError::unavailable("this turn's files weren't recorded")) };
+        vcs(&self.shared, move || {
+            let before = worktree::turn_text(&cwd, &path, &start, &dir)?;
+            let after = next.map(|n| worktree::turn_text(&cwd, &path, &n, &dir)).transpose()?;
+            Ok((before, after))
+        })
+        .await
+    }
+
     /// Content of `path` (in the task's directory) as `view` compares it: when the task
     /// started, in `HEAD`, or when the last turn started.
     pub async fn base_text(&self, id: &str, path: PathBuf, view: AgentChangesView) -> IdeResult<Option<String>> {

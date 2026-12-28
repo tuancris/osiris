@@ -58,6 +58,8 @@ pub struct Block {
     pub table: Option<Table>,
     /// Space above and below the text of a code block.
     pad: (f32, f32),
+    /// Hash of the source it was laid out from, to reuse it while a text streams in.
+    src: u64,
     /// A block of a document rather than of a chat: inline code has a background.
     doc: bool,
 }
@@ -98,6 +100,18 @@ fn family(f: &IDWriteTextFormat) -> Vec<u16> {
 }
 
 impl Look {
+    /// The agent chat's fonts (Settings › Agents › General); empty families are the interface
+    /// and editor fonts.
+    pub fn agent(gfx: &Gfx, ui: &str, size: f32, code: &str, code_size: f32) -> Option<Self> {
+        let heads = [1.25, 1.2, 1.08, 1.08, 1.0, 1.0].map(|k| (k * size).round());
+        let named = |s: &str, f: Font| {
+            let first = s.split(',').map(|n| n.trim().trim_matches(['"', '\''])).find(|n| !n.is_empty() && gfx.has_family(n));
+            first.map_or_else(|| family(gfx.format(f)), |n| crate::win::gfx::wide(&format!("{n}\0")))
+        };
+        let inline = (code_size - 0.5).max(6.0);
+        Self::with_fonts(gfx, named(ui, Font::Ui13), named(code, Font::Code), size, 1.5, &heads, 1.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, (code_size, inline, 1.5), false)
+    }
+
     fn chat(gfx: &Gfx) -> Option<Self> {
         let (h1, h2) = (16.0, 14.0);
         Self::make(gfx, 13.0, 1.5, &[h1, h1, h2, h2, h2, h2], 1.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, (12.0, 12.0, 1.5), false)
@@ -111,8 +125,11 @@ impl Look {
 
     #[allow(clippy::too_many_arguments)]
     fn make(gfx: &Gfx, size: f32, line: f32, heads: &[f32], head_line: f32, bold: DWRITE_FONT_WEIGHT, (block, code_size, code_line): (f32, f32, f32), doc: bool) -> Option<Self> {
-        let ui = family(gfx.format(Font::Ui13));
-        let code_family = family(gfx.format(Font::Code));
+        Self::with_fonts(gfx, family(gfx.format(Font::Ui13)), family(gfx.format(Font::Code)), size, line, heads, head_line, bold, (block, code_size, code_line), doc)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_fonts(gfx: &Gfx, ui: Vec<u16>, code_family: Vec<u16>, size: f32, line: f32, heads: &[f32], head_line: f32, bold: DWRITE_FONT_WEIGHT, (block, code_size, code_line): (f32, f32, f32), doc: bool) -> Option<Self> {
         let mk = |fam: &[u16], size: f32, line: f32, weight: DWRITE_FONT_WEIGHT| -> Option<IDWriteTextFormat> {
             unsafe {
                 let f = gfx
@@ -444,7 +461,7 @@ pub fn table_block(gfx: &Gfx, mut cells: Vec<Vec<Inline>>, sides: &[Side], head:
 }
 
 fn blank(kind: Kind, look: &Look) -> Block {
-    Block { kind, layout: None, indent: 0.0, h: 0.0, marker: String::new(), code: Vec::new(), links: Vec::new(), text: String::new(), syntax: Vec::new(), table: None, pad: (0.0, 0.0), doc: look.doc }
+    Block { kind, layout: None, indent: 0.0, h: 0.0, marker: String::new(), code: Vec::new(), links: Vec::new(), text: String::new(), syntax: Vec::new(), table: None, pad: (0.0, 0.0), src: 0, doc: look.doc }
 }
 
 /// Lays out a paragraph, a heading, a list item or a quote; `width` includes `indent`.
@@ -470,30 +487,48 @@ pub fn render(gfx: &Gfx, src: &str, width: f32, markdown: bool) -> Rendered {
         f.borrow().clone()
     });
     let Some(look) = look else { return Rendered { blocks: Vec::new(), h: 0.0 } };
+    render_with(gfx, src, width, markdown, &look, None)
+}
+
+/// `render` in the fonts of `look`. `old` is the layout of an earlier state of the same text in
+/// the same width and fonts: blocks that didn't change are taken from it.
+pub fn render_with(gfx: &Gfx, src: &str, width: f32, markdown: bool, look: &Look, old: Option<Rendered>) -> Rendered {
+    use std::hash::{Hash, Hasher};
+    let mut old = old.map_or_else(Vec::new, |o| o.blocks).into_iter();
+    let zoom = look.size / 13.0;
     let parts = if markdown { blocks(src) } else { vec![(Kind::Para, src.trim_end().to_string(), String::new())] };
     let mut out: Vec<Block> = Vec::new();
     let mut h = 0.0;
     for (kind, text, marker) in parts {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (kind as u8, &text, &marker).hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(b) = old.next().filter(|b| b.src == key && b.kind == kind) {
+            out.push(b);
+            h += gap(&out, out.len() - 1) + out[out.len() - 1].h;
+            continue;
+        }
         let mut b = match kind {
-            Kind::Rule => Block { h: 9.0, text, ..blank(kind, &look) },
-            Kind::Table => table_block(gfx, table_cells(&text), &[], true, None, width, &look),
-            Kind::Code => code_block(gfx, text, String::new(), (8.0, 8.0), width, &look),
-            Kind::Heading => text_block(gfx, kind, inline(&text), look.head(marker.parse().unwrap_or(3)), 0.0, width, &look),
+            Kind::Rule => Block { h: 9.0, text, ..blank(kind, look) },
+            Kind::Table => table_block(gfx, table_cells(&text), &[], true, None, width, look),
+            Kind::Code => code_block(gfx, text, String::new(), (8.0, 8.0), width, look),
+            Kind::Heading => text_block(gfx, kind, inline(&text), look.head(marker.parse().unwrap_or(3)), 0.0, width, look),
             Kind::Bullet => {
                 let indent = 8.0
                     + 8.0 * marker.chars().take_while(|c| *c == ' ').count() as f32
                     + match marker.trim_start() {
                         // Check marks come from an emoji font whose widths differ.
                         "☐" | "☑" | "▶" => 16.0,
-                        m => gfx.measure(m, Font::Ui13).max(8.0),
+                        m => (gfx.measure(m, Font::Ui13) * zoom).max(8.0),
                     }
                     + 6.0;
-                text_block(gfx, kind, inline(&text), &look.body, indent, width, &look)
+                text_block(gfx, kind, inline(&text), &look.body, indent, width, look)
             }
-            Kind::Quote => text_block(gfx, kind, inline(&text), &look.body, 12.0, width, &look),
-            Kind::Para => text_block(gfx, kind, if markdown { inline(&text) } else { Inline::plain(text) }, &look.body, 0.0, width, &look),
+            Kind::Quote => text_block(gfx, kind, inline(&text), &look.body, 12.0, width, look),
+            Kind::Para => text_block(gfx, kind, if markdown { inline(&text) } else { Inline::plain(text) }, &look.body, 0.0, width, look),
         };
         b.marker = marker;
+        b.src = key;
         out.push(b);
         h += gap(&out, out.len() - 1) + out[out.len() - 1].h;
     }
