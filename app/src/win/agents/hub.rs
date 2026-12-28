@@ -296,13 +296,15 @@ impl Hub {
             .build()
             .map_err(|e| IdeError::unavailable(e.to_string()))?;
         let data = data_dir();
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let home = crate::compat::home();
+        // Tasks remember their checkout, so macOS keeps worktrees in the data folder as before.
+        let checkouts = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| data.clone());
         let key = project_key(root);
         let secrets = Arc::new(ide_ssh::secrets::SecretFile::new(data.join("agent-secrets.json")));
         let paths = AgentPaths {
             project_root: root.to_path_buf(),
             store_dir: data.join("agents").join(&key),
-            worktrees_dir: home.clone().unwrap_or_else(|| data.clone()).join(".osiris").join("worktrees").join(&key),
+            worktrees_dir: checkouts.join(".osiris").join("worktrees").join(&key),
             models_file: data.join("agents").join("models.json"),
             cli_dir: data.join("agents").join("cli"),
             catalogs: Arc::new(ide_agent::AgentCatalogs::default()),

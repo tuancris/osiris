@@ -277,7 +277,7 @@ impl Dialog for RecentFiles {
         let title = if self.switcher { "Switcher" } else if self.edited { "Recently Edited Files" } else { "Recent Files" };
         a.gfx.text(title, R::new(r.x + 17.0, r.y, 200.0, 40.0), Font::Ui13Bold, t.fg_strong, Align::Left);
         if !self.switcher {
-            let hint = "Ctrl+E";
+            let hint = &crate::win::settings::shortcut_text("Ctrl+E");
             let hw = a.gfx.measure(hint, Font::Ui12);
             a.gfx.text(hint, R::new(r.r() - 14.0 - hw, r.y, hw + 2.0, 40.0), Font::Ui12, t.fg_faint, Align::Left);
             let lw = a.gfx.measure("Show edited only", Font::Ui13) + 26.0;
@@ -319,7 +319,7 @@ impl Dialog for RecentFiles {
             a.gfx.fill(R::new(r.x + 14.0, foot.y - 33.0, left_w - 24.0, 1.0), t.border_popup);
             if a.hover_is(Hit::Dialog(PLACES)) { a.gfx.fill_round(row, 4.0, t.tree_hover) }
             a.gfx.text("Recent Locations", R::new(row.x + 8.0, row.y, row.w, row.h), Font::Ui13, t.fg_strong, Align::Left);
-            a.gfx.text("Ctrl+Shift+E", R::new(row.x, row.y, row.w - 8.0, row.h), Font::Ui12, t.fg_faint, Align::Right);
+            a.gfx.text(&crate::win::settings::shortcut_text("Ctrl+Shift+E"), R::new(row.x, row.y, row.w - 8.0, row.h), Font::Ui12, t.fg_faint, Align::Right);
             a.push_hit(row, Hit::Dialog(PLACES));
         }
         // Files.
@@ -542,7 +542,7 @@ impl Dialog for RecentPlaces {
         let t = a.theme;
         a.push_hit(R::new(r.x, r.y, r.w, 41.0), Hit::Dialog(HEADER));
         a.gfx.text(if self.edited { "Recently Changed Locations" } else { "Recent Locations" }, R::new(r.x + 17.0, r.y, 210.0, 40.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-        let hint = "Ctrl+Shift+E";
+        let hint = &crate::win::settings::shortcut_text("Ctrl+Shift+E");
         let hw = a.gfx.measure(hint, Font::Ui12);
         a.gfx.text(hint, R::new(r.r() - 14.0 - hw, r.y, hw + 2.0, 40.0), Font::Ui12, t.fg_faint, Align::Left);
         let lw = a.gfx.measure("Show changed only", Font::Ui13) + 26.0;

@@ -921,7 +921,7 @@ impl App {
         }
         if self.rename_key(vk, &m) { return (Command::Repaint, true); }
         let vk=if self.popup.is_none() && matches!(self.focus,Focus::Editor|Focus::Tree) && super::settings::extra_action(vk,&m).is_none(){
-            super::keymap::remap(vk,&mut m)
+            super::keymap::remap(vk,&mut m,self.focus==Focus::Tree)
         }else{vk};
         key=VIRTUAL_KEY(vk);
         if super::viewers::key(self, vk, &m) { return (Command::Repaint, true); }

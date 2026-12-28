@@ -101,9 +101,19 @@ const FONTS: [&str; 6] = ["JetBrains Mono", "Cascadia Mono", "Cascadia Code", "C
 #[path = "macos/key_labels.rs"]
 mod key_labels;
 #[cfg(target_os = "macos")]
-pub(super) use key_labels::label as shortcut_label;
+use key_labels::{bound as preset_keys, pressed as pressed_key};
+#[cfg(target_os = "macos")]
+pub(super) use key_labels::{label as shortcut_label, prose as shortcut_text};
 #[cfg(windows)]
 pub(super) fn shortcut_label(key: &str) -> String { key.to_owned() }
+/// The bindings of keymap preset `_i` as shown on the Keymap page.
+#[cfg(windows)]
+fn preset_keys(_i: usize, keys: &[String]) -> String { keys.join(", ") }
+#[cfg(windows)]
+fn pressed_key(_i: usize, key: String) -> String { key }
+/// `text` with the shortcuts it mentions written as on this platform.
+#[cfg(windows)]
+pub(super) fn shortcut_text(text: &str) -> std::borrow::Cow<'_, str> { text.into() }
 
 /// The default keymap, as shown on the Keymap page.
 pub const KEYMAP: &[(&str, &str)] = &[
@@ -594,13 +604,13 @@ impl Dialog for SettingsDialog {
                     if g==0{
                         for &(name,default) in KEYMAP{
                             let id=ACTIONS.iter().find(|a|a.1.trim_end_matches('…')==name).map(|a|a.0);
-                            let key=id.and_then(|id|map.get(id)).map(|v|v.join(", ")).unwrap_or_else(||default.to_string());
+                            let key=id.and_then(|id|map.get(id)).map(|v|preset_keys(preset,v)).unwrap_or_else(||shortcut_label(default));
                             if name.to_lowercase().contains(&q)||key.to_lowercase().contains(&q){entries.push((name,key,None));}
                         }
                     }else{
                         for &(id,name,category,_,_) in ACTIONS{
                             if category!=*group{continue}
-                            let key=map.get(id).map(|v|v.join(", ")).unwrap_or_default();
+                            let key=map.get(id).map(|v|preset_keys(preset,v)).unwrap_or_default();
                             if name.to_lowercase().contains(&q)||key.to_lowercase().contains(&q)||group.to_lowercase().contains(&q){entries.push((name,key,None));}
                         }
                     }
@@ -631,7 +641,7 @@ impl Dialog for SettingsDialog {
                         app.hit(rr,h);
                     }
                     if rr.b() < list.y || ry > list.b() { continue; }
-                    let mut key = shortcut_label(k);
+                    let mut key = k.clone();
                     if let Some((extra, _)) = self.bindings.iter().find(|(_,v)|v==a) {
                         key.push_str(", ");
                         key.push_str(&shortcut_label(extra));
@@ -964,7 +974,7 @@ impl Dialog for SettingsDialog {
         if self.page==3&&self.by_key{
             if vk==VK_ESCAPE.0{self.by_key=false;}
             else if vk==VK_BACK.0{self.key_filter.set("");}
-            else if let Some(k)=combo(vk,m){self.key_filter.set(&k);}
+            else if let Some(k)=combo(vk,m){self.key_filter.set(&pressed_key(super::keymap::current(),k));}
             self.keymap_scroll=0.;return true
         }
         if self.page==3&&self.filtering{self.keymap_scroll=0.;return self.key_filter.key(vk,m,app.hwnd)}

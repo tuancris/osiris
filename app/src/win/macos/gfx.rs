@@ -104,6 +104,8 @@ pub struct Gfx {
     scratch: RefCell<Option<Scratch>>,
     /// Pictures by caller key (see [`Gfx::picture`]), decoded once; `None` when unreadable.
     pictures: RefCell<HashMap<u64, Option<(Cf, (u32, u32))>>>,
+    /// SVG previews by source and pixel size; `None` when AppKit cannot read them.
+    drawings: RefCell<HashMap<(blake3::Hash, (u32, u32)), Option<Cf>>>,
 }
 
 /// Pictures kept decoded; older ones are dropped together when there are more.
@@ -176,6 +178,7 @@ impl Gfx {
             size: (1280, 820),
             scratch: RefCell::new(None),
             pictures: RefCell::default(),
+            drawings: RefCell::default(),
         };
         g.build_formats()?;
         Ok(g)
@@ -250,10 +253,10 @@ impl Gfx {
             }
             if f == Font::Term {
                 self.term_w = format.measure("MMMMMMMMMM") / 10.0;
+                self.term_h = format.line_height().ceil();
             }
             self.formats.insert(f, format);
         }
-        self.term_h = (size * 1.32).ceil();
         self.term_font = (family, size);
     }
 
@@ -554,9 +557,11 @@ impl Gfx {
         l.set_color(start, len, c);
     }
 
-    /// Core Text layouts have no room for inlay hints yet, so none are shown.
-    pub const SPACING: bool = false;
-    pub fn space_out(&self, _: &IDWriteTextLayout, _: u32, _: u32, _: f32, _: f32) {}
+    pub const SPACING: bool = true;
+    /// Free room before and after each character of a range.
+    pub fn space_out(&self, l: &IDWriteTextLayout, start: u32, len: u32, before: f32, after: f32) {
+        l.set_spacing(start, len, before, after);
+    }
 
     pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: u32) {
         l.draw(self.c(), x, y, c);
@@ -629,8 +634,39 @@ pub struct Picture {
 unsafe impl Send for Picture {}
 
 impl Picture {
-    pub fn decode(bytes: &[u8], _max: u32) -> Option<Self> {
-        decode_picture(bytes).map(|(image, size)| Self { image, size })
+    /// The first image (the largest one of an icon), turned as its EXIF tag asks and scaled to
+    /// `max` on its longest side. ImageIO decodes straight to that size, so a huge photo never
+    /// takes its full size in memory.
+    pub fn decode(bytes: &[u8], max: u32) -> Option<Self> {
+        unsafe {
+            let data = Cf::new(CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize))?;
+            let src = Cf::new(CGImageSourceCreateWithData(data.get(), std::ptr::null()))?;
+            let dims = |i: usize| -> Option<(u32, u32)> {
+                let props = Cf::new(CGImageSourceCopyPropertiesAtIndex(src.get(), i, std::ptr::null()))?;
+                let number = |key: CFTypeRef| {
+                    let (mut v, n) = (0i32, CFDictionaryGetValue(props.get(), key));
+                    // 3 is kCFNumberSInt32Type.
+                    (!n.is_null() && CFNumberGetValue(n, 3, &mut v as *mut i32 as *mut _)).then_some(v as u32)
+                };
+                let (w, h) = (number(kCGImagePropertyPixelWidth)?, number(kCGImagePropertyPixelHeight)?);
+                // Orientations 5 to 8 lie on their side.
+                let turned = number(kCGImagePropertyOrientation).is_some_and(|o| (5..=8).contains(&o));
+                (w > 0 && h > 0).then_some(if turned { (h, w) } else { (w, h) })
+            };
+            let best = if bytes.starts_with(&[0, 0, 1, 0]) {
+                (0..CGImageSourceGetCount(src.get())).max_by_key(|&i| (dims(i).map(|s| s.0), std::cmp::Reverse(i))).unwrap_or(0)
+            } else {
+                0
+            };
+            let size = dims(best)?;
+            let limit = max.min(size.0.max(size.1)).max(1) as i32;
+            let limit = Cf::new(CFNumberCreate(std::ptr::null(), 3, &limit as *const i32 as *const _))?;
+            let keys = [kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize];
+            let values = [kCFBooleanTrue, kCFBooleanTrue, limit.get()];
+            let options = Cf::new(CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), values.as_ptr(), 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks))?;
+            let image = Cf::new(CGImageSourceCreateThumbnailAtIndex(src.get(), best, options.get()))?;
+            Some(Self { image, size })
+        }
     }
 }
 
@@ -653,7 +689,32 @@ impl Gfx {
 
     /// Draws an SVG document stretched into `dst`; false when it is not valid.
     pub fn svg(&self, src: &str, _size: (f32, f32), dst: R) -> bool {
-        self.catalog_svg(src, dst.x, dst.y, dst.w.max(dst.h))
+        let ctx = self.c();
+        if ctx.is_null() || dst.w <= 0.0 || dst.h <= 0.0 {
+            return false;
+        }
+        // AppKit renders text, gradients and masks that the icon painter leaves out. Drawn once
+        // per size; a very large zoom is stretched from this many pixels.
+        const MAX_SIDE: f32 = 2048.0;
+        let k = (2.0 * self.scale() as f32).min(MAX_SIDE / dst.w.max(dst.h));
+        let px = ((dst.w * k).round().max(1.0) as u32, (dst.h * k).round().max(1.0) as u32);
+        let key = (blake3::hash(src.as_bytes()), px);
+        let mut cache = self.drawings.borrow_mut();
+        if !cache.contains_key(&key) {
+            if cache.len() >= 16 {
+                cache.clear();
+            }
+            cache.insert(key, windows::mac::svg_image(src, px.0, px.1));
+        }
+        let Some(image) = cache[&key].as_ref() else { return false };
+        unsafe {
+            CGContextSaveGState(ctx);
+            CGContextTranslateCTM(ctx, dst.x as f64, (dst.y + dst.h) as f64);
+            CGContextScaleCTM(ctx, 1.0, -1.0);
+            CGContextDrawImage(ctx, CGRect::new(0.0, 0.0, dst.w as f64, dst.h as f64), image.get());
+            CGContextRestoreGState(ctx);
+        }
+        true
     }
 
     /// The pixel size of picture `key`, decoding `bytes()` (PNG, JPEG, GIF, WebP, TIFF…) the first

@@ -1,5 +1,7 @@
 use super::*;
 
+/// The end of a fresh prompt: cmd, or zsh, the macOS login shell.
+const PROMPT: &str = if cfg!(windows) { ">" } else { "%" };
 const SHELL: &str = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
 
 fn text(s: &Session) -> String {
@@ -250,7 +252,7 @@ mod ui {
         std::fs::write(dir.path().join("models.py"), "a\nb\nc\nd\n").unwrap();
         let mut a = app(Some(dir.path().to_path_buf()));
         a.show_tool(T);
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         paint(&mut a);
         std::thread::sleep(Duration::from_millis(400));
         feed(&mut a, "\x1b[2J\x1b[3J\x1b[Halpha beta-gamma.txt (delta)\r\nTiếng Việt\r\nmodels.py:3: warning\r\nhttps://github.com/org/repo\r\n> ");
@@ -323,9 +325,9 @@ mod ui {
         let dir = tempfile::tempdir().unwrap();
         let mut a = app(Some(dir.path().to_path_buf()));
         a.show_tool(T);
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         click(&mut a, A_NEW);
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         let names = |a: &mut App| term(a, |t| t.tabs.iter().map(|t| t.title()).collect::<Vec<_>>());
         assert_eq!(names(&mut a), ["Local", "Local (2)"]);
         // Double click renames; typing doesn't reach the shell.
@@ -347,9 +349,9 @@ mod ui {
         assert_eq!(names(&mut a), ["Local (2)", "Máy chủ"]);
         // Split right in the same directory, then down; each group has its own header.
         a.with_panel(T, |p, a| p.action(a, A_SPLIT_RIGHT));
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         a.with_panel(T, |p, a| p.action(a, A_SPLIT_DOWN));
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         paint(&mut a);
         let panes = term(&mut a, |t| t.panes.iter().map(|p| p.area).collect::<Vec<_>>());
         assert_eq!(panes.len(), 3);
@@ -371,7 +373,7 @@ mod ui {
         // Another window of the project: names, order and splits are back.
         let mut a = app(Some(dir.path().to_path_buf()));
         a.show_tool(T);
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         assert_eq!(names(&mut a)[..2], ["Local (2)", "Máy chủ"]);
         assert!(term(&mut a, |t| t.layout == saved && matches!(t.tabs[0].state, State::Asleep)));
         a.with_panel(T, |p, a| p.action(a, A_UNSPLIT));
@@ -393,7 +395,7 @@ mod ui {
         let dir = tempfile::tempdir().unwrap();
         let mut a = app(Some(dir.path().to_path_buf()));
         a.show_tool(T);
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         typed(&mut a, "ping -n 30 127.0.0.1");
         send(&mut a, VK_RETURN, false, false, false);
         until(&mut a, "bytes=32");
@@ -427,7 +429,7 @@ mod ui {
         let dir = tempfile::tempdir().unwrap();
         let mut a = app(Some(dir.path().to_path_buf()));
         a.show_tool(T);
-        until(&mut a, ">");
+        until(&mut a, PROMPT);
         paint(&mut a);
         std::thread::sleep(Duration::from_millis(400));
         feed(&mut a, &format!("\x1b[2J\x1b[H{}https://github.com/org/project/pull/new/dev\r\n> ", "history\r\n".repeat(60)));

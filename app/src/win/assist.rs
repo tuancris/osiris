@@ -775,6 +775,7 @@ impl App {
             let mut fx = lx + 24.0;
             let room = r.r() - 14.0;
             for (label, key, id) in [(fix.title.as_str(), "Alt+Shift+Enter", FIX), ("More actions…", "", MORE)] {
+                let key = &super::settings::shortcut_text(key);
                 let w = self.gfx.measure(label, Font::Ui13).min(room - fx);
                 let lr = R::new(fx, y - 2.0, w, 20.0);
                 self.gfx.text(label, lr, Font::Ui13, t.link, Align::Left);
@@ -889,7 +890,7 @@ impl App {
                             n.actions.clear();
                         }
                     }
-                    self.notice(format!("{} code assistance is ready", l.name), "Suggestions appear as you type. Ctrl+Space opens them, Ctrl+Q shows documentation.", 0, manage);
+                    self.notice(format!("{} code assistance is ready", l.name), super::settings::shortcut_text("Suggestions appear as you type. Ctrl+Space opens them, Ctrl+Q shows documentation."), 0, manage);
                 }
                 (Ok(()), None) => self.notice(format!("{} installed", d.tool), "Ready for debugging.", 0, manage),
             }

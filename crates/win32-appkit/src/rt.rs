@@ -30,6 +30,16 @@ unsafe impl objc2::encode::RefEncode for CGContext {
         objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGContext", &[]));
 }
 
+#[repr(C)]
+struct CGImage {
+    opaque: [u8; 0],
+}
+
+unsafe impl objc2::encode::RefEncode for CGImage {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGImage", &[]));
+}
+
 // ------------------------------------------------------------------------------- dispatch
 
 #[allow(non_camel_case_types)]
@@ -119,6 +129,8 @@ thread_local! {
     static WINS: RefCell<HashMap<usize, Win>> = RefCell::new(HashMap::new());
     static MODS: RefCell<Mods> = RefCell::new(Mods::default());
     static FORCED: Cell<Option<Forced>> = const { Cell::new(None) };
+    /// The physical key being handled: key, ⌘, ⌃, ⇧, ⌥.
+    static RAW: Cell<Option<(u16, bool, bool, bool, bool)>> = const { Cell::new(None) };
     static BUTTONS: Cell<u32> = const { Cell::new(0) };
     static CG: Cell<CGContextRef> = const { Cell::new(std::ptr::null_mut()) };
     static TIMERS: RefCell<HashMap<(usize, usize), (usize, usize)>> = RefCell::new(HashMap::new());
@@ -878,6 +890,58 @@ pub fn set_pasteboard_text(t: &str) {
     pb.setString_forType(&NSString::from_str(t), unsafe { NSPasteboardTypeString });
 }
 
+/// Adds an HTML form of the text that was just copied, for apps that paste colours.
+pub fn add_pasteboard_html(html: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    // Without a charset, apps read the bytes as Latin-1.
+    let page = format!("<meta charset=\"utf-8\">{html}");
+    pb.setString_forType(&NSString::from_str(&page), unsafe { NSPasteboardTypeHTML });
+}
+
+/// Files for Finder and other apps; `text` goes with them for editors and terminals.
+pub fn set_pasteboard_files(paths: &[PathBuf], text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    let mut items = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+        let Some(url) = url.absoluteString() else { continue };
+        let item = NSPasteboardItem::new();
+        item.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
+        if i == 0 {
+            item.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+        }
+        items.push(ProtocolObject::from_retained(item));
+    }
+    if items.is_empty() || !pb.writeObjects(&NSArray::from_retained_slice(&items)) {
+        set_pasteboard_text(text);
+    }
+}
+
+/// `path` in the Trash of its volume, or why it could not go there. Finder names the copy, so
+/// the place it went to is returned.
+pub fn move_to_trash(path: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let mut to: Option<Retained<NSURL>> = None;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut to))
+        .map_err(|e| std::io::Error::other(e.localizedDescription().to_string()))?;
+    Ok(to.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())))
+}
+
+/// An SVG document drawn by AppKit at `w`×`h` pixels; `None` when it is not valid.
+pub fn svg_image(src: &str, w: u32, h: u32) -> Option<ffi::Cf> {
+    let data = NSData::with_bytes(src.as_bytes());
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w as f64, h as f64));
+    image.setSize(rect.size);
+    // SAFETY: the rectangle outlives the call; the returned CGImage is retained before use.
+    unsafe {
+        let made: *const CGImage = msg_send![&*image, CGImageForProposedRect: &mut rect as *mut NSRect, context: std::ptr::null::<AnyObject>(), hints: std::ptr::null::<AnyObject>()];
+        if made.is_null() { None } else { ffi::Cf::new(ffi::CFRetain(made.cast())) }
+    }
+}
+
 pub(crate) fn message_box(_h: Option<HWND>, caption: &str, text: &str, style: u32) -> i32 {
     let Some(mtm) = MainThreadMarker::new() else { return IDOK.0 };
     let alert = NSAlert::new(mtm);
@@ -986,9 +1050,44 @@ pub(crate) fn shell_open(verb: &str, file: &str, params: &str, dir: Option<&str>
     cmd.arg(f).spawn().is_ok()
 }
 
-/// A Dock bounce while Osiris is in the background (the notification-area toast on Windows).
-pub fn os_notify(_title: &str, _body: &str) {
+#[link(name = "UserNotifications", kind = "framework")]
+unsafe extern "C" {}
+
+/// A Notification Center banner and a Dock bounce while Osiris is in the background (the
+/// notification-area toast on Windows). macOS asks for permission the first time.
+pub fn os_notify(title: &str, body: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    if NSApplication::sharedApplication(mtm).isActive() {
+        return;
+    }
     request_attention();
+    // The notification center raises an exception in a process without an app bundle.
+    if NSBundle::mainBundle().bundleIdentifier().is_none() || !NSBundle::mainBundle().bundlePath().to_string().ends_with(".app") {
+        return;
+    }
+    let (title, body) = (title.to_owned(), body.to_owned());
+    let send = block2::RcBlock::new(move |granted: objc2::runtime::Bool, _: *mut NSError| {
+        if !granted.as_bool() {
+            return;
+        }
+        // SAFETY: documented selectors, usable from any thread; every argument is an object of
+        // the documented class or a nullable null.
+        unsafe {
+            let content: Retained<AnyObject> = msg_send![objc2::class!(UNMutableNotificationContent), new];
+            let _: () = msg_send![&*content, setTitle: &*NSString::from_str(&title)];
+            let _: () = msg_send![&*content, setBody: &*NSString::from_str(&body)];
+            let id = NSUUID::new().UUIDString();
+            let request: Retained<AnyObject> = msg_send![objc2::class!(UNNotificationRequest), requestWithIdentifier: &*id, content: &*content, trigger: std::ptr::null::<AnyObject>()];
+            let center: Retained<AnyObject> = msg_send![objc2::class!(UNUserNotificationCenter), currentNotificationCenter];
+            let done: *const block2::Block<dyn Fn(*mut NSError)> = std::ptr::null();
+            let _: () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: done];
+        }
+    });
+    // SAFETY: as above; 4 is UNAuthorizationOptionAlert (Osiris plays its own sound).
+    unsafe {
+        let center: Retained<AnyObject> = msg_send![objc2::class!(UNUserNotificationCenter), currentNotificationCenter];
+        let _: () = msg_send![&*center, requestAuthorizationWithOptions: 4usize, completionHandler: &*send];
+    }
 }
 
 // ------------------------------------------------------------------------------- keyboard
@@ -1020,6 +1119,10 @@ pub(crate) fn key_state(vk: u16) -> i16 {
         _ => false,
     };
     if down { -128 } else { 0 }
+}
+
+pub(crate) fn force_modifiers(ctrl: bool, shift: bool, alt: bool) {
+    FORCED.set((ctrl || shift || alt).then_some(Forced { ctrl, shift, alt }));
 }
 
 /// ⌘ is down (as opposed to ⌃); both report as Ctrl through `GetKeyState`.
@@ -1195,10 +1298,11 @@ fn mac_keymap(vk: u16, m: &Mods) -> (u16, Forced) {
             f.ctrl = true;
             return (vk, f);
         }
-        // ⌘⌫: Delete Line.
-        0x08 if cmd => return (0x59, f),
+        // ⌘⌫: Delete Line; ⌘⌦: Safe Delete.
+        0x08 if cmd && !m.shift => return (0x59, f),
+        0x2E if cmd && !m.shift && !m.opt => return (vk, Forced { ctrl: false, shift: false, alt: true }),
         // ⌘0…⌘9: tool windows (Alt+digit on Windows).
-        0x30..=0x39 if cmd && !m.opt => {
+        0x30..=0x39 if cmd && !m.opt && !m.shift => {
             f.ctrl = false;
             f.alt = true;
             return (vk, f);
@@ -1221,6 +1325,8 @@ fn mac_keymap(vk: u16, m: &Mods) -> (u16, Forced) {
         // ⇧⌘O: Go to File; ⌥⌘O: Go to Symbol.
         0x4F if cmd && m.shift && !m.opt => return (0x4E, f),
         0x4F if cmd && m.opt => return (0x4E, Forced { ctrl: true, shift: true, alt: true }),
+        // ⇧⌘N: New Scratch File.
+        0x4E if cmd && m.shift && !m.opt => return (0x2D, Forced { ctrl: true, shift: true, alt: true }),
         // ⌘N: Generate (Alt+Insert).
         0x4E if cmd && !m.shift && !m.opt => return (0x2D, Forced { ctrl: false, shift: false, alt: true }),
         // ⌘[ / ⌘]: Back / Forward; ⇧⌘[ / ⇧⌘]: previous / next tab.
@@ -1237,6 +1343,18 @@ fn mac_keymap(vk: u16, m: &Mods) -> (u16, Forced) {
         _ => {}
     }
     (vk, f)
+}
+
+/// The physical key behind the key message being handled: key, ⌘, ⌃, ⇧, ⌥. `None` for menu items
+/// and replayed shortcuts, which are Windows shortcuts to begin with.
+pub fn physical_key() -> Option<(u16, bool, bool, bool, bool)> {
+    RAW.get()
+}
+
+/// The Windows key, Ctrl, Shift and Alt that the workbench gets for a physical shortcut.
+pub fn windows_key(vk: u16, cmd: bool, ctrl: bool, shift: bool, opt: bool) -> (u16, bool, bool, bool) {
+    let (vk, f) = mac_keymap(vk, &Mods { shift, ctrl, cmd, opt, caps: false });
+    (vk, f.ctrl, f.shift, f.alt)
 }
 
 fn make_lparam(x: f64, y: f64) -> LPARAM {
@@ -1518,7 +1636,10 @@ define_class!(
             let paths = dragged_paths(sender);
             let any = !paths.is_empty();
             if any {
+                let p = self.convertPoint_fromView(sender.draggingLocation(), None);
+                DROP_POINT.set(Some((p.x.round() as i32, p.y.round() as i32)));
                 drop_files(self.h(), paths);
+                DROP_POINT.set(None);
             }
             any
         }
@@ -1639,6 +1760,15 @@ fn dragged_paths(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
         .filter_map(|url| NSURL::URLWithString(&url))
         .filter_map(|url| url.path().map(|p| PathBuf::from(p.to_string())))
         .collect()
+}
+
+thread_local! {
+    /// Where the drag being delivered ended, in view points.
+    static DROP_POINT: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+}
+
+pub(crate) fn drop_point() -> Option<(i32, i32)> {
+    DROP_POINT.get()
 }
 
 fn drop_files(h: HWND, paths: Vec<PathBuf>) {
@@ -1809,7 +1939,9 @@ impl OsirisView {
         let msg = if forced.alt { WM_SYSKEYDOWN } else { WM_KEYDOWN };
         UNHANDLED.set(false);
         FORCED.set(Some(forced));
+        RAW.set(Some((vk, m.cmd, m.ctrl, m.shift, m.opt)));
         call(self.h(), msg, WPARAM(wvk as usize), lp);
+        RAW.set(None);
         FORCED.set(None);
         let unhandled = UNHANDLED.replace(false);
         // TranslateMessage: ⌘ shortcuts and remapped keys type nothing.
@@ -2373,7 +2505,8 @@ mod shortcut_tests {
             (0x08,1,0x59,true,false,false),(0x26,4,0x57,true,false,false),
             (0x28,4,0x57,true,true,false),(0x4f,3,0x4e,true,true,false),
             (0x4c,1,0x47,true,false,false),(0x47,3,0x72,false,true,false),
-            (0x4e,1,0x2d,false,false,true),(0xdb,1,0x25,true,false,true),
+            (0x4e,1,0x2d,false,false,true),(0x4e,3,0x2d,true,true,true),
+            (0x2e,1,0x2e,false,false,true),(0xdb,1,0x25,true,false,true),
             (0xdd,3,0x27,false,true,true),(0xba,1,0x53,true,true,true),
         ] {
             assert_eq!(translated(key,mods),(to,ctrl,shift,alt));

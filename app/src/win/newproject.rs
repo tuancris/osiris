@@ -908,7 +908,7 @@ fn python_steps(dir: &Path, o: &PythonOptions, cancel: &ide_core::CancellationTo
     step("Creating the project folder");
     std::fs::create_dir_all(dir).map_err(err)?;
     if o.welcome {
-        std::fs::write(dir.join("main.py"), WELCOME).map_err(err)?;
+        std::fs::write(dir.join("main.py"), super::settings::shortcut_text(WELCOME).as_bytes()).map_err(err)?;
     }
     if o.venv {
         step("Creating the virtual environment");

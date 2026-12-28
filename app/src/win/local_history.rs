@@ -495,6 +495,8 @@ fn restore(a: &mut App, targets: Vec<Rev>) {
             Err(e) => failed.push(format!("{}: {e}", r.path.display())),
         }
     }
+    // The files are read in the background: saving now could truncate one while it is recorded.
+    s.ready();
     a.save_all();
     a.refresh_tree_keep();
     if !failed.is_empty() {

@@ -7,9 +7,9 @@ pub(super) mod commands;
 pub(super) mod files;
 pub(super) mod everywhere;
 pub(super) mod structure;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub(in crate::win) mod tests;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod flow_tests;
 
 use super::app::{App, Hit};

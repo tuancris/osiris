@@ -42,7 +42,7 @@ pub fn delete(p: &Path) -> io::Result<Trashed> {
     #[cfg(test)]
     return move_away(p, &std::env::temp_dir().join("osiris-test-trash").join(uuid::Uuid::new_v4().to_string())).map(|at| Trashed { path: p.into(), at: Some(at) });
     #[cfg(all(not(test), not(windows)))]
-    return move_away(p, &PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".Trash")).map(|at| Trashed { path: p.into(), at: Some(at) });
+    return windows::mac::move_to_trash(p).map(|at| Trashed { path: p.into(), at });
     #[cfg(all(not(test), windows))]
     return recycle(p);
 }

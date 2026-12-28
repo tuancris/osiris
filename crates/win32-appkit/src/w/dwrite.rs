@@ -640,6 +640,17 @@ struct Line {
     width_ws: f32,
     x: f32,
     trimmed: bool,
+    rooms: Vec<Room>,
+}
+
+/// Free room before the character at `at`. Core Text's kerning puts the caret in the middle of
+/// it, so lines are laid out without the room and shifted when they are measured and drawn.
+#[derive(Clone, Copy)]
+struct Room {
+    at: usize,
+    w: f32,
+    /// It belongs to the character before: position `at` is behind the room, not in front.
+    trailing: bool,
 }
 
 struct Built {
@@ -657,6 +668,8 @@ struct Lay {
     max_w: f32,
     max_h: f32,
     ranges: Vec<(u32, u32, Attr)>,
+    /// Free room in the text, in text order.
+    rooms: Vec<Room>,
     built: Option<Rc<Built>>,
 }
 
@@ -669,7 +682,7 @@ fn is_break(c: u16) -> bool {
 
 impl IDWriteTextLayout {
     pub fn new(text: &[u16], format: &IDWriteTextFormat, max_w: f32, max_h: f32) -> Self {
-        Self(Rc::new(RefCell::new(Lay { text: text.to_vec(), fmt: format.0.borrow().clone(), max_w, max_h, ranges: Vec::new(), built: None })))
+        Self(Rc::new(RefCell::new(Lay { text: text.to_vec(), fmt: format.0.borrow().clone(), max_w, max_h, ranges: Vec::new(), rooms: Vec::new(), built: None })))
     }
 
     fn edit(&self, f: impl FnOnce(&mut Lay)) -> Result<()> {
@@ -726,6 +739,18 @@ impl IDWriteTextLayout {
     pub unsafe fn SetStrikethrough(&self, _: impl Into<BOOL>, _: DWRITE_TEXT_RANGE) -> Result<()> {
         Ok(())
     }
+    /// `IDWriteTextLayout1::SetCharacterSpacing` for one character: room before and after it.
+    pub fn set_spacing(&self, start: u32, len: u32, before: f32, after: f32) {
+        let _ = self.edit(|l| {
+            if before != 0.0 {
+                l.rooms.push(Room { at: start as usize, w: before, trailing: false });
+            }
+            if after != 0.0 && len > 0 {
+                l.rooms.push(Room { at: (start + len) as usize, w: after, trailing: true });
+            }
+            l.rooms.sort_by_key(|r| (r.at, !r.trailing));
+        });
+    }
     /// `SetDrawingEffect` with a solid colour (`0xRRGGBBAA`).
     pub fn set_color(&self, start: u32, len: u32, c: u32) {
         let _ = self.range(DWRITE_TEXT_RANGE { startPosition: start, length: len }, Attr::Color(c));
@@ -774,7 +799,7 @@ impl IDWriteTextLayout {
         let mut lines = Vec::new();
         for (ps, pe) in spans {
             if ps >= pe {
-                lines.push(Line { ct: None, start: ps, len: 0, top: 0.0, height: 0.0, baseline: 0.0, width: 0.0, width_ws: 0.0, x: 0.0, trimmed: false });
+                lines.push(Line { ct: None, start: ps, len: 0, top: 0.0, height: 0.0, baseline: 0.0, width: 0.0, width_ws: 0.0, x: 0.0, trimmed: false, rooms: Vec::new() });
                 continue;
             }
             let Some(ts) = ts.as_ref() else { break };
@@ -785,21 +810,24 @@ impl IDWriteTextLayout {
                     None => pe - pos,
                 };
                 let ct = Cf::new(unsafe { CTTypesetterCreateLine(ts.get(), CFRange::new(pos, count)) });
-                lines.push(Line { ct, start: pos, len: count, top: 0.0, height: 0.0, baseline: 0.0, width: 0.0, width_ws: 0.0, x: 0.0, trimmed: false });
+                lines.push(Line { ct, start: pos, len: count, top: 0.0, height: 0.0, baseline: 0.0, width: 0.0, width_ws: 0.0, x: 0.0, trimmed: false, rooms: Vec::new() });
                 pos += count;
             }
         }
         let mut y = 0.0f32;
         let (mut width, mut width_ws, mut left) = (0.0f32, 0.0f32, f32::MAX);
         for line in &mut lines {
+            // A trailing room goes with the line of the character before it.
+            line.rooms = l.rooms.iter().copied().filter(|r| (line.start..line.start + line.len).contains(&(r.at - r.trailing as usize))).collect();
+            let room: f32 = line.rooms.iter().map(|r| r.w).sum();
             let (mut asc, mut desc, mut lead) = base;
             if let Some(ct) = &line.ct {
                 let (mut a, mut d, mut ld) = (0.0, 0.0, 0.0);
                 let w = unsafe { CTLineGetTypographicBounds(ct.get(), &mut a, &mut d, &mut ld) } as f32;
                 let ws = unsafe { CTLineGetTrailingWhitespaceWidth(ct.get()) } as f32;
                 (asc, desc, lead) = (a as f32, d as f32, ld as f32);
-                line.width_ws = w;
-                line.width = w - ws;
+                line.width_ws = w + room;
+                line.width = w - ws + room;
                 if f.trim && !f.wrap && line.width > l.max_w + 0.5 && l.max_w > 0.0 {
                     if let Some(t) = truncate(f, ct, l.max_w) {
                         line.ct = Some(t);
@@ -871,11 +899,30 @@ impl IDWriteTextLayout {
         Ok(())
     }
 
+    /// Where unit `i` starts, as DirectWrite has it: in front of its own room, behind one that
+    /// belongs to the character before.
     fn offset(line: &Line, i: usize) -> f32 {
+        Self::plain_offset(line, i) + line.rooms.iter().take_while(|r| r.at < i || r.at == i && r.trailing).map(|r| r.w).sum::<f32>()
+    }
+
+    fn plain_offset(line: &Line, i: usize) -> f32 {
         match &line.ct {
             Some(ct) => unsafe { CTLineGetOffsetForStringIndex(ct.get(), i as isize, std::ptr::null_mut()) as f32 },
             None => 0.0,
         }
+    }
+
+    /// `x` of the line as Core Text laid it out.
+    fn without_rooms(line: &Line, x: f32) -> f32 {
+        let mut x = x;
+        for r in &line.rooms {
+            let start = Self::plain_offset(line, r.at);
+            if x <= start {
+                break;
+            }
+            x = (x - r.w).max(start);
+        }
+        x
     }
 
     fn cluster_len(&self, i: usize) -> usize {
@@ -919,7 +966,7 @@ impl IDWriteTextLayout {
             return Ok(());
         }
         let ct = line.ct.as_ref().unwrap();
-        let mut idx = unsafe { CTLineGetStringIndexForPosition(ct.get(), CGPoint { x: lx as f64, y: 0.0 }) };
+        let mut idx = unsafe { CTLineGetStringIndexForPosition(ct.get(), CGPoint { x: Self::without_rooms(line, lx) as f64, y: 0.0 }) };
         if idx < 0 {
             idx = line.start as isize;
         }
@@ -1032,8 +1079,31 @@ impl IDWriteTextLayout {
             for line in &b.lines {
                 let Some(ct) = &line.ct else { continue };
                 let base = y + b.top + line.top + line.baseline;
-                CGContextSetTextPosition(ctx, (x + line.x) as f64, base as f64);
-                CTLineDraw(ct.get(), ctx);
+                if line.rooms.is_empty() {
+                    CGContextSetTextPosition(ctx, (x + line.x) as f64, base as f64);
+                    CTLineDraw(ct.get(), ctx);
+                } else {
+                    // One pass per piece between the rooms, each showing only its own glyphs.
+                    let (mut from, mut shift) = (f64::MIN, 0.0f32);
+                    for i in 0..=line.rooms.len() {
+                        let left = (x + line.x) as f64;
+                        let to = line.rooms.get(i).map_or(1e6, |r| left + (Self::plain_offset(line, r.at) + shift) as f64);
+                        let from_x = from.max(left - 1e3);
+                        if to > from_x {
+                            CGContextSaveGState(ctx);
+                            CGContextClipToRect(ctx, CGRect::new(from_x, (base - line.baseline - line.height) as f64, to - from_x, line.height as f64 * 3.0));
+                            CGContextSetTextPosition(ctx, left + shift as f64, base as f64);
+                            CTLineDraw(ct.get(), ctx);
+                            CGContextRestoreGState(ctx);
+                        }
+                        if let Some(r) = line.rooms.get(i) {
+                            shift += r.w;
+                            // Behind a tab or the line's start nothing is there to show twice, and
+                            // a glyph may begin a little left of its origin.
+                            from = to + r.w as f64 - if r.trailing { 0.0 } else { 1.5 };
+                        }
+                    }
+                }
                 for (s, e, col) in &underlines {
                     let (a, z) = ((*s).max(line.start), (*e).min(line.start + line.len));
                     if a >= z {
@@ -1109,5 +1179,39 @@ fn long_highlighted_line() {
             times.sort_unstable();
             eprintln!("{tokens} tokens, general={general}, median {:?}", times[10]);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn spacing_opens_room_for_hints() {
+    let fmt = IDWriteTextFormat::new("Menlo", 13., 400, false);
+    let lay = |s: &str| IDWriteTextLayout::new(&s.encode_utf16().collect::<Vec<_>>(), &fmt, 900., 40.);
+    let at = |l: &IDWriteTextLayout, i: usize| IDWriteTextLayout::offset(&l.built().lines[0], i);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} != {b}");
+    let hit = |l: &IDWriteTextLayout, x: f32| {
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        unsafe { l.HitTestPoint(x, 5., std::ptr::null_mut(), std::ptr::null_mut(), &mut m) }.unwrap();
+        m.textPosition
+    };
+    let plain = lay("f(ab)");
+    // After "(": everything behind it moves, nothing before it does.
+    let l = lay("f(ab)");
+    l.set_spacing(1, 1, 0., 40.);
+    for i in 0..=5 {
+        near(at(&l, i), at(&plain, i) + if i > 1 { 40. } else { 0. });
+    }
+    near(l.built().width_ws, plain.built().width_ws + 40.);
+    assert_eq!(hit(&l, at(&l, 2) + 1.), 2);
+    // At the start of the line, and behind a tab: the room belongs to the character after it.
+    for (text, pos) in [("abc", 0usize), ("\tabc", 1)] {
+        let (plain, l) = (lay(text), lay(text));
+        l.set_spacing(pos as u32, 1, 30., 0.);
+        for i in 0..=text.len() {
+            near(at(&l, i), at(&plain, i) + if i > pos { 30. } else { 0. });
+        }
+        near(l.built().width_ws, plain.built().width_ws + 30.);
+        assert_eq!(hit(&l, at(&l, pos) + 10.), pos as u32);
+        assert_eq!(hit(&l, at(&l, pos + 1) + 1.), pos as u32 + 1);
     }
 }

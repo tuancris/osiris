@@ -278,7 +278,7 @@ impl App {
             let value: String = v.value.chars().take(400).collect::<String>().replace("```", "'''");
             let ty = if v.ty.is_empty() { String::new() } else { format!("{{{}}} ", v.ty) };
             let more = if v.reference > 0 { "\n\nAlt+F8 to inspect fields in Evaluate Expression" } else { "" };
-            return Some(format!("```\n{expr} = {ty}{value}\n```{more}"));
+            return Some(format!("```\n{expr} = {ty}{value}\n```{}", super::settings::shortcut_text(more)));
         }
         h.md.clone().filter(|m| !m.trim().is_empty())
     }

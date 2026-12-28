@@ -340,13 +340,8 @@ pub fn painted(a: &mut App) {
     }
 }
 
-#[cfg(windows)]
 fn iconic(a: &App) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(a.hwnd).as_bool() }
-}
-#[cfg(not(windows))]
-fn iconic(_: &App) -> bool {
-    false
 }
 
 pub fn tip(id: u32) -> Option<(String, &'static str)> {

@@ -137,7 +137,7 @@ fn headers_stick_and_lead_back() {
 #[ignore = "needs ty in OSIRIS_TEST_TY"]
 fn inlay_flow() {
     let bin = std::env::var("OSIRIS_TEST_TY").expect("OSIRIS_TEST_TY");
-    unsafe { std::env::set_var("PATH", format!("{bin};{}", std::env::var("PATH").unwrap())) };
+    unsafe { std::env::set_var("PATH", std::env::join_paths(std::iter::once(PathBuf::from(&bin)).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap()) };
     let dir = tempfile::tempdir().unwrap();
     let root = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
     let file = root.join("sale.py");

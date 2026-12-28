@@ -597,11 +597,13 @@ impl App {
     pub fn ui_empty(&mut self, r: R, text: &str, links: &[(&str, Hit)]) {
         let t = self.theme;
         let cy = r.y + r.h / 2.0 - if links.is_empty() { 10.0 } else { 22.0 };
+        let text = &super::settings::shortcut_text(text);
         self.gfx.text(text, R::new(r.x + 8.0, cy, r.w - 16.0, 20.0), Font::Ui13, t.fg_muted, Align::Center);
         if links.is_empty() {
             return;
         }
         let gap = 16.0;
+        let links: Vec<_> = links.iter().map(|(l, h)| (super::settings::shortcut_text(l), *h)).collect();
         let widths: Vec<f32> = links.iter().map(|(l, _)| self.gfx.measure(l, Font::Ui13)).collect();
         let total: f32 = widths.iter().sum::<f32>() + gap * (links.len() as f32 - 1.0);
         let mut x = r.x + (r.w - total) / 2.0;

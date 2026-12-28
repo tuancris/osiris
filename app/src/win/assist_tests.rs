@@ -77,7 +77,7 @@ fn words_of_the_file() {
 #[ignore = "needs ty in OSIRIS_TEST_TY"]
 fn assist_flow() {
     let bin = std::env::var("OSIRIS_TEST_TY").expect("OSIRIS_TEST_TY");
-    unsafe { std::env::set_var("PATH", format!("{bin};{}", std::env::var("PATH").unwrap())) };
+    unsafe { std::env::set_var("PATH", std::env::join_paths(std::iter::once(PathBuf::from(&bin)).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap()) };
     let shots = std::env::var_os("OSIRIS_SNAPSHOT_DIR").map(PathBuf::from);
     if let Some(d) = &shots {
         std::fs::create_dir_all(d).unwrap();

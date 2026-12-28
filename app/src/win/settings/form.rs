@@ -594,7 +594,7 @@ impl Form {
         {
             return h;
         }
-        let h = app.gfx.paragraph(text, r, Font::Ui12, app.theme.fg_muted);
+        let h = app.gfx.paragraph(&super::shortcut_text(text), r, Font::Ui12, app.theme.fg_muted);
         self.heights.insert(key, h);
         h
     }

@@ -18,6 +18,20 @@ impl CommandExt for std::process::Command {
     }
 }
 
+/// Git in English: its messages are matched, and on macOS they follow the system language.
+/// Windows has git without translations.
+pub fn english(cmd: &mut std::process::Command) {
+    if cfg!(not(windows)) {
+        cmd.env("LC_ALL", "C");
+    }
+}
+
+/// The user's home folder. Tests set `USERPROFILE` on every platform to stay out of it.
+pub fn home() -> Option<std::path::PathBuf> {
+    let profile = if cfg!(any(windows, test)) { std::env::var_os("USERPROFILE") } else { None };
+    profile.or_else(|| if cfg!(windows) { None } else { std::env::var_os("HOME") }).map(Into::into)
+}
+
 /// A link or junction (a reparse point) on Windows, a symbolic link elsewhere.
 pub fn is_link(m: &std::fs::Metadata) -> bool {
     #[cfg(windows)]

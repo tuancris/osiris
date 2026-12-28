@@ -1139,6 +1139,7 @@ impl CommitView {
             },
             _ => "",
         };
+        let label = &*crate::win::settings::shortcut_text(label);
         if label.is_empty() {
             self.tip = None;
             return;

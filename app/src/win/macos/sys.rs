@@ -15,6 +15,7 @@ pub fn clipboard_get(_: HWND) -> Option<String> {
 #[cfg(test)]
 pub fn clipboard_set(_: HWND, text: &str) {
     TEST_CLIPBOARD.with(|c| *c.borrow_mut() = Some(text.to_owned()));
+    set_test_media(None);
 }
 
 #[cfg(not(test))]
@@ -94,7 +95,7 @@ pub fn icon_from_ico(_ico: &[u8], _size: i32) -> Option<HICON> {
     Some(HICON(1 as *mut _))
 }
 
-/// Bounces the Dock icon while Osiris is in the background (the toast on Windows).
+/// A Notification Center banner while Osiris is in the background (the toast on Windows).
 pub fn os_notify(_hwnd: HWND, title: &str, body: &str) {
     if cfg!(test) {
         return;
@@ -102,10 +103,20 @@ pub fn os_notify(_hwnd: HWND, title: &str, body: &str) {
     windows::mac::os_notify(title, body);
 }
 
-/// Colours of copied text are only offered on Windows.
-pub fn clipboard_add_html(_: HWND, _: &str) {}
+/// Adds the same text with its colours to what was just copied.
+pub fn clipboard_add_html(_: HWND, html: &str) {
+    if !cfg!(test) {
+        windows::mac::add_pasteboard_html(html);
+    }
+}
 
-/// Copied files: their paths as text (the Project view keeps the files itself).
-pub fn clipboard_set_files(h: HWND, _: &[PathBuf], text: &str) {
+/// Files on the pasteboard for Finder and other apps, and their paths as text.
+#[cfg(test)]
+pub fn clipboard_set_files(h: HWND, paths: &[PathBuf], text: &str) {
     clipboard_set(h, text);
+    set_test_media(Some(Clip::Files(paths.to_vec())));
+}
+#[cfg(not(test))]
+pub fn clipboard_set_files(_: HWND, paths: &[PathBuf], text: &str) {
+    windows::mac::set_pasteboard_files(paths, text);
 }

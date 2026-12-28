@@ -1413,7 +1413,6 @@ mod tests {
     }
 
     /// The tool window on a real repository: list, details, branch filter, search and paging.
-    #[cfg(windows)]
     #[test]
     fn log_window_filters_and_shows_details() {
         use crate::win::search::tests::{Bench, bench};

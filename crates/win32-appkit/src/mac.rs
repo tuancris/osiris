@@ -4,7 +4,7 @@
 
 pub use crate::rt::{
     SHOW_NOTES, CHECK_UPDATES, TERMINAL_FOCUSED,
-    command_down, control_down, pasteboard_text, pasteboard_files, pasteboard_has_image, pasteboard_png, set_pasteboard_text, full_screen, menu_bar, open_with_finder, os_notify, pick_path, save_path, set_caret_rect, set_terminal_keys, toggle_full_screen,
+    command_down, control_down, pasteboard_text, pasteboard_files, pasteboard_has_image, pasteboard_png, set_pasteboard_text, add_pasteboard_html, set_pasteboard_files, svg_image, move_to_trash, windows_key, physical_key, full_screen, menu_bar, open_with_finder, os_notify, pick_path, save_path, set_caret_rect, set_terminal_keys, toggle_full_screen,
     traffic_lights_width, defer, merge_workbench_windows, switch_workbench_window, MenuItem,
 };
 
@@ -85,6 +85,8 @@ pub mod ffi {
         pub fn CFAttributedStringGetLength(s: CFTypeRef) -> isize;
         pub fn CFDictionaryCreate(alloc: CFTypeRef, keys: *const CFTypeRef, values: *const CFTypeRef, n: isize, kcb: *const c_void, vcb: *const c_void) -> CFTypeRef;
         pub fn CFArrayCreate(alloc: CFTypeRef, values: *const CFTypeRef, n: isize, cb: *const c_void) -> CFTypeRef;
+        pub fn CFDictionaryGetValue(d: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+        pub fn CFNumberGetValue(n: CFTypeRef, kind: isize, out: *mut c_void) -> bool;
         pub fn CFArrayGetCount(a: CFTypeRef) -> isize;
         pub fn CFArrayGetValueAtIndex(a: CFTypeRef, i: isize) -> CFTypeRef;
         pub fn CFNumberCreate(alloc: CFTypeRef, kind: isize, value: *const c_void) -> CFTypeRef;
@@ -214,6 +216,15 @@ pub mod ffi {
         pub fn CGImageDestinationAddImage(d: CFTypeRef, img: CFTypeRef, props: CFTypeRef);
         pub fn CGImageDestinationFinalize(d: CFTypeRef) -> bool;
         pub fn CGImageSourceCreateWithData(data: CFTypeRef, opts: CFTypeRef) -> CFTypeRef;
+        pub static kCGImagePropertyPixelWidth: CFTypeRef;
+        pub static kCGImagePropertyPixelHeight: CFTypeRef;
+        pub static kCGImagePropertyOrientation: CFTypeRef;
+        pub static kCGImageSourceCreateThumbnailFromImageAlways: CFTypeRef;
+        pub static kCGImageSourceCreateThumbnailWithTransform: CFTypeRef;
+        pub static kCGImageSourceThumbnailMaxPixelSize: CFTypeRef;
+        pub fn CGImageSourceGetCount(s: CFTypeRef) -> usize;
+        pub fn CGImageSourceCopyPropertiesAtIndex(s: CFTypeRef, i: usize, opts: CFTypeRef) -> CFTypeRef;
+        pub fn CGImageSourceCreateThumbnailAtIndex(s: CFTypeRef, i: usize, opts: CFTypeRef) -> CFTypeRef;
         pub fn CGImageSourceCreateImageAtIndex(s: CFTypeRef, i: usize, opts: CFTypeRef) -> CFTypeRef;
     }
 

@@ -1010,7 +1010,7 @@ impl Dialog for FindInFiles {
         let w = a.button_w("Open in Find Window");
         x -= w;
         a.ui_button(R::new(x, by, w, 28.0), "Open in Find Window", false, !self.query.text.is_empty(), Hit::Dialog(OPEN_WINDOW));
-        a.gfx.text("Ctrl+Enter", R::new(x - 90.0, by, 82.0, 28.0), Font::Ui12, t.fg_faint, Align::Right);
+        a.gfx.text(&crate::win::settings::shortcut_text("Ctrl+Enter"), R::new(x - 90.0, by, 82.0, 28.0), Font::Ui12, t.fg_faint, Align::Right);
         if self.replace.is_some() {
             a.ui_checkbox(r.x + 20.0, by + 2.0, "Preview", self.diff, Hit::Dialog(DIFF));
         }

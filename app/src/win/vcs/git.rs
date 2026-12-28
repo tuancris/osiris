@@ -28,6 +28,7 @@ pub fn command(dir: &Path, args: &[&str]) -> Command {
         .arg("-c")
         .arg("core.quotepath=false")
         .args(args);
+    crate::compat::english(&mut cmd);
     cmd
 }
 

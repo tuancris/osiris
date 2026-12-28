@@ -649,6 +649,7 @@ impl App {
         let Some((h, at)) = self.dbg.tip else { return };
         if self.hover != Some(h) || self.menu.is_some() || self.pressed.is_some() || at.elapsed().as_millis() < TIP_MS as u128 { return }
         let Some((text, key)) = self.tip_text(h) else { return };
+        let key = &super::settings::shortcut_text(key);
         let (t, b) = (self.theme, self.hit_rect(h));
         let kw = if key.is_empty() { 0.0 } else { self.gfx.measure(key, Font::Ui12) + 10.0 };
         let tw = self.gfx.measure(&text, Font::Ui12);

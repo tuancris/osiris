@@ -10,6 +10,8 @@ of that version and is used as the body of its GitHub release.
 - **Editor tabs & tool windows:** multi-row tabs, left/right/bottom/none tab placement, preview tab, tab limit and closing policy, widescreen tool windows, tool window stripe names and badges, per-tool remembered sizes, high-contrast scrollbars, and color-vision accessibility palette.
 - **Agent chat & notifications:** upgraded conversation view with foldable reasoning and tool-call summaries, per-turn file change diffs and rollback, inline interactive cards for agent questions (`AskUserQuestion`, Codex questions, MCP forms), usage limit and duration facts, and sound/system alerts when Osiris is in the background.
 - **Run/Debug & Console options:** confirmation prompts before stopping or rerunning a live configuration, configurable console buffer size and line folding, auto-open/pinning rules, and debugger editor hover helpers.
+- **macOS catches up:** the Universal build is back in step with Windows, with everything added since 0.2.15, including code hints, sticky lines, SQL tools, split terminals and the new agent chat. ⌘ and ⌃ shortcuts now follow the macOS keymap, and menus, tips and the Keymap page show them as Mac keys. Deleted files go to the Trash, and agent alerts use Notification Center.
+- **Local History:** reverting a file no longer risks recording an empty revision.
 
 ## 0.2.25
 

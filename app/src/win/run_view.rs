@@ -119,7 +119,7 @@ impl App {
                 ("To run your code, do one of the following:", None, ""),
                 ("—  Click the Run icon in the editor gutter", None, ""),
                 ("—  Select \"Run…\" in the editor context menu", None, ""),
-                ("—  Launch a ", Some(("run configuration", Hit::RunBar(B_CONFIGS))), " (Alt+Shift+F10)"),
+                ("—  Launch a ", Some(("run configuration", Hit::RunBar(B_CONFIGS))), &super::settings::shortcut_text(" (Alt+Shift+F10)")),
             ]);
             return;
         }

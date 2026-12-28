@@ -53,6 +53,7 @@ fn is_ident(c: char) -> bool {
 pub fn git(dir: &Path, args: &[&str]) -> (bool, Vec<String>) {
     let mut cmd = std::process::Command::new(crate::state::get("git.path").unwrap_or_else(|| "git".into()));
     cmd.args(args).current_dir(dir);
+    crate::compat::english(&mut cmd);
     #[cfg(windows)]
     {
         use crate::compat::CommandExt;

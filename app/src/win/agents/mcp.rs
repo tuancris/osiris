@@ -125,7 +125,7 @@ pub fn set_enabled(secrets: &SecretFile, id: &str, on: bool) -> Result<(), Strin
 /// Imports every server found in other tools' configuration (Claude Code, Cursor, VS Code,
 /// Copilot CLI, the project's `.mcp.json`…) that isn't configured yet. Returns the names.
 pub fn import_detected(secrets: &SecretFile, project: Option<&Path>) -> Result<Vec<String>, String> {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = crate::compat::home();
     let sources = ide_agent::mcp::discover_external_sources(home.as_deref(), project);
     let have = read_raw();
     let picks: Vec<McpImportSelection> = sources

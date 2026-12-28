@@ -100,7 +100,7 @@ impl Page {
         let root = app
             .project
             .clone()
-            .or_else(|| std::env::var_os("USERPROFILE").map(Into::into))
+            .or_else(crate::compat::home)
             .unwrap_or_else(std::env::temp_dir);
         let (hub, error) = match hub::hub(&root, &app.notify()) {
             Ok(h) => (Some(h), None),

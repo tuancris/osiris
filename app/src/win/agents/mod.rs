@@ -1719,7 +1719,7 @@ fn skill_names(root: &std::path::Path) -> Vec<String> {
     if cached.as_ref().is_none_or(|(_, stale)| *stale) && !BUSY.swap(true, Ordering::AcqRel) {
         let root = root.to_path_buf();
         std::thread::spawn(move || {
-            let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+            let home = crate::compat::home();
             let names = ide_agent::skills::discover_skills(&root, home.as_deref()).into_iter().map(|s| s.name).collect();
             *CACHE.lock() = Some((root, names, std::time::Instant::now()));
             BUSY.store(false, Ordering::Release);
@@ -2329,7 +2329,7 @@ impl Panel for Agents {
                     p.extras.clear();p.results.clear();p.tab=3;p.indexed=true;p.discovery=Some(rx);
                 }
                 std::thread::spawn(move||{
-                    let home=std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+                    let home=crate::compat::home();
                     let items=if skills{
                         ide_agent::skills::discover_skills(&root,home.as_deref()).into_iter()
                             .map(|s|(s.name,s.path.0.join("SKILL.md"))).collect()
@@ -2605,7 +2605,7 @@ impl Panel for Agents {
     }
 }
 
-#[cfg(all(test,target_os="windows"))]
+#[cfg(test)]
 pub fn verify_paste(app:&mut App,out:&std::path::Path){
     let png=include_bytes!("../../../../assets/osiris.png");
     super::sys::set_test_media(Some(super::sys::Clip::Png(png.to_vec())));

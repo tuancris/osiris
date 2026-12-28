@@ -92,3 +92,11 @@ pub unsafe fn TrackMouseEvent(_: *mut TRACKMOUSEEVENT) -> Result<()> {
 pub unsafe fn SetFocus(_: Option<HWND>) -> Result<HWND> {
     Ok(HWND::default())
 }
+
+/// Holds modifiers for this thread as if they were pressed (tests drive the workbench with it);
+/// an all-zero state gives the real keyboard back.
+pub unsafe fn SetKeyboardState(keys: &[u8; 256]) -> crate::core::Result<()> {
+    let down = |k: VIRTUAL_KEY| keys[k.0 as usize] & 0x80 != 0;
+    rt::force_modifiers(down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+    Ok(())
+}

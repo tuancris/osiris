@@ -871,7 +871,7 @@ impl Dialog for RunConfigsDialog {
                 let opt = R::new(x + w - label_w - 72., body.y + 55., label_w + 22., 24.);
                 app.gfx.text("Modify options", opt, Font::Ui13, 0x589df6ff, Align::Left);
                 app.gfx.icon(icons::CHEVRON_DOWN, t.dark, opt.x + label_w + 4., opt.y + 4., 16.);
-                app.gfx.text("Alt+M", R::new(opt.r() + 10., opt.y, 44., 24.), Font::Ui12, t.fg_faint, Align::Left);
+                app.gfx.text(&super::settings::shortcut_text("Alt+M"), R::new(opt.r() + 10., opt.y, 44., 24.), Font::Ui12, t.fg_faint, Align::Left);
                 app.hit(opt, Hit::Dialog(13));
                 app.gfx.text(
                     if ty.id=="python" {"Run"} else {ty.label},

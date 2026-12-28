@@ -1854,4 +1854,6 @@ pub fn beep() {
     unsafe { MessageBeep(0) };
 }
 #[cfg(not(windows))]
-pub fn beep() {}
+pub fn beep() {
+    unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::MessageBeep(Default::default()); }
+}

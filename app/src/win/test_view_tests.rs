@@ -278,7 +278,8 @@ fn live_pytest_and_unittest() {
         a.active = a.docs.iter().position(|d| d.doc.path.as_deref() == Some(file.as_path())).unwrap();
         a.doc_mut().unwrap().doc.scroll_line = line as f32 - 2.;
         paint(&mut a);
-        let y = a.hit_rect(Hit::EditorText).y + 2.5 * a.gfx.line_h;
+        let d = &a.doc().unwrap().doc;
+        let y = a.hit_rect(Hit::EditorText).y + (d.line_to_row(line) as f32 - d.scroll_line + 0.5) * a.gfx.line_h;
         let x = a.text_x - 5. - super::super::chrome::FOLD - super::super::chrome::BAR - super::super::chrome::ICONS + 8.;
         a.on_mouse_down(x, y);
         a.on_mouse_up(x, y);

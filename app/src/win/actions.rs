@@ -833,6 +833,12 @@ fn run_cmd(hwnd: HWND, c: &'static str) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn reveal(p: &Path) {
+    windows::mac::open_with_finder(p);
+}
+
+#[cfg(windows)]
 fn reveal(p: &Path) {
     let mut cmd = std::process::Command::new("explorer");
     if p.is_file() {

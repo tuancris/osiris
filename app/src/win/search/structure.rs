@@ -163,7 +163,7 @@ impl Dialog for FileStructure {
         let t = a.theme;
         a.push_hit(R::new(r.x, r.y, r.w, 32.0), Hit::Dialog(HEADER));
         a.gfx.text(&self.title, R::new(r.x + 14.0, r.y, r.w - 100.0, 32.0), Font::Ui13Bold, t.fg_strong, Align::Left);
-        a.gfx.text("Ctrl+F12", R::new(r.x, r.y, r.w - 14.0, 32.0), Font::Ui12, t.fg_faint, Align::Right);
+        a.gfx.text(&crate::win::settings::shortcut_text("Ctrl+F12"), R::new(r.x, r.y, r.w - 14.0, 32.0), Font::Ui12, t.fg_faint, Align::Right);
         a.gfx.fill(R::new(r.x, r.y + 32.0, r.w, 1.0), t.border_popup);
         a.gfx.icon(icons::SEARCH, t.dark, r.x + 13.0, r.y + 41.0, 14.0);
         self.field_r = search_field_plain(a, &mut self.query, R::new(r.x + 26.0, r.y + 33.0, r.w - 32.0, 30.0), true, &Hit::Dialog, FIELD, None, Some(CLEAR), &[]);

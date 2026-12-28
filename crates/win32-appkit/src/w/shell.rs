@@ -1,6 +1,6 @@
 //! `Win32::UI::Shell`: opening documents and URLs, and dropped files.
 
-use crate::core::{Param, WideArg};
+use crate::core::{BOOL, Param, WideArg};
 use crate::rt;
 use crate::w::foundation::*;
 use crate::w::wam::SHOW_WINDOW_CMD;
@@ -33,6 +33,16 @@ pub unsafe fn DragQueryFileW(h: HDROP, i: u32, buf: Option<&mut [u16]>) -> u32 {
         }
         None => w.len() as u32,
     }
+}
+
+/// Where the files were dropped, in the window's client area; false when they came from Finder
+/// or the Dock instead of a drag.
+pub unsafe fn DragQueryPoint(_: HDROP, at: *mut POINT) -> BOOL {
+    let Some((x, y)) = rt::drop_point() else { return false.into() };
+    if let Some(at) = unsafe { at.as_mut() } {
+        *at = POINT { x, y };
+    }
+    true.into()
 }
 
 pub unsafe fn DragFinish(h: HDROP) {
