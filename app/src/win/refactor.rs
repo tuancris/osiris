@@ -1,9 +1,7 @@
-//! Rename (Shift+F6), Reformat Code (Ctrl+Alt+L) and the VCS change markers in the gutter.
+//! Rename (Shift+F6) and the VCS change markers in the gutter.
 //!
 //! Language servers do the semantic work; edits arrive as an LSP `WorkspaceEdit` and are
 //! applied as one undo step per open file, or written straight to disk for closed files.
-//! Python servers without a formatter fall back to `ruff format` / `black` from the
-//! project's virtual environment or PATH, run without a console window.
 
 use super::app::App;
 use super::diff::algo::{self, Ignore};
@@ -27,7 +25,6 @@ pub const DELETED: u8 = 3;
 
 enum Msg {
     Base(PathBuf, Option<Arc<str>>),
-    Formatted { path: PathBuf, version: u64, result: Result<String, String> },
 }
 
 pub struct Refactor {
@@ -160,37 +157,6 @@ impl App {
         })));
     }
 
-    /// Ctrl+Alt+L: language server formatting, else ruff/black for Python.
-    pub fn reformat(&mut self) {
-        self.lsp_sync();
-        let Some(od) = self.docs.get(self.active) else { return };
-        let Some(path) = od.doc.path.clone() else { return };
-        let width = if od.doc.indent == "\t" { 4 } else { od.doc.indent.len().max(1) as u32 };
-        let spaces = od.doc.indent != "\t";
-        if let Some(lang) = lsp::language_id(&path)
-            && let Some(l) = self.ide.lsp.get_mut(lang)
-            && l.supports("documentFormattingProvider") == Some(true)
-        {
-            l.format(&path, width, spaces);
-            return;
-        }
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("py") || e.eq_ignore_ascii_case("pyi")) {
-            let text = od.doc.rope.to_string();
-            let version = od.doc.version;
-            let project = self.project.clone();
-            let tx = self.refactor.tx.clone();
-            let notify = self.notify();
-            std::thread::spawn(move || {
-                let result = python_format(project.as_deref(), &path, &text);
-                let _ = tx.send(Msg::Formatted { path, version, result });
-                notify();
-            });
-            self.flash("Reformatting…");
-        } else {
-            self.flash("No formatter available for this file");
-        }
-    }
-
     /// Alt+Enter: asks the language server for quick fixes at the caret or selection.
     pub fn request_code_actions(&mut self) {self.filtered_actions("")}
 
@@ -319,25 +285,6 @@ pub fn poll(app: &mut App) {
                 }
                 app.refactor.bases.insert(path, (base, Instant::now()));
             }
-            Msg::Formatted { path, version, result } => match result {
-                Ok(text) => {
-                    let Some(od) = app.docs.iter_mut().find(|d| d.doc.path.as_ref() == Some(&path)) else { continue };
-                    if od.doc.version != version {
-                        app.flash("The file changed while it was being reformatted; try again");
-                        continue;
-                    }
-                    let old = od.doc.rope.to_string();
-                    let edits = line_edits(&old, &text.replace("\r\n", "\n"));
-                    if edits.is_empty() {
-                        app.flash("Reformat Code: nothing to change");
-                    } else {
-                        od.doc.replace_ranges(&edits);
-                        app.flash("Reformat Code: done");
-                        app.lsp_sync();
-                    }
-                }
-                Err(e) => app.flash(e),
-            },
         }
     }
 }
@@ -368,27 +315,10 @@ fn rewrite_file(f: &FileEdits) -> Result<bool, String> {
     Ok(true)
 }
 
-/// ruff, then black: project virtualenv first, then PATH.
-pub(crate) fn python_format(project: Option<&Path>, path: &Path, text: &str) -> Result<String, String> {
-    let mut candidates: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    let file = path.to_string_lossy().into_owned();
-    for (tool, args) in [("ruff", vec!["format".to_owned(), "--stdin-filename".into(), file.clone(), "-".into()]), ("black", vec!["-q".to_owned(), "--stdin-filename".into(), file.clone(), "-".into()])] {
-        if let Some(p) = project {
-            for venv in [".venv", "venv", "env"] {
-                let exe = p.join(venv).join(if cfg!(windows) { "Scripts" } else { "bin" }).join(if cfg!(windows) { format!("{tool}.exe") } else { tool.to_owned() });
-                if exe.is_file() {
-                    candidates.push((exe, args.clone()));
-                }
-            }
-        }
-        candidates.push((PathBuf::from(tool), args));
-    }
-    run_format(project,text,candidates,"No Python formatter found (install ruff or black in the project environment)")
-}
-pub(crate) fn batch_format(project:Option<&Path>,path:&Path,text:&str)->Result<String,String>{
+pub(crate) fn batch_format(tools:&super::on_save::Tools,project:Option<&Path>,path:&Path,text:&str)->Result<String,String>{
     let file=path.to_string_lossy().to_string();
     let (tool,args)=match path.extension().and_then(|e|e.to_str()){
-        Some("py"|"pyi")=>return python_format(project,path,text),
+        Some("py"|"pyi")=>return tools.python_format(project,path,text),
         Some("rs")=>("rustfmt",vec!["--emit".into(),"stdout".into(),"--edition".into(),"2024".into()]),
         Some("go")=>("gofmt",vec![]),
         Some("c"|"cpp"|"h"|"hpp")=>("clang-format",vec![format!("--assume-filename={file}")]),
@@ -405,7 +335,7 @@ pub(crate) fn batch_format(project:Option<&Path>,path:&Path,text:&str)->Result<S
     let out=run_format(project,text,candidates,&format!("Missing {tool} for {}",path.display()))?;
     Ok(out.replace("\r\n","\n"))
 }
-fn run_format(project:Option<&Path>,text:&str,candidates:Vec<(PathBuf,Vec<String>)>,missing:&str)->Result<String,String>{
+pub(super) fn run_format(project:Option<&Path>,text:&str,candidates:Vec<(PathBuf,Vec<String>)>,missing:&str)->Result<String,String>{
     use std::io::Write;
     for (exe, args) in candidates {
         let mut cmd = std::process::Command::new(&exe);
@@ -444,7 +374,7 @@ mod tests {
         let root=tempfile::tempdir().unwrap();
         for (file,src,expected) in [("demo.rs","fn main(){let x=4;}","let x = 4;"),("demo.py","x=4","x = 4")]{
             let p=root.path().join(file);
-            let out=batch_format(Some(root.path()),&p,src).unwrap();
+            let out=batch_format(&Default::default(),Some(root.path()),&p,src).unwrap();
             assert!(out.contains(expected),"{out}");
             assert!(!p.exists());
         }

@@ -80,6 +80,8 @@ impl App {
         let Some(od) = self.docs.get(self.active) else { return };
         let Some(path) = od.doc.path.clone() else { return };
         let Some(lang) = lsp::language_id(&path) else { return };
+        // Settings › Editor › General › Limits.
+        if od.doc.rope.len_bytes() > crate::state::options().editor.max_code_insight_file_size_mb as usize * 1024 * 1024 { return }
         if !self.ide.lsp.contains_key(lang) && !self.ide.lsp_failed.contains(lang) {
             let Ok(spec) = lsp::find_server(lang, &project) else {
                 self.ide.lsp_failed.insert(lang);
@@ -210,6 +212,7 @@ impl App {
         self.rename_follow();
         self.snippet_follow();
         self.lsp_sync();
+        self.imports_later();
     }
 
     /// Typed-character hook: refilter or trigger completion.
@@ -219,9 +222,12 @@ impl App {
             return;
         }
         self.snippet_follow();
+        self.imports_later();
         // Parameter Info opens on `(` and follows `,` / `)` while it is up, like IDEA's auto popup.
         if ch == '(' && crate::state::options().editor.completion.parameter_info || self.ide.signature.is_some() && matches!(ch, ',' | ')' | '(') {
-            self.parameter_info(Some(ch));
+            // Opened by typing it waits; once open it follows at once.
+            if self.ide.signature.is_some() || cfg!(test) { self.parameter_info(Some(ch)); }
+            else { self.later(super::later::PARAMETERS, crate::state::options().editor.completion.parameter_info_delay); }
         }
         if !crate::state::options().editor.completion.auto_popup && self.ide.comp.is_none() {
             self.lsp_sync();
@@ -267,10 +273,11 @@ impl App {
             }
             let line = line.min(od.doc.line_count().saturating_sub(1));
             let p = od.doc.pos(line, col);
+            od.doc.reveal(p);
             od.doc.caret = p;
             od.doc.anchor = p;
             od.doc.extra.clear();
-            od.doc.scroll_line = (line as f32 - 10.0).max(0.0);
+            od.doc.scroll_line = (od.doc.line_to_row(line) as f32 - 10.0).max(0.0);
             if let Some(point) = origin && (point.path != path || point.pos != p) {
                 self.nav.push(point);
             }
@@ -328,6 +335,7 @@ impl App {
                         }
                     } else {self.flash("No definition found");}
                 }
+                lsp::Event::Step { id, edits } => self.step_edits(id, edits),
                 lsp::Event::Edits { label, files } => self.apply_file_edits(&label, files),
                 lsp::Event::CodeActions(items) => self.actions_answer(items),
                 lsp::Event::Count { path, version, line, n } => super::code_vision::answer(&path, version, line, n),

@@ -9,8 +9,6 @@ use super::gfx::{Font, R};
 use crate::model::lsp::{self, CodeAction, Diag};
 
 pub const TIMER_HOVER: usize = 3;
-#[cfg_attr(test, allow(dead_code))]
-const DELAY_MS: u32 = 450;
 
 #[derive(Clone, Debug)]
 pub struct MouseHover {
@@ -176,7 +174,7 @@ impl App {
     fn hover_timer(&self) {
         #[cfg(not(test))]
         unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, DELAY_MS, None);
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), TIMER_HOVER, crate::state::options().editor.code_editing.quick_doc_delay.max(1), None);
         }
     }
 
@@ -242,7 +240,7 @@ impl App {
         let Some(od) = self.docs.iter().find(|d| d.doc.path.as_ref() == Some(&path)) else { return };
         let rope = od.doc.rope.clone();
         if let Some(l) = self.ide.lsp.get_mut(lang) {
-            l.hover(&path, &rope, pos);
+            if crate::state::options().editor.code_editing.quick_doc_on_hover { l.hover(&path, &rope, pos); }
             l.hover_actions(&path, pos, &diags);
         }
     }

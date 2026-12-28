@@ -62,11 +62,12 @@ impl App {
         let text = d.line_text(line);
         let text=if wrap{text.chars().skip(start).take(end-start).collect::<String>()}else{text};
         let layout = self.gfx.layout(&wide(&text), super::gfx::Font::Code, line_h)?;
+        let cols = ((body.r() - self.text_x - 14.) / self.gfx.char_w) as usize;
         let mut trailing = windows::core::BOOL(0);
         let mut inside = windows::core::BOOL(0);
         let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
         unsafe {
-            let _ = layout.HitTestPoint(x - self.text_x + if wrap{0.}else{d.scroll_x}, line_h / 2.0, &mut trailing, &mut inside, &mut m);
+            let _ = layout.HitTestPoint(x - self.text_x + if wrap{if start>0{-(super::actions::gaps::wrap_indent(&d.line_text(line),cols) as f32)*self.gfx.char_w}else{0.}}else{d.scroll_x}, line_h / 2.0, &mut trailing, &mut inside, &mut m);
         }
         let pos16 = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
         let mut col = 0;
@@ -90,14 +91,28 @@ impl App {
         let text_x = self.text_x;
         let Some(od) = self.doc_mut() else { return };
         let d = &mut od.doc;
+        d.reveal(d.caret);
         let (line, col) = d.line_col(d.caret);
         let view = (body.h / line_h).max(1.0);
         let l = d.line_to_row(line) as f32;
+        let center = crate::state::options().editor.general.caret_scroll == "center" && (l < d.scroll_line || l + 1.0 > d.scroll_line + view);
+        if center { d.scroll_line = (l - view / 2.0 + 0.5).max(0.0); }
         // Coming from below, a declaration shows with the row above it.
         if l < d.scroll_line {
             d.scroll_line = l - d.lens_above(line) as u8 as f32;
         } else if l + 1.0 > d.scroll_line + view {
             d.scroll_line = l + 1.0 - view;
+        }
+        if d.path.as_deref().is_some_and(super::actions::gaps::soft_wrap) {
+            // Wrapped rows above the caret take room too.
+            let cols = ((body.r() - text_x - 14.) / char_w) as usize;
+            let rows: Vec<usize> = (d.scroll_line.max(0.) as usize..=l as usize).map(|r| super::actions::gaps::wrap_segments(&d.line_text(d.row_to_line(r)), cols).len()).collect();
+            let mut sum: usize = rows.iter().sum();
+            for n in &rows[..rows.len() - 1] {
+                if sum as f32 <= view { break; }
+                sum -= n;
+                d.scroll_line = d.scroll_line.floor() + 1.0;
+            }
         }
         // Horizontal: approximate with the monospace cell (exact for ASCII).
         let text = d.line_text(line);
@@ -143,6 +158,16 @@ impl App {
                 }
                 if y < self.editor_rect.y || y > self.editor_rect.b() {
                     self.ensure_caret_visible();
+                }
+                return true;
+            }
+            Drag::Text { x0, y0, to } => {
+                if to.is_some() || (x - x0).hypot(y - y0) > 4.0 {
+                    let area = self.editor_rect;
+                    let to = self.pos_at(x.clamp(self.text_x, area.r().max(self.text_x)), y.clamp(area.y, (area.b() - 1.0).max(area.y))).or(to);
+                    self.drag = Drag::Text { x0, y0, to };
+                    if y < area.y { if let Some(d) = self.doc_mut() { d.doc.scroll_line = (d.doc.scroll_line - 1.0).max(0.0); } }
+                    else if y > area.b() { if let Some(d) = self.doc_mut() { d.doc.scroll_line += 1.0; } }
                 }
                 return true;
             }
@@ -216,12 +241,11 @@ impl App {
             }
             Drag::VThumb { y0, s0 } => {
                 let body = self.editor_rect;
-                let lines = self.doc().map(|d| d.doc.row_count()).unwrap_or(1) as f32;
                 let view = body.h / self.gfx.line_h;
-                let content = lines + view - 1.0;
-                let per_px = content / body.h;
+                let max = self.doc().map_or(0.0, |d| super::decor::scroll_max(&d.doc, view));
+                let per_px = (max + view) / body.h;
                 if let Some(od) = self.doc_mut() {
-                    od.doc.scroll_line = (s0 + (y - y0) * per_px).clamp(0.0, (lines - 1.0).max(0.0));
+                    od.doc.scroll_line = (s0 + (y - y0) * per_px).clamp(0.0, max);
                 }
                 return true;
             }
@@ -330,7 +354,7 @@ impl App {
                 self.select_tree_row(i, extend);
                 if extend { return Command::Repaint; }
                 let row_depth = self.rows[i].depth;
-                let chevron_x = self.layout().left.map(|r| r.x + 12.0 + row_depth as f32 * 18.0).unwrap_or(0.0);
+                let chevron_x = self.layout().left.map(|r| r.x + 12.0 + row_depth as f32 * super::shell::tree_step()).unwrap_or(0.0);
                 let on_chevron = x >= chevron_x && x < chevron_x + 16.0;
                 if on_chevron && self.rows[i].nested{self.set_expanded(i,!self.rows[i].expanded);}
                 else if on_chevron && self.rows[i].is_dir {
@@ -338,7 +362,8 @@ impl App {
                 } else {
                     use crate::model::tree;
                     let single = tree::options() & if self.rows[i].is_dir { tree::CLICK_EXPAND } else { tree::CLICK_OPEN } != 0;
-                    if clicks == if single { 1 } else { 2 } { self.toggle_row(i); }
+                    let look = !self.rows[i].is_dir && crate::state::options().editor.tabs.preview_tab;
+                    if clicks == if single && !look { 1 } else { 2 } { self.toggle_row(i); }
                     else if clicks == 1 { self.drag = Drag::TreeMove { x0: x, y0: y }; }
                 }
             }
@@ -395,6 +420,10 @@ impl App {
                 self.ide.comp = None;
                 self.ide.hover = None;
                 if clicks==1 && mods().alt && mods().shift && let Some(p)=self.pos_at(x,y) && let Some(od)=self.doc_mut(){od.doc.toggle_caret(p);return Command::Repaint;}
+                if clicks == 1 && !mods().shift && !mods().alt && !super::actions::gaps::column_mode() && self.pos_at(x, y).is_some_and(|p| self.text_grab(p)) {
+                    self.drag = Drag::Text { x0: x, y0: y, to: None };
+                    return Command::Repaint;
+                }
                 if let Some(od)=self.doc_mut(){od.doc.collapse_carets(); od.doc.whole_words=false;}
                 if clicks == 1 && mods().ctrl && let Some(p) = self.pos_at(x, y) {
                     if let Some(od) = self.doc_mut() {
@@ -427,6 +456,8 @@ impl App {
                     self.caret_on = true;
                 }
             }
+            Some(Hit::Crumb(i)) => super::decor::click_crumb(self, i),
+            Some(Hit::Unfold(line)) => if let Some(d) = self.doc_mut() { d.doc.toggle_fold(line) },
             Some(Hit::ConsoleVScroll) => {
                 let (top, height, _) = self.console_thumb;
                 let inside = (top..=top + height).contains(&y);
@@ -476,6 +507,7 @@ impl App {
             Some(Hit::SearchTab(i))=>{if let Some(p)=&mut self.popup{p.tab=i;}self.filter_popup();}
             Some(Hit::Tab(i)) => {
                 self.active = i;
+                if clicks == 2 { self.keep_tab(i); }
                 self.focus = if self.agent_page().is_some_and(|p| !super::panels::database::is_page(&p)) { Focus::Panel(Tool::Agents) } else { Focus::Editor };
                 self.refresh_title();
             }
@@ -507,23 +539,32 @@ impl App {
             self.on_mouse_move(x, y);
         }
         let was = self.pressed.take();
+        let clicked = matches!(self.drag, Drag::TreeMove { .. });
+        if let Drag::Text { to, .. } = self.drag {
+            self.drag = Drag::None;
+            if let Some(p) = to.or_else(|| self.pos_at(x, y)) { self.text_drop(p, to.is_some(), mods().ctrl); }
+            if to.is_none() && mods().ctrl { self.goto_definition(); }
+            return Command::Repaint;
+        }
         if let Drag::Panel(t) = self.drag { self.with_panel(t, |p, app| p.release(app, x, y)); }
         self.drag = Drag::None;
         let h = self.hit_at(x, y);
-        if let Some(Hit::Tab(i))=was && (x<0.||y<0.||x>=self.width||y>=self.height)
+        let tab_drag = mods().alt || !crate::state::options().appearance.dnd_with_alt_only;
+        if let Some(Hit::Tab(i))=was && tab_drag && (x<0.||y<0.||x>=self.width||y>=self.height)
             && let Some(d)=self.docs.get(i) && let Some(path)=d.doc.path.as_ref(){
             if d.doc.dirty(){self.flash("Save changes before moving to a new window");}
             else if let Err(e)=super::open_workbench(path.clone(), self.project.clone()){self.flash(e.to_string())}
             else{self.close_tab(i)}
             return Command::Repaint
         }
-        if let (Some(Hit::Tab(i)),Some(Hit::Tab(j)))=(was,h) && i!=j && i<self.docs.len() && j<self.docs.len(){
+        if let (Some(Hit::Tab(i)),Some(Hit::Tab(j)))=(was,h) && tab_drag && i!=j && i<self.docs.len() && j<self.docs.len(){
             if self.split.is_some(){self.docs[i].secondary=self.docs[j].secondary;}let doc=self.docs.remove(i);self.docs.insert(j,doc);self.active=j;
         }
         if was != h {
             return Command::Repaint;
         }
         match h {
+            Some(Hit::TreeRow(i)) if clicked => self.tree_look(i),
             Some(Hit::DebugConsole(value))=>{self.debug_console=value;self.console_follow=true;}
             Some(Hit::RunPage(i))=>self.run_page=i,
             Some(Hit::Test(id))=>self.test_release(id),
@@ -763,11 +804,15 @@ impl App {
             let shift = mods().shift;
             let char_w = self.gfx.char_w;
             let idx=self.hits.iter().find_map(|(r,h)|match h{Hit::OtherPane(i) if r.contains(x,y)=>Some(*i),_=>None}).unwrap_or(self.active);
+            if mods().ctrl && !horizontal && crate::state::options().editor.general.wheel_zoom {
+                return self.wheel_zoom(-lines);
+            }
+            let view = self.editor_rect.h / self.gfx.line_h;
             if let Some(od) = self.docs.get_mut(idx) {
                 if horizontal || shift {
                     od.doc.scroll_x = (od.doc.scroll_x + lines * char_w * 3.0 * if horizontal { -1.0 } else { 1.0 }).max(0.0);
                 } else {
-                    let max = (od.doc.row_count() as f32 - 1.0).max(0.0);
+                    let max = super::decor::scroll_max(&od.doc, view);
                     od.doc.scroll_line = (od.doc.scroll_line + lines).clamp(0.0, max);
                 }
             }
@@ -797,6 +842,7 @@ impl App {
     /// Shows a tool window (adding it to its stripe) and focuses it.
     pub fn show_tool(&mut self, t: Tool) {
         self.menu_history.last_tool=Some(t);
+        self.tool_sizes(t.anchor(), Some(t));
         if t==Tool::Terminal && crate::state::options().files.auto_save && self.docs.iter().any(|d|d.doc.dirty()) {self.save_all();}
         if !t.default_on_stripe() && !self.stripe_extra.contains(&t) {
             self.stripe_extra.push(t);
@@ -820,6 +866,7 @@ impl App {
 
     pub fn hide_tool(&mut self, t: Tool) {
         if *self.slot(t.anchor()) == Some(t) {
+            self.tool_sizes(t.anchor(), None);
             *self.slot(t.anchor()) = None;
         }
         if matches!(self.focus, Focus::Panel(_) | Focus::Console | Focus::Tree) {
@@ -980,7 +1027,7 @@ impl App {
                 "Project Structure"=>return (Command::Action(Action::ProjectStructure),true),
                 "Open File"=>return (Command::OpenFile,true),
                 "Open Project"=>return (Command::OpenProject,true),
-                label=>if let Some(t)=Tool::ALL.iter().find(|t|t.title()==label.trim_end_matches(" tool window")){self.toggle_tool(*t)},
+                label=>if let Some(t)=Tool::ALL.iter().find(|t|t.title()==label.trim_end_matches(" tool window")){self.tool_shortcut(*t)},
             }
             return (Command::Repaint,true)
             }
@@ -993,23 +1040,23 @@ impl App {
             (true, false, true, VK_S) => return (Command::Action(Action::Settings(None)), true),
             (true, true, true, VK_S) => return (Command::Action(Action::ProjectStructure), true),
             (false, false, true, VK_2) => {
-                self.toggle_tool(Tool::Bookmarks);
+                self.tool_shortcut(Tool::Bookmarks);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_3) => {
-                self.toggle_tool(Tool::Find);
+                self.tool_shortcut(Tool::Find);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_7) => {
-                self.toggle_tool(Tool::Structure);
+                self.tool_shortcut(Tool::Structure);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_8) => {
-                self.toggle_tool(Tool::Services);
+                self.tool_shortcut(Tool::Services);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_0) => {
-                self.toggle_tool(Tool::Commit);
+                self.tool_shortcut(Tool::Commit);
                 return (Command::Repaint, true);
             }
             (true, true, false, VK_O) => return (Command::OpenProject, true),
@@ -1081,15 +1128,15 @@ impl App {
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_5) => {
-                self.toggle_tool(Tool::Debug);
+                self.tool_shortcut(Tool::Debug);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_6) => {
-                self.toggle_tool(Tool::Problems);
+                self.tool_shortcut(Tool::Problems);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_9) => {
-                self.toggle_tool(Tool::Git);
+                self.tool_shortcut(Tool::Git);
                 return (Command::Repaint, true);
             }
             (true, false, false, VK_K) => {
@@ -1141,15 +1188,15 @@ impl App {
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_1) => {
-                self.toggle_tool(Tool::Project);
+                self.tool_shortcut(Tool::Project);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_4) => {
-                self.toggle_tool(Tool::Run);
+                self.tool_shortcut(Tool::Run);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_F12) => {
-                self.toggle_tool(Tool::Terminal);
+                self.tool_shortcut(Tool::Terminal);
                 return (Command::Repaint, true);
             }
             (false, false, true, VK_F1) => {
@@ -1325,17 +1372,29 @@ impl App {
     pub(super) fn key_editor(&mut self, key: VIRTUAL_KEY, m: &Mods) -> bool {
         self.macros.key(key,m);
         if let Some(used) = self.editing_key(key, m) { return used }
-        let hwnd = self.hwnd;
+        let ctrl_only = m.ctrl && !m.alt && !m.shift;
+        match key {
+            VK_C | VK_INSERT if ctrl_only => { self.clip_copy(false); self.ensure_caret_visible(); return true }
+            VK_X if ctrl_only => { self.clip_copy(true); self.ensure_caret_visible(); return true }
+            VK_DELETE if m.shift && !m.ctrl && !m.alt => { self.clip_copy(true); self.ensure_caret_visible(); return true }
+            VK_V if ctrl_only => { self.clip_paste(false); return true }
+            VK_INSERT if m.shift && !m.ctrl && !m.alt => { self.clip_paste(false); return true }
+            _ => {}
+        }
+        let lang = self.doc().map(|d| d.lang.0.to_string()).unwrap_or_default();
+        let tags = !m.ctrl && crate::state::options().editor.smart_keys.simultaneous_tag_editing;
         let page = (self.editor_rect.h / self.gfx.line_h).max(1.0) as isize;
         let Some(od) = self.docs.get_mut(self.active) else { return false };
         let d = &mut od.doc;
         let (c, s, a) = (m.ctrl, m.shift, m.alt);
+        let humps = crate::state::options().editor.smart_keys.camel_humps;
         match key {
             VK_SUBTRACT | VK_OEM_MINUS if c => { d.refresh_regions(); if s {d.collapse_all()}else{d.collapse_at_caret()} }
             VK_ADD | VK_OEM_PLUS if c => {if s {d.expand_all()}else{d.expand_at_caret()}}
             VK_J if a && c && s => {d.select_all_occurrences();}
             VK_J if a && s => {d.unselect_occurrence();}
             VK_J if a => {d.add_next_occurrence();}
+            VK_LEFT | VK_RIGHT if c && humps => d.for_each_caret(|d,_| d.move_hump(key == VK_RIGHT, s)),
             VK_LEFT if c => d.for_each_caret(|d,_| d.move_word(false, s)),
             VK_RIGHT if c => d.for_each_caret(|d,_| d.move_word(true, s)),
             VK_LEFT => d.for_each_caret(|d,_| d.move_horizontal(-1, s)),
@@ -1360,16 +1419,12 @@ impl App {
             VK_END if c => d.doc_end(s),
             VK_HOME => d.for_each_caret(|d,_| d.home(s)),
             VK_END => d.for_each_caret(|d,_| d.end(s)),
+            VK_BACK | VK_DELETE if c && humps => d.for_each_caret(|d,_| d.delete_hump(key == VK_DELETE)),
             VK_BACK if c => d.for_each_caret(|d,_| d.delete_word_left()),
             VK_DELETE if c => d.for_each_caret(|d,_| d.delete_word_right()),
+            VK_BACK if tags && !s && d.edit_tags(&lang, |d,_| d.backspace()) => {}
+            VK_DELETE if tags && !s && d.edit_tags(&lang, |d,_| d.delete()) => {}
             VK_BACK => d.for_each_caret(|d,_| d.backspace()),
-            VK_DELETE if s => {
-                let t = d.selected_text();
-                if !t.is_empty() {
-                    sys::clipboard_set(hwnd, &t);
-                    d.insert("", EditKind::Other);
-                }
-            }
             VK_DELETE => d.for_each_caret(|d,_| d.delete()),
             VK_RETURN if s => {
                 d.end(false);
@@ -1379,34 +1434,6 @@ impl App {
             VK_TAB if s => d.unindent(),
             VK_TAB => d.indent_or_tab(),
             VK_A if c => d.select_all(),
-            VK_C | VK_INSERT if c => {
-                let t = if d.has_carets(){d.selections_text()}else if d.has_selection() {
-                    d.selected_text()
-                } else {
-                    let line = d.line_col(d.caret).0;
-                    format!("{}\n", d.line_text(line))
-                };
-                sys::clipboard_set(hwnd, &t);
-            }
-            VK_X if c && d.has_carets() => {
-                sys::clipboard_set(hwnd,&d.selections_text());
-                d.for_each_caret(|d,_|if d.has_selection(){d.insert("",EditKind::Other)});
-            }
-            VK_X if c => {
-                if d.has_selection() {
-                    sys::clipboard_set(hwnd, &d.selected_text());
-                    d.insert("", EditKind::Other);
-                } else {
-                    let line = d.line_col(d.caret).0;
-                    sys::clipboard_set(hwnd, &format!("{}\n", d.line_text(line)));
-                    d.delete_line();
-                }
-            }
-            VK_V if c => {
-                if let Some(t) = sys::clipboard_get(hwnd) {
-                    d.paste_all(&t);
-                }
-            }
             VK_Z if c && s => d.redo(),
             VK_Z if c => d.undo(),
             VK_Y if c => d.delete_line(),
@@ -1448,11 +1475,6 @@ impl App {
                 return true;
             }
             _ => return false,
-        }
-        if c&&matches!(key,VK_C|VK_X)&&let Some(value)=sys::clipboard_get(hwnd)&&!value.is_empty()&&value.len()<=65536{
-            self.clip_history.retain(|s|s!=&value);
-            self.clip_history.push_front(value);
-            self.clip_history.truncate(20);
         }
         self.ensure_caret_visible();
         true
@@ -1509,6 +1531,7 @@ impl App {
             }
             Focus::Editor => {
                 if self.doc().is_none() { return false }
+                if self.completion_commit(ch) { return true }
                 self.type_text(ch);
                 self.macros.text(ch);self.mark_edit();
                 self.ensure_caret_visible();

@@ -168,6 +168,21 @@ fn import_line(lines: &[&str]) -> usize {
     at
 }
 
+/// Whether a problem says that a name is unknown.
+pub(super) fn unresolved(message: &str) -> bool {
+    let m = message.to_lowercase();
+    ["not defined", "undefined", "unresolved", "never defined", "used when not"].iter().any(|w| m.contains(w))
+}
+
+/// Adds the import statement `s` to a file.
+pub(super) fn import_edit(text: &str, s: &str) -> TextEdit {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let at = import_line(&lines);
+    // A blank line keeps an only import apart from the code.
+    let gap = if at >= lines.len() || lines[at].trim().is_empty() || import_at(&lines, at).is_some() { "" } else { "\n" };
+    TextEdit { start: (at as u32, 0), end: (at as u32, 0), text: format!("{s}\n{gap}") }
+}
+
 fn single(path: &Path, title: String, kind: &str, edit: TextEdit) -> CodeAction {
     CodeAction { title, kind: kind.into(), preferred: false, edits: vec![FileEdits { path: path.to_owned(), edits: vec![edit] }], command: None }
 }
@@ -192,13 +207,19 @@ impl App {
         let Some((a, b)) = crate::model::editor::search::word_at(&od.doc.rope, od.doc.caret) else { return Vec::new() };
         let name = od.doc.rope.slice(a..b).to_string();
         let (l, c) = lsp::to_lsp(&od.doc.rope, a);
-        let unresolved = self.ide.diags.get(&path).is_some_and(|v| {
-            v.iter().any(|d| d.line == l && d.col <= c && (d.end_line, d.end_col) > (l, c) && d.message.contains(&name) && ["not defined", "undefined", "unresolved", "never defined", "used when not"].iter().any(|w| d.message.to_lowercase().contains(w)))
+        let missing = self.ide.diags.get(&path).is_some_and(|v| {
+            v.iter().any(|d| d.line == l && d.col <= c && (d.end_line, d.end_col) > (l, c) && d.message.contains(&name) && unresolved(&d.message))
         });
-        if !unresolved || a > 0 && od.doc.rope.char(a - 1) == '.' {
+        if !missing || a > 0 && od.doc.rope.char(a - 1) == '.' {
             return Vec::new();
         }
-        let mut found = known_import(&name);
+        self.import_candidates(&name).into_iter().map(|s| single(&path, format!("Import '{s}'"), "quickfix", import_edit(&text, &s))).collect()
+    }
+
+    /// Import statements that would define `name` in the active Python file.
+    pub(super) fn import_candidates(&self, name: &str) -> Vec<String> {
+        let Some(od) = self.doc() else { return Vec::new() };
+        let mut found = known_import(name);
         // The way other open files import it.
         for other in self.docs.iter().filter(|d| d.lang.0 == "python" && d.doc.path != od.doc.path && d.doc.rope.len_bytes() < 512 * 1024) {
             for l in other.doc.rope.lines().take(80) {
@@ -216,15 +237,7 @@ impl App {
                 }
             }
         }
-        let at = import_line(&lines);
         found
-            .into_iter()
-            .map(|s| {
-                // Two blank lines keep an only import apart from the code.
-                let gap = if at >= lines.len() || lines[at].trim().is_empty() || import_at(&lines, at).is_some() { "" } else { "\n" };
-                single(&path, format!("Import '{s}'"), "quickfix", TextEdit { start: (at as u32, 0), end: (at as u32, 0), text: format!("{s}\n{gap}") })
-            })
-            .collect()
     }
 
     fn place(&self) -> Option<Place> {

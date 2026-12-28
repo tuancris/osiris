@@ -148,6 +148,11 @@ fn bitmap(w: usize, h: usize) -> CGContextRef {
     }
 }
 
+/// Settings › Editor › Font › Main font weight.
+fn code_weight() -> DWRITE_FONT_WEIGHT {
+    DWRITE_FONT_WEIGHT(crate::state::options().editor.font_weight.clamp(100, 900) as _)
+}
+
 impl Gfx {
     pub fn new(hwnd: HWND, dpi: f32) -> windows::core::Result<Self> {
         windows::mac::add_fonts(&BUNDLED_FONTS);
@@ -197,8 +202,8 @@ impl Gfx {
             self.formats.insert(Font::Ui18Bold, mk(&fam, ui + 5., DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
             self.formats.insert(Font::Ui15, mk(&fam, ui + 2.0, DWRITE_FONT_WEIGHT_NORMAL)?);
             let code_fam = self.code_family.clone();
-            self.formats.insert(Font::Code12, mk(&code_fam, self.code_size - 1.0, DWRITE_FONT_WEIGHT_NORMAL)?);
-            let code = IDWriteTextFormat::new(&code_fam, self.code_size, DWRITE_FONT_WEIGHT_NORMAL.0, false);
+            self.formats.insert(Font::Code12, mk(&code_fam, self.code_size - 1.0, code_weight())?);
+            let code = IDWriteTextFormat::new(&code_fam, self.code_size, code_weight().0, false);
             code.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             code.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             // One monospace cell, for tab stops and horizontal scrolling.

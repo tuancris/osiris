@@ -458,6 +458,62 @@ impl Document {
         self.folds.clear();
     }
 
+    /// The innermost region whose last line is `line`.
+    pub fn region_ending(&self, line: usize) -> Option<FoldRegion> {
+        self.regions.iter().filter(|r| r.end == line && r.start < line).next_back().copied()
+    }
+    pub fn region_ends(&self, line: usize) -> bool { self.region_ending(line).is_some() }
+
+    /// The comment at the top of the file, and its block of imports.
+    pub fn top_regions(&self) -> (Option<FoldRegion>, Option<FoldRegion>) {
+        let ext = self.path.as_deref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let n = self.rope.len_lines();
+        let line = |i: usize| self.line_text(i);
+        let mut at = 0;
+        while at < n && (line(at).trim().is_empty() || line(at).starts_with("#!") || line(at).starts_with("<?")) { at += 1; }
+        if at >= n { return (None, None); }
+        let first = line(at);
+        let mut after = at;
+        if let Some((_, end)) = [("/*", "*/"), ("<!--", "-->")].into_iter().find(|b| first.starts_with(b.0)) {
+            while after < n && !line(after).contains(end) { after += 1; }
+            after = (after + 1).min(n);
+        } else {
+            let mark = match ext.as_str() {
+                "py" | "pyi" | "sh" | "yml" | "yaml" | "toml" | "rb" => "#",
+                "sql" | "lua" => "--",
+                "md" | "txt" | "" => return (None, None),
+                _ => "//",
+            };
+            while after < n && line(after).starts_with(mark) { after += 1; }
+        }
+        let header = (after > at + 1).then_some(FoldRegion { start: at, end: after - 1, open_col: None });
+        let starts = |s: &str| match ext.as_str() {
+            "py" | "pyi" => s.starts_with("import ") || s.starts_with("from ") && s.contains(" import"),
+            "rs" => s.starts_with("use ") || s.starts_with("pub use "),
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "java" | "kt" | "go" | "scala" | "dart" | "swift" => s.starts_with("import ") || s.starts_with("import{"),
+            "cs" => s.starts_with("using "),
+            "c" | "h" | "cpp" | "hpp" | "cc" => s.starts_with("#include"),
+            "php" => s.starts_with("use "),
+            _ => false,
+        };
+        let Some(start) = (after..n.min(after + 400)).find(|&i| starts(&line(i))) else { return (header, None) };
+        let (mut end, mut i) = (start, start);
+        while i < n {
+            let s = line(i);
+            if starts(&s) {
+                // An import over several lines goes to its closing bracket.
+                if s.matches(['(', '{']).count() > s.matches([')', '}']).count() {
+                    while i + 1 < n && !line(i).trim_start().starts_with([')', '}']) { i += 1; }
+                }
+                end = i;
+            } else if !s.trim().is_empty() {
+                break;
+            }
+            i += 1;
+        }
+        (header, (end > start).then_some(FoldRegion { start, end, open_col: None }))
+    }
+
     /// Unfolds whatever hides `pos` (the caret moved into a fold by search, Go to Line…).
     pub fn reveal(&mut self, pos: usize) {
         let line = self.rope.char_to_line(pos.min(self.rope.len_chars()));
@@ -468,6 +524,11 @@ impl Document {
     pub fn refresh_regions(&mut self) {
         if self.regions_version != self.version {
             self.regions = compute_regions(&self.rope, indent_based(self.path.as_deref()));
+            let (header, imports) = self.top_regions();
+            for r in header.into_iter().chain(imports) {
+                let at = self.regions.partition_point(|x| x.start < r.start);
+                if self.regions.get(at).is_none_or(|x| x.start != r.start) { self.regions.insert(at, r); } else { self.regions[at] = r; }
+            }
             self.regions_version = self.version;
         }
     }

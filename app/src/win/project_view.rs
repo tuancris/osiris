@@ -334,11 +334,17 @@ impl App {
             }
             return true;
         }
-        let arrow = self.hit_rect(Hit::TreeRow(i)).x + 22.0 + row.depth as f32 * 18.0;
+        let arrow = self.hit_rect(Hit::TreeRow(i)).x + 22.0 + row.depth as f32 * crate::win::shell::tree_step();
         if m.shift || clicks != 1 || x < arrow || !self.tree_picked(i) || self.picked_paths().is_none() { return false }
         self.proj.press = Some(path);
         self.drag = Drag::TreeMove { x0: x, y0: y };
         true
+    }
+
+    /// A click on a file with the preview tab enabled: the file is shown, the tree keeps the keyboard.
+    pub fn tree_look(&mut self, i: usize) {
+        let Some(row) = self.rows.get(i).filter(|r| !r.is_dir && crate::state::options().editor.tabs.preview_tab) else { return };
+        if row.path.is_file() { let p = row.path.clone(); self.preview_file(&p); }
     }
 
     pub fn tree_release(&mut self) {
@@ -440,7 +446,7 @@ impl App {
             if is_dir && drop.as_ref() == Some(&path) {
                 self.gfx.stroke_round(row_r, 4.0, t.accent, 1.0);
             }
-            let x = r.x + 12.0 + depth as f32 * 18.0;
+            let x = r.x + 12.0 + depth as f32 * crate::win::shell::tree_step();
             let iy = y + (row_height - 16.0) / 2.0;
             if is_dir || nested {
                 self.gfx.icon(if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, iy, 16.0);

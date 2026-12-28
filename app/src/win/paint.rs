@@ -104,7 +104,7 @@ impl App {
     }
 
     pub fn layout(&self) -> Layout {
-        let sw = if self.stripes_visible() { STRIPE_W } else { GAP };
+        let sw = if self.stripes_visible() { super::shell::stripe_w() } else { GAP };
         let x0 = sw;
         let x1 = self.width - sw;
         let y0 = TITLE_H + EDGE + if self.top_navigation(){STATUS_H}else{0.};
@@ -129,7 +129,9 @@ impl App {
             right = Some(R::new(x1 - w, y0, w, y1 - y0));
             ex1 -= w + GAP;
         }
-        Layout { left, right, editor: R::new(ex, y0, ex1 - ex, y1 - y0), bottom }
+        let mut l = Layout { left, right, editor: R::new(ex, y0, ex1 - ex, y1 - y0), bottom };
+        super::shell::widescreen(&mut l);
+        l
     }
 
     pub fn hit(&mut self, r: R, h: Hit) {
@@ -171,6 +173,13 @@ impl App {
     }
 
     fn paint_frame(&mut self) {
+        let base = self.theme;
+        self.theme = super::shell::look(base);
+        self.paint_window();
+        self.theme = base;
+    }
+
+    fn paint_window(&mut self) {
         self.hits.clear();
         self.console_links.clear();
         self.web_links.clear();
@@ -185,7 +194,7 @@ impl App {
             self.hit(R::new(r.r(), r.y, GAP, r.h), Hit::SplitProject);
         }
         if let Some(r) = lay.right {
-            self.gfx.fill_round(r, RADIUS, self.theme.island);
+            self.gfx.fill_round(r, RADIUS, super::shell::tool_bg(&self.theme));
             let tool = self.right_tool.unwrap_or(Tool::Notifications);
             self.paint_tool(r, tool);
             self.hit(R::new(r.x - GAP, r.y, GAP, r.h), Hit::SplitRight);
@@ -429,26 +438,26 @@ impl App {
             // A separator after the Project/Commit group, as in the original.
             let prev = if i > 0 { Some(left[i - 1]) } else { None };
             if matches!(prev, Some(Tool::Project | Tool::Commit)) && !matches!(tool, Tool::Commit) {
-                self.gfx.fill(R::new(8.0, y - 5.0, 24.0, 1.0), self.theme.border_popup);
+                self.gfx.fill(R::new(8.0, y - 5.0, super::shell::stripe_w() - 16.0, 1.0), self.theme.border_popup);
                 y += 1.0;
             }
             self.stripe_button(5.0, y, *tool, tool.icon(), dark);
-            y += 40.0;
+            y += super::shell::step();
         }
-        let more = R::new(5.0, y, 30.0, 30.0);
+        let more = R::new(5.0, y, super::shell::stripe_w() - 10.0, 30.0);
         if self.is_hover(Hit::More) {
             self.gfx.fill_round(more, 6.0, self.theme.toolbar_hover);
         }
-        self.gfx.icon(icons::MORE_H, dark, 10.0, y + 5.0, 20.0);
+        self.gfx.icon(icons::MORE_H, dark, more.x + (more.w - 20.0) / 2.0, y + 5.0, 20.0);
         self.hit(more, Hit::More);
 
         let order = [Tool::Run, Tool::Terminal, Tool::Debug, Tool::Problems, Tool::Git];
         let mut bottom: Vec<Tool> = Tool::ALL.into_iter().filter(|t| t.anchor() == Anchor::Bottom && !order.contains(t) && self.on_stripe(*t)).collect();
         bottom.extend(order.into_iter().filter(|t| self.on_stripe(*t)));
-        let mut y = self.height - if self.status_visible() { STATUS_H } else { GAP } - 6.0 - 30.0;
+        let mut y = self.height - if self.status_visible() { STATUS_H } else { GAP } - 6.0 - super::shell::button_h();
         if let Some(active) = self.bottom_tool {
             if let Some(i) = bottom.iter().position(|t| *t == active) {
-                let slots = ((y - more.b() - 8.) / 40.).floor() as i32 + 1;
+                let slots = ((y - more.b() - 8.) / super::shell::step()).floor() as i32 + 1;
                 if bottom.len() - i > slots.max(0) as usize {
                     bottom.remove(i);
                     bottom.push(active);
@@ -458,18 +467,18 @@ impl App {
         for tool in bottom.into_iter().rev() {
             if y < more.b() + 8. { break; }
             self.stripe_button(5.0, y, tool, tool.icon(), dark);
-            y -= 40.0;
+            y -= super::shell::step();
         }
-        let rx = self.width - STRIPE_W + 5.0;
+        let rx = self.width - super::shell::stripe_w() + 5.0;
         let mut y = TITLE_H + 6.0;
         let right: Vec<Tool> = Tool::ALL.into_iter().filter(|t| t.anchor() == Anchor::Right && self.on_stripe(*t)).collect();
         for tool in right {
-            if y + 30. > self.height - STATUS_H { break; }
+            if y + super::shell::button_h() > self.height - STATUS_H { break; }
             self.stripe_button(rx, y, tool, tool.icon(), dark);
             if tool == Tool::Notifications && self.unread_notices() > 0 {
-                self.gfx.ellipse(rx + 24.0, y + 6.0, 4.0, self.theme.accent);
+                self.gfx.ellipse(rx + super::shell::stripe_w() / 2.0 + 4.0, y + 6.0, 4.0, self.theme.accent);
             }
-            y += 40.0;
+            y += super::shell::step();
         }
     }
 
@@ -481,14 +490,15 @@ impl App {
     }
 
     fn stripe_button(&mut self, x: f32, y: f32, tool: Tool, ic: icons::Icon, dark: bool) {
-        let r = R::new(x, y, 30.0, 30.0);
+        let r = R::new(x, y, super::shell::stripe_w() - 10.0, super::shell::button_h());
         let selected = self.left_tool == Some(tool) || self.bottom_tool == Some(tool) || self.right_tool == Some(tool);
         if selected {
             self.gfx.fill_round(r, 6.0, self.theme.stripe_selected);
         } else if self.is_hover(Hit::Stripe(tool)) {
             self.gfx.fill_round(r, 6.0, self.theme.toolbar_hover);
         }
-        self.gfx.icon(ic, dark, x + 5.0, y + 5.0, 20.0);
+        self.gfx.icon(ic, dark, x + (r.w - 20.0) / 2.0, y + 5.0, 20.0);
+        self.paint_stripe_extras(r, tool);
         self.hit(r, Hit::Stripe(tool));
     }
 
@@ -496,7 +506,7 @@ impl App {
 
     fn paint_left_panel(&mut self, r: R) {
         let t = self.theme;
-        self.gfx.fill_round(r, RADIUS, t.island);
+        self.gfx.fill_round(r, RADIUS, super::shell::tool_bg(&t));
         let tool = self.left_tool.unwrap_or(Tool::Project);
         if tool != Tool::Project {
             self.paint_tool(r, tool);
@@ -571,12 +581,12 @@ impl App {
             if panes.iter().any(|(r,_,_)|r.w<145.||r.h<95.){panes.clear();}
         }
         let mut body=r;
-        if panes.is_empty(){self.paint_tabs(R::new(r.x,r.y,r.w,TABS_H),None);}
+        if panes.is_empty(){body=self.paint_tabs(r,None);}
         for (rect,g,i) in panes{
             self.gfx.clip(rect);
-            self.paint_tabs(R::new(rect.x,rect.y,rect.w,TABS_H),Some(g));
-            if i==self.active{body=rect;}else{
-                let second=R::new(rect.x,rect.y+TABS_H+1.,rect.w,rect.h-TABS_H-1.-RADIUS/2.);
+            let mut second=self.paint_tabs(rect,Some(g));
+            if i==self.active{body=second;}else{
+                second.h-=RADIUS/2.;
                 self.other_rect=second;
                 let start=self.hits.len();
                 let old=std::mem::replace(&mut self.active,i);
@@ -590,7 +600,7 @@ impl App {
             }
             self.gfx.unclip();
         }
-        body.y+=TABS_H+1.;body.h-=TABS_H+1.+RADIUS/2.;
+        body.h-=RADIUS/2.;
         if let Some(page) = self.agent_page().filter(|p| super::panels::database::is_page(p)) {
             super::panels::database::paint_page(self, &page, body);
             return;
@@ -615,6 +625,8 @@ impl App {
             body.y += h + 1.0;
             body.h -= h + 1.0;
         }
+        let body = super::decor::crumbs(self, body);
+        let body = super::decor::centered(self, body);
         self.editor_rect = body;
         self.paint_text(body,false);
     }
@@ -671,88 +683,6 @@ impl App {
         }
     }
 
-    fn paint_tabs(&mut self, strip: R,group:Option<u64>) {
-        let t = self.theme;
-        let buttons = group.is_none_or(|g| self.doc().is_some_and(|d| d.secondary == g)) && strip.w > 200.0 && self.docs.get(self.active).is_some_and(|d| d.page.is_none());
-        let full = strip;
-        let strip = R::new(strip.x, strip.y, strip.w - if buttons { super::chrome::TAB_BUTTONS + super::viewers::tab_buttons_w(self) } else { 0.0 }, strip.h);
-        let hits = self.hits.len();
-        let mut shown = None;
-        let mut x = strip.x + 4.0 - self.tab_scroll;
-        self.gfx.clip(R::new(strip.x + 1.0, strip.y, strip.w - 2.0, strip.h));
-        for i in 0..self.docs.len() {
-            if group.is_some_and(|g|self.docs[i].secondary!=g){continue}
-            let tabs = &crate::state::options().editor.tabs;
-            let original = self.docs[i].tab_title(self);
-            let mut title = original.clone();
-            if let Some(path) = &self.docs[i].doc.path {
-                if !tabs.show_extension && let Some(stem)=path.file_stem(){title=stem.to_string_lossy().into_owned();}
-                if tabs.show_directory_for_non_unique && self.docs.iter().enumerate().any(|(j,d)|j!=i && d.doc.path.as_ref().is_some_and(|p| p.file_name()==path.file_name()))
-                    && let Some(parent)=path.parent().and_then(|p|p.file_name()) {
-                    title.push_str(&format!(" ({})",parent.to_string_lossy()));
-                }
-            }
-            let dirty = self.docs[i].doc.dirty();
-            if dirty && tabs.mark_modified {title.insert(0,'*');}
-            let left_close = tabs.show_close_button && tabs.close_button_position=="left";
-            let inset = if left_close {18.} else {0.};
-            let icon_w = if tabs.show_file_icon {20.} else {0.};
-            let tw = self.gfx.measure(&title, Font::Ui13);
-            let w = 8.0 + icon_w + tw + 18.0;
-            let tr = R::new(x, strip.y + 6.0, w, 28.0);
-            if i == self.active { shown = Some((tr.x, tr.r())); }
-            let selected = i == self.active || group.is_some_and(|g|self.selected_tabs.get(&g)==self.docs[i].doc.path.as_ref());
-            if selected {
-                let focused = (self.focus == Focus::Editor || self.docs[i].page.as_deref().is_some_and(|p| self.focus == Focus::Panel(if super::panels::database::is_page(p) { Tool::DatabaseOutput } else { Tool::Agents }))) && self.active_window;
-                let (bg, edge) = match (focused, t.dark) {
-                    (true, false) => (t.tab_selected, 0xa7c5ffff),
-                    (true, true) => (t.tab_selected, 0x2e4d89ff),
-                    (false, false) => (t.tab_selected_inactive, 0xd1d3d9ff),
-                    (false, true) => (t.tab_selected_inactive, 0x393b40ff),
-                };
-                self.gfx.fill_round(tr, 6.0, bg);
-                self.gfx.stroke_round(tr, 6.0, edge, 1.0);
-            } else if self.is_hover(Hit::Tab(i)) || self.is_hover(Hit::TabClose(i)) {
-                self.gfx.fill_round(tr, 6.0, t.toolbar_hover);
-            }
-            if let Some(color)=self.docs[i].doc.path.as_deref().and_then(|p|self.tree_tint(p)){
-                self.gfx.fill_round(tr,6.,color);
-            }
-            if self.docs[i].pinned {self.gfx.ellipse(tr.x+4.,tr.y+5.,2.5,t.accent);}
-            let ic = match &self.docs[i].page {
-                Some(p) if super::whatsnew::is_page(p) => icons::INFO,
-                Some(p) if super::panels::database::is_page(p) => super::panels::database::page_icon(),
-                Some(p) => super::agents::tab_icon(p),
-                None => self.docs[i].doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),
-            };
-            // As in the project tree: modified, new and conflicting files have their colour.
-            let name_color = self.docs[i].doc.path.as_ref().and_then(|p| self.git_colors.get(p)).copied().unwrap_or(t.fg_strong);
-            if tabs.show_file_icon {self.gfx.icon(ic, t.dark, x + 8.0 + inset, tr.y + 7.0, 14.0);}
-            self.gfx.text(&title, R::new(x + 8.0 + icon_w + inset, tr.y, tw + 2.0, 28.0), Font::Ui13, name_color, Align::Left);
-            let close = R::new(if left_close {x+4.} else {tr.r()-20.}, tr.y + 6.0, 16.0, 16.0);
-            let show_close = selected || self.is_hover(Hit::Tab(i)) || self.is_hover(Hit::TabClose(i));
-            if tabs.show_close_button && show_close {
-                if self.is_hover(Hit::TabClose(i)) {
-                    self.gfx.fill_round(close, 4.0, t.toolbar_hover);
-                }
-                self.gfx.icon(icons::CLOSE, t.dark, close.x + 2.5, close.y + 2.5, 11.0);
-            } else if dirty {
-                self.gfx.ellipse(close.x + 8.0, close.y + 8.0, 3.0, t.fg_muted);
-            }
-            let left=tr.x.max(strip.x);let right=tr.r().min(strip.r());
-            if right>left{self.hit(R::new(left,tr.y,right-left,tr.h),Hit::Tab(i));}
-            if tabs.show_close_button && close.x>=strip.x && close.r()<=strip.r(){self.hit(close,Hit::TabClose(i));}
-            x += w + 4.0;
-        }
-        self.gfx.unclip();
-        if buttons && self.reveal_tab(strip, shown, x) {
-            self.hits.truncate(hits);
-            self.gfx.fill(R::new(full.x + RADIUS, full.y + 2.0, full.w - 2.0 * RADIUS, full.h - 2.0), t.island);
-            return self.paint_tabs(full, group);
-        }
-        if buttons { self.paint_tab_buttons(full); }
-    }
-
     pub fn gutter_width(&self) -> f32 {
         let lines = self.doc().map(|d| d.doc.line_count()).unwrap_or(1);
         let digits = lines.to_string().len().max(2) as f32;
@@ -779,6 +709,7 @@ impl App {
             let tab = crate::state::options().editor.tab_size.clamp(1,16) as usize;
             let width = if d_path_wrap(d.path.as_deref()) { 0. }
                 else { (d.longest_line_cells(tab)+1) as f32 * self.gfx.char_w };
+            d.scroll_line = d.scroll_line.clamp(0., super::decor::scroll_max(d, body.h / line_h));
             let max = (width-viewport).max(0.);
             d.scroll_x = d.scroll_x.clamp(0.,max);
             if max > 0. && viewport > 32. && body.h > 24. {
@@ -799,7 +730,7 @@ impl App {
         let d = &od.doc;
         let lines = d.row_count();
         let view_lines = body.h / line_h;
-        let max_scroll = (lines as f32 - 1.0).max(0.0);
+        let max_scroll = super::decor::scroll_max(d, view_lines);
         let scroll = d.scroll_line.clamp(0.0, max_scroll);
         let first = scroll.floor() as usize;
         let y_off = (scroll - first as f32) * line_h;
@@ -836,16 +767,19 @@ impl App {
         let docs=d_path.filter(|p|gaps::rendered_docs(p)).map(|_|gaps::doc_comment_lines(d));
         /// A Code Vision row, above its line.
         const LENS: usize = usize::MAX;
+        let opt = crate::state::options();
+        let split_above = super::decor::separators(self, &opt);
+        let colored = super::decor::brackets(od, &opt);
         let mut vision = Vec::new();
         let mut rows=Vec::new();
+        let wrap_cols=((body.x+body.w-text_x-14.)/self.gfx.char_w) as usize;
         let count=view_lines.ceil() as usize+1;
         for row in first..lines.min(first+count){
             let (line,lens)=d.row_at(row);
             if lens{
                 rows.push((line,LENS,0));
             }else if wrap{
-                let cols=((body.x+body.w-text_x-14.)/self.gfx.char_w) as usize;
-                rows.extend(gaps::wrap_segments(&d.line_text(line),cols).into_iter().map(|(b,e)|(line,b,e)));
+                rows.extend(gaps::wrap_segments(&d.line_text(line),wrap_cols).into_iter().map(|(b,e)|(line,b,e)));
             }else{rows.push((line,0,usize::MAX));}
             if rows.len()>=count{break}
         }
@@ -869,6 +803,10 @@ impl App {
             if wrap{text=text.chars().skip(offset).take(end-offset).collect();}
 
             let w16 = wide(&text);
+            if offset == 0 && line > 0 && split_above.as_ref().is_some_and(|f| f(line)) {
+                let lens = if d.lens_above(line) { line_h } else { 0. };
+                self.gfx.fill(R::new(text_x, y - lens, body.r() - text_x, 1.), t.border);
+            }
             if line == caret_line && !d.has_selection() {
                 self.gfx.fill(R::new(body.x, y, body.w, line_h), t.current_line);
             }
@@ -886,11 +824,11 @@ impl App {
                 let size = (line_h * 0.6).round();
                 self.paint_breakpoint(look, body.x + num_w - 4.0 - size / 2.0, y + line_h / 2.0, size);
             }
-            if marks.is_some_and(|s| s.contains(&line)) {
+            if marks.is_some_and(|s| s.contains(&line)) && super::shell::gutter_icon("bookmarks") {
                 self.gfx.icon(BOOKMARK, t.dark, body.x + num_w + 3.0, y + (line_h - 14.0) / 2.0, 14.0);
             }
             // Line number, right-aligned in the number column.
-            let bp = marks.is_some_and(|s| s.contains(&line));
+            let bp = marks.is_some_and(|s| s.contains(&line)) && super::shell::gutter_icon("bookmarks");
             if offset == 0 { self.paint_gutter_marks(d, line, body.x + gutter, y, bp, gutter_hover); }
             if let Some(b)=od.blame.as_ref().filter(|b|b.shown && offset==0){
                 super::vcs::blame::paint_row(self,b,line,body.x,y,hot_commit.as_deref());
@@ -900,8 +838,8 @@ impl App {
                 let x = body.x + gutter - super::chrome::FOLD - super::chrome::BAR;
                 match kind {
                     DELETED => self.gfx.fill(R::new(x - 2.0, y - 1.0, 7.0, 2.0), if t.dark { 0x868a91ff } else { 0x9fa2a8ff }),
-                    ADDED => self.gfx.fill(R::new(x, y, 3.0, line_h), if t.dark { 0x549159ff } else { 0x5fb865ff }),
-                    _ => self.gfx.fill(R::new(x, y, 3.0, line_h), if t.dark { 0x375fadff } else { 0x6c9bffff }),
+                    ADDED => self.gfx.fill(R::new(x, y, 3.0, line_h), super::shell::gutter(t.dark).0),
+                    _ => self.gfx.fill(R::new(x, y, 3.0, line_h), super::shell::gutter(t.dark).1),
                 }
             }
             let num_color = if line == caret_line { t.line_number_current } else { t.line_number };
@@ -925,8 +863,13 @@ impl App {
                     }
                 }
             }
+            for &(c, level) in colored.as_ref().and_then(|b| b.get(line)).into_iter().flatten() {
+                if (c as usize) < offset || (c as usize) >= end { continue; }
+                let at = to16(c - offset as u32);
+                self.gfx.color_range(&layout, at, 1, level.map_or(t.danger, |l| super::decor::rainbow(t.dark, l as usize)));
+            }
             super::viewers::markdown::fonts(&od.hl, &layout, line, |c| to16(c.saturating_sub(offset as u32)));
-            let x0 = text_x - if wrap{0.}else{d.scroll_x};
+            let x0 = text_x + if wrap{if offset>0{gaps::wrap_indent(&d.line_text(line),wrap_cols) as f32*self.gfx.char_w}else{0.}}else{-d.scroll_x};
             let ls = d.rope.line_to_char(line)+offset;
             let le = ls + text.chars().count();
             // Usages of the identifier at the caret, then search matches.
@@ -993,7 +936,7 @@ impl App {
                 self.gfx.fill(R::new(x0 + xa, y + line_h - 2.0, w, 1.5), c);
             }
             self.gfx.clip(R::new(text_x - 2.0, body.y, body.r() - text_x + 2.0, body.h));
-            if e.show_whitespace || e.appearance.indent_guides {
+            if e.show_whitespace || e.appearance.indent_guides || e.appearance.rainbow_indent_guides_fill {
                 let lead = text.len() - text.trim_start_matches([' ', '\t']).len();
                 let end = text.trim_end_matches([' ', '\t']).len();
                 let tab = e.tab_size.clamp(1,16) as usize;
@@ -1002,13 +945,17 @@ impl App {
                 for (i,ch) in text.char_indices() {
                     if !e.show_whitespace && i >= lead { break; }
                     if ch == ' ' || ch == '\t' {
+                        if e.appearance.rainbow_indent_guides_fill && i < lead && col % tab == 0 {
+                            let color = super::decor::rainbow(t.dark, col / tab) & 0xffff_ff00 | 0x14;
+                            self.gfx.fill(R::new(x0 + hit_x(&layout, pos).0, y, tab as f32 * self.gfx.char_w, line_h), color);
+                        }
                         let guide = e.appearance.indent_guides && i < lead && col > 0 && col % tab == 0;
                         let mark = e.show_whitespace && if i >= end { e.appearance.whitespace_trailing }
                             else if i < lead { e.appearance.whitespace_leading } else { e.appearance.whitespace_inner };
                         if guide || mark {
                             let x = x0 + hit_x(&layout,pos).0;
                             if x > body.r() { break; }
-                            if guide { self.gfx.fill(R::new(x,y,1.,line_h),t.indent_guide); }
+                            if guide { self.gfx.fill(R::new(x,y,1.,line_h),if e.appearance.rainbow_indent_guides{super::decor::rainbow(t.dark,col/tab-1)&0xffff_ff00|0x90}else{t.indent_guide}); }
                             if mark && ch == ' ' { self.gfx.ellipse(x+self.gfx.char_w/2.,y+line_h/2.,1.,t.fg_muted); }
                             if mark && ch == '\t' { self.gfx.fill(R::new(x+1.,y+line_h/2.,self.gfx.char_w-2.,1.),t.fg_muted); }
                         }
@@ -1019,6 +966,14 @@ impl App {
             }
             self.gfx.draw_layout(&layout, x0, y, t.fg_editor);
             let mut tail = 0.;
+            if d.fold_at(line).is_some() && end >= d.line_text(line).chars().count() {
+                let x = x0 + hit_x(&layout, text.encode_utf16().count() as u32).0;
+                tail = super::decor::fold_mark(self, x, y);
+                vision.push((R::new(x + 4., y, tail - 8., line_h), Hit::Unfold(line)));
+            }
+            if let super::app::Drag::Text{to:Some(p),..} = self.drag && !secondary && (ls..=le).contains(&p) && end >= p - ls {
+                self.gfx.fill(R::new(x0 + hit_x(&layout, to16((p - ls) as u32)).0, y, 2., line_h), t.accent);
+            }
             // Inline debug values on the lines leading to the execution point.
             if let Some((_, ex, vals)) = &inline
                 && line <= *ex
@@ -1054,17 +1009,15 @@ impl App {
         gaps::set_wrap_rows(if wrap{rows}else{vec![]});
         if let Some((cx, cy)) = caret_xy
             && focused
-            && self.caret_on
             && cx >= text_x - 1.0
         {
-            let block = e.appearance.block_caret || super::vim::block_caret();
-            self.gfx.fill(R::new(cx.round(), cy + 2.0, if block {self.gfx.char_w} else {2.}, line_h - 4.0), if block {(t.caret & 0xffffff00)|110} else {t.caret});
+            super::caret::paint(self, cx, cy, e.appearance.block_caret || super::vim::block_caret());
         }
         // Gutter border.
         self.gfx.fill(R::new(body.x + gutter, body.y, 1.0, body.h), t.indent_guide);
         self.gfx.unclip();
         if !secondary {self.refactor.caret_xy = caret_xy; self.paint_code_popups(body, caret_xy);}
-        let content = (lines as f32 + view_lines - 1.0) * line_h;
+        let content = (max_scroll + view_lines) * line_h;
         let marks = vcs.clone();
         self.hit(body, Hit::EditorText);
         self.hit(R::new(body.x, body.y, gutter, body.h), Hit::Gutter);
@@ -1095,7 +1048,7 @@ impl App {
 
     fn paint_bottom(&mut self, r: R) {
         let t = self.theme;
-        self.gfx.fill_round(r, RADIUS, t.island);
+        self.gfx.fill_round(r, RADIUS, super::shell::tool_bg(&t));
         let tool = self.bottom_tool.unwrap_or(Tool::Run);
         match tool {
             Tool::Run => self.paint_run(r),
@@ -1478,7 +1431,7 @@ impl App {
         let lines: Vec<&str> = n.body.lines().take(4).collect();
         let w = 380.0f32.min(self.width - 80.0);
         let h = 34.0 + lines.len() as f32 * 18.0 + if n.actions.is_empty() { 10.0 } else { 30.0 };
-        let r = R::new(self.width - STRIPE_W - GAP - w - 8.0, self.height - STATUS_H - h - 12.0, w, h);
+        let r = R::new(self.width - super::shell::stripe_w() - GAP - w - 8.0, self.height - STATUS_H - h - 12.0, w, h);
         for k in 1..=4 {
             let s = k as f32 * 2.0;
             self.gfx.fill_round(R::new(r.x - s / 2.0, r.y - s / 4.0 + 2.0, r.w + s, r.h + s), 10.0 + s / 2.0, 0x00000012);

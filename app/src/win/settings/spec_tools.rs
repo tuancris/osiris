@@ -1874,32 +1874,6 @@ pub static PAGES: &[Page] = &[
         native: "python-interpreter",
     },
     Page {
-        id: "python.docstrings",
-        title: "Docstrings",
-        group: LANGUAGES,
-        order: 3,
-        keywords: &["docstrings", "docstring format", "restructuredtext", "epytext", "google", "numpy"],
-        project_scope: false,
-        default_project: false,
-        master: None,
-        sections: &[Section {
-            title: "",
-            opts: &[Select {
-                key: "editor.docstringFormat",
-                label: "Documentation string format:",
-                hint: "The \"Insert a documentation string stub\" intention and Enter after \"\"\" write docstring stubs in this markup format. Docstring tags and keywords are highlighted according to it (Color Scheme › Python styles their colours).",
-                options: &[
-                    ("plain", "Plain"),
-                    ("rest", "reStructuredText"),
-                    ("epytext", "Epytext"),
-                    ("google", "Google"),
-                    ("numpy", "NumPy"),
-                ],
-            }],
-        }],
-        native: "",
-    },
-    Page {
         id: "python.testing",
         title: "Testing",
         group: LANGUAGES,
@@ -3082,12 +3056,6 @@ pub static PAGES: &[Page] = &[
                         children: &[],
                     },
                     Text { key: "terminal.fontFamily", label: "Font:", hint: "", placeholder: "" },
-                    Toggle {
-                        key: "editor.onlyMonospacedFonts",
-                        label: "Show only monospaced fonts",
-                        hint: "",
-                        children: &[],
-                    },
                     Text {
                         key: "terminal.fallbackFontFamily",
                         label: "Fallback font:",
@@ -3222,7 +3190,7 @@ pub static PAGES: &[Page] = &[
         title: "Actions on Save",
         group: TOOLS,
         order: 601,
-        keywords: &["save", "format on save", "reformat", "organize imports", "cleanup", "rearrange"],
+        keywords: &["save", "format on save", "reformat", "organize imports", "cleanup"],
         project_scope: true,
         default_project: false,
         master: None,
@@ -3239,12 +3207,6 @@ pub static PAGES: &[Page] = &[
                     key: "actionsOnSave.optimizeImports",
                     label: "Optimize imports",
                     hint: "Uses the language server or a tool such as Ruff to organize imports.",
-                    children: &[],
-                },
-                Toggle {
-                    key: "actionsOnSave.rearrange",
-                    label: "Rearrange code",
-                    hint: "Moves class members into arrangement order (Python, TypeScript, JavaScript).",
                     children: &[],
                 },
                 Toggle {

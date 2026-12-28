@@ -78,7 +78,7 @@ pub fn wants_blame(path: Option<&Path>) -> bool {
 }
 
 /// Attribute, annotation and decorator lines belong to the declaration below them.
-fn prefix(line: &str) -> bool {
+pub(super) fn prefix(line: &str) -> bool {
     let s = line.trim_start();
     s.starts_with("#[") || s.starts_with("#![") || s.strip_prefix('@').is_some_and(|r| r.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
 }

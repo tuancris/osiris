@@ -182,7 +182,7 @@ impl Dialog for FileStructure {
             } else if a.hover_is(hit) {
                 a.gfx.fill_round(row, 4.0, t.tree_hover)
             }
-            let x = row.x + 8.0 + i.depth as f32 * 18.0;
+            let x = row.x + 8.0 + i.depth as f32 * crate::win::shell::tree_step();
             a.gfx.icon(icon(i.kind), t.dark, x, row.y + 4.0, 16.0);
             let marks = match_marks(&i.name, &q).unwrap_or_default();
             let w = fuzzy_text(a, &i.name, &marks, R::new(x + 22.0, row.y, (row.r() - x - 26.0).max(0.0), row.h), Font::Ui13, t.fg_strong);

@@ -17,6 +17,7 @@ pub const WM_RUN_OUTPUT: u32 = WM_APP + 1;
 pub const WM_FILES_INDEXED: u32 = WM_APP + 2;
 
 pub struct OpenDoc {
+    pub tab: super::tabs::TabInfo,
     pub pinned:bool,
     pub secondary:u64,
     pub blame:Option<Box<super::vcs::blame::Blame>>,
@@ -99,6 +100,9 @@ pub enum Hit {
     DebugSession(usize),DebugClose(usize),DebugConsole(bool),RunTab(usize),CloseRun(usize),RunTop,RunFollow,ClearRun,RunDebug,RunStep(bool),RunMore,RunBar(u8),RunWidgetMore,RunPage(usize),
     Tab(usize),
     TabClose(usize),
+    /// A breadcrumb, and the dots of a folded region.
+    Crumb(usize),
+    Unfold(usize),
     EditorText,
     /// The last change of the caret's line, after its text.
     InlineBlame,
@@ -192,6 +196,8 @@ pub enum Focus {
 pub enum Drag {
     None,
     Select,
+    /// The selected text on its way; `to` once it moved.
+    Text { x0: f32, y0: f32, to: Option<usize> },
     SplitProject { x0: f32, w0: f32 },
     SplitBottom { y0: f32, h0: f32 },
     SplitRight { x0: f32, w0: f32 },
@@ -289,6 +295,8 @@ pub struct App {
     pub menu_history:super::actions::more::History,
     pub macros:super::macros::Recording,
     pub deploy: super::deploy::Jobs,
+    pub(super) previewing: bool,
+    pub(super) steps: super::on_save::Steps,
     pub gfx: Gfx,
     pub theme: Theme,
     pub width: f32,
@@ -425,7 +433,7 @@ impl App {
             tree_scroll: 0.0,
             clip_history:Default::default(),menu_history:Default::default(),macros:Default::default(),deploy:Default::default(),branch: None, vcs_root: None, git_colors: HashMap::new(),
             docs: Vec::new(),
-            refactor:Default::default(),selected_tabs:Default::default(),split:None,other_rect:R::default(),
+            refactor:Default::default(),steps:Default::default(),previewing:false,selected_tabs:Default::default(),split:None,other_rect:R::default(),
             active: 0,
             tab_scroll: 0.0,
             focus: Focus::Tree,
@@ -724,6 +732,7 @@ impl App {
                     let name = e.file_name();
                     let name = name.to_string_lossy();
                     let Ok(ft) = e.file_type() else { continue };
+                    if crate::model::hidden::is(&e.path()) { continue }
                     if ft.is_dir() {
                         if !SKIP.contains(&name.as_ref()) {
                             stack.push(e.path());
@@ -759,6 +768,7 @@ impl App {
     }
 
     pub fn open_file(&mut self, path: &Path) {
+        if self.open_outside(path) { return }
         let origin = self.here().filter(|p| p.path != path);
         self.open_without_history(path);
         if self.doc().is_some_and(|d| d.doc.path.as_deref() == Some(path))
@@ -771,6 +781,7 @@ impl App {
     pub(super) fn open_without_history(&mut self, path: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.doc.path.as_deref() == Some(path)) {
             self.active = i;
+            if !self.previewing { self.keep_tab(i); }
         } else {
             // Images, binaries and files too large for the editor open in a viewer.
             let view = super::viewers::of_file(path);
@@ -785,7 +796,7 @@ impl App {
             let lang = languages().detect(path, Some(&first));
             let hl = Highlights::compute(&lang, &doc.rope, doc.version);
             self.closed_tabs.retain(|p|Some(p)!=doc.path.as_ref());
-            let od = OpenDoc { pinned:false,secondary:self.tab_group(),blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None, view };
+            let od = OpenDoc { tab:super::tabs::TabInfo{preview:self.previewing,used:0},pinned:false,secondary:self.tab_group(),blame:None,lang_name: languages().name(&lang), comment: languages().line_comment(&lang), lang, doc, hl, page: None, view };
             // IDEA opens a new tab right after the current one.
             let tabs = &crate::state::options().editor.tabs;
             let at = if tabs.sort_alphabetically {
@@ -794,7 +805,11 @@ impl App {
             } else if tabs.open_at_end || self.docs.is_empty() { self.docs.len() } else { self.active + 1 };
             self.docs.insert(at, od);
             self.active = at;
+            if !self.docs[at].doc.locked { super::decor::fold_defaults(&mut self.docs[at].doc); }
+            self.touch_tab();
+            self.limit_tabs();
         }
+        self.touch_tab();
         self.lsp_sync();
         self.focus = Focus::Editor;
         self.caret_on = true;
@@ -810,12 +825,15 @@ impl App {
             if let Err(e)=self.docs[i].doc.save(){self.flash(format!("Could not save: {e}"));return}
             super::local_history::saved(&self.docs[i].doc);
         }
+        let recent=(i==self.active && crate::state::options().editor.tabs.activate_on_close=="mru").then(||self.recent_tab(i)).flatten();
         let d=self.docs.remove(i);
         if let Some(path)=d.doc.path{
             self.closed_tabs.push_front(path);
             self.closed_tabs.truncate(64);
         }
-        if self.active >= self.docs.len() {
+        if let Some(j)=recent {
+            self.active = if j>i {j-1} else {j};
+        } else if self.active >= self.docs.len() {
             self.active = self.docs.len().saturating_sub(1);
         } else if i < self.active || (i==self.active && i>0 && crate::state::options().editor.tabs.activate_on_close=="left") {
             self.active -= 1;

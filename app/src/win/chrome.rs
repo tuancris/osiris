@@ -231,11 +231,16 @@ impl App {
     pub(super) fn paint_gutter_marks(&self, d: &Document, line: usize, gx: f32, y: f32, breakpoint: bool, hover: bool) {
         let dark = self.theme.dark;
         let lh = self.gfx.line_h;
-        if !breakpoint && self.target_at(line).is_some() {
+        if !breakpoint && super::shell::gutter_icon("run") && self.target_at(line).is_some() {
             self.gfx.icon(GUTTER_RUN, dark, gx - FOLD - BAR - ICONS + 3.0, y + (lh - 14.0) / 2.0, 14.0);
         }
         let folded = d.fold_at(line).is_some();
-        if crate::state::options().editor.folding.show_outline && (folded || hover && d.region_at(line).is_some_and(|r| r.end > r.start)) {
+        let o = &crate::state::options().editor.folding;
+        let arrows = hover || o.outline_visibility == ide_core::settings::FoldingOutlineVisibility::Always;
+        if o.show_outline && o.show_bottom_arrows && arrows && !folded && line > 0 && d.region_at(line).is_none() && d.region_ends(line) {
+            self.gfx.icon(icons::CHEVRON_UP, dark, gx - FOLD + 1.0, y + (lh - 14.0) / 2.0, 14.0);
+        }
+        if o.show_outline && (folded || arrows && d.region_at(line).is_some_and(|r| r.end > r.start)) {
             let ic = if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
             self.gfx.icon(ic, dark, gx - FOLD + 1.0, y + (lh - 14.0) / 2.0, 14.0);
         }
@@ -246,11 +251,15 @@ impl App {
         self.focus = Focus::Editor;
         let gx = self.text_x - 5.0;
         let Some(line) = self.pos_at(self.text_x, y).and_then(|p| self.doc().map(|d| d.doc.rope.char_to_line(p))) else { return };
+        let opt = crate::state::options();
+        let o = &opt.editor.folding;
         if x >= gx - FOLD {
             if let Some(od) = self.doc_mut() {
-                od.doc.toggle_fold(line);
+                let at = if od.doc.fold_at(line).is_none() && od.doc.region_at(line).is_none() && o.show_bottom_arrows { od.doc.region_ending(line).map_or(line, |r| r.start) } else { line };
+                od.doc.toggle_fold(at);
+                od.doc.scroll_line = od.doc.scroll_line.min(od.doc.line_to_row(at) as f32);
             }
-        } else if x >= gx - FOLD - BAR - ICONS
+        } else if x >= gx - FOLD - BAR - ICONS && super::shell::gutter_icon("run")
             && let Some(t) = self.target_at(line)
         {
             if let Target::Http { index, .. } = t { return super::http::run_index(self, index); }
@@ -416,9 +425,9 @@ impl App {
                     continue;
                 }
                 let c = match k {
-                    super::refactor::ADDED => if t.dark { 0x549159ff } else { 0x5fb865ff },
+                    super::refactor::ADDED => super::shell::gutter(t.dark).0,
                     super::refactor::DELETED => if t.dark { 0x868a91ff } else { 0x9fa2a8ff },
-                    _ => if t.dark { 0x375fadff } else { 0x6c9bffff },
+                    _ => super::shell::gutter(t.dark).1,
                 };
                 self.gfx.fill(R::new(body.r() - 4.0, at(a), 3.0, ((i - a) as f32 * unit).max(2.0)), c);
             }
@@ -443,7 +452,10 @@ impl App {
         let Some(d) = self.doc().map(|d| &d.doc) else { return };
         let Some(path) = d.path.clone() else { return };
         let here = d.line_col(d.caret);
-        let mut at: Vec<_> = self.ide.diags.get(&path).into_iter().flatten().filter(|g| g.severity < 4).map(|g| (g.line as usize, g.col as usize)).collect();
+        let mut at: Vec<_> = self.ide.diags.get(&path).into_iter().flatten().filter(|g| g.severity < 4).map(|g| (g.line as usize, g.col as usize, g.severity)).collect();
+        // Errors first: the others only when there are none.
+        if crate::state::options().editor.code_editing.next_error_errors_only && at.iter().any(|g| g.2 == 1) { at.retain(|g| g.2 == 1); }
+        let mut at: Vec<_> = at.into_iter().map(|g| (g.0, g.1)).collect();
         at.sort_unstable();
         let to = if next { at.iter().find(|p| **p > here).or(at.first()) } else { at.iter().rev().find(|p| **p < here).or(at.last()) };
         if let Some(&(l, c)) = to {

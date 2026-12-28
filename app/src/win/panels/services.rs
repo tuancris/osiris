@@ -826,7 +826,7 @@ impl Services {
             if hover && Some(&n.key) != self.sel.as_ref() && !a.hover_is(hit) {
                 a.gfx.fill_round(row, 4.0, t.tree_hover);
             }
-            let mut x = row.x + 6.0 + n.depth as f32 * 18.0;
+            let mut x = row.x + 6.0 + n.depth as f32 * crate::win::shell::tree_step();
             if n.kids {
                 a.gfx.icon(if n.open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, row.y + 4.0, 16.0);
             }

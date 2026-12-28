@@ -39,6 +39,14 @@ mod dialogs;
 mod find;
 mod fs_watch;
 mod refactor;
+mod auto_import;
+mod caret;
+mod clip;
+mod decor;
+mod later;
+mod on_save;
+pub mod shell;
+mod tabs;
 mod diff;
 #[cfg_attr(target_os = "macos", path = "macos/gfx.rs")]
 mod gfx;
@@ -457,28 +465,21 @@ pub(super) fn on_menu(hwnd: HWND, id: usize) {
         }
         CUT => {
             with_app(|a| {
-                let hwnd = a.hwnd;
-                if let Some(d) = a.doc_mut().filter(|d| d.doc.has_selection()) {
-                    sys::clipboard_set(hwnd, &d.doc.selected_text());
-                    d.doc.insert("", crate::model::editor::EditKind::Other);
-                }
+                a.clip_copy(true);
+                a.after_edit();
+                a.rehighlight();
             });
         }
         COPY => {
             with_app(|a| {
-                let hwnd = a.hwnd;
-                if let Some(d) = a.doc().filter(|d| d.doc.has_selection()) {
-                    sys::clipboard_set(hwnd, &d.doc.selected_text());
-                }
+                a.clip_copy(false);
             });
         }
         PASTE => {
             with_app(|a| {
-                if let Some(t) = sys::clipboard_get(a.hwnd)
-                    && let Some(d) = a.doc_mut()
-                {
-                    d.doc.insert(&t, crate::model::editor::EditKind::Other);
-                }
+                a.clip_paste(false);
+                a.after_edit();
+                a.rehighlight();
             });
         }
         SELECT_ALL => {
@@ -942,6 +943,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     debug_view::TIMER_TIP => {
                         let _ = KillTimer(Some(hwnd), debug_view::TIMER_TIP);
                     }
+                    id if later::owns(id) => {
+                        let _ = KillTimer(Some(hwnd), id);
+                        with_app(|a| a.later_fire(id));
+                    }
                     _ => {}
                 }
                 invalidate(hwnd);
@@ -953,7 +958,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         a.poll_ide();
                         a.poll_disk();
                         fs_watch::poll(a);
-                        a.poll_catalog();a.poll_panels();refactor::poll(a);
+                        a.poll_catalog();a.poll_panels();refactor::poll(a);on_save::poll(a);
                         settings::marketplace::events(a);
                         update::poll(a);
                         debugtools::poll(a);

@@ -114,7 +114,7 @@ impl Pal {
 }
 
 pub(crate) fn pal(dark: bool) -> Pal {
-    if dark {
+    let mut p = if dark {
         Pal {
             modified: 0x70aeffff,
             added: 0x73bd79ff,
@@ -140,5 +140,7 @@ pub(crate) fn pal(dark: bool) -> Pal {
             border_button: 0xd1d3d9ff,
             accent_hover: 0x3366cdff,
         }
-    }
+    };
+    (p.added, p.modified) = crate::win::shell::files(dark, (p.added, p.modified));
+    p
 }

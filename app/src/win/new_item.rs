@@ -516,7 +516,7 @@ impl App {
         let mut at = ((self.width - 280.0) / 2.0, 120.0);
         if self.focus == Focus::Tree && let Some(r) = self.rows.get(self.tree_sel) {
             let b = self.hit_rect(Hit::TreeRow(self.tree_sel));
-            at = if b.w > 0.0 { (b.x + 24.0 + r.depth as f32 * 18.0, b.b() + 2.0) } else { (60.0, 90.0) };
+            at = if b.w > 0.0 { (b.x + 24.0 + r.depth as f32 * crate::win::shell::tree_step(), b.b() + 2.0) } else { (60.0, 90.0) };
         }
         let p = NewPopup::new(self, &dir, at);
         self.open_dialog(Box::new(p));

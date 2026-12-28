@@ -124,6 +124,13 @@ pub(super) fn supports(c: &str) -> bool {
                 | "refactor.inline"
                 | "refactor.pullMembersUp"
                 | "refactor.pushMembersDown"
+                | "code.cycleCase"
+                | "code.pasteAsPlainText"
+                | "imports.add"
+                | "editor.increaseFontSize"
+                | "editor.increaseFontSizeAll"
+                | "editor.decreaseFontSize"
+                | "editor.decreaseFontSizeAll"
                 | "code.optimizeImports"
                 | "code.cleanup"
                 | "code.implementMethods"
@@ -287,6 +294,12 @@ pub(super) fn execute(hwnd: HWND, c: &'static str) {
             | "editor.moveToOppositeGroup" => split(a, c),
             _ if c.starts_with("toolwindow.") => resize(a, c),
             _ if c.contains("ToLevel") || c == "code.foldSelection" => fold(a, c),
+            "code.optimizeImports" if a.optimize_imports() => {}
+        "code.cycleCase" => { if let Some(d) = a.doc_mut() { d.doc.cycle_case(); a.after_edit(); } }
+        "code.pasteAsPlainText" => { a.clip_paste(true); a.after_edit(); }
+        "editor.increaseFontSize" | "editor.increaseFontSizeAll" => a.font_by(1.0),
+        "editor.decreaseFontSize" | "editor.decreaseFontSizeAll" => a.font_by(-1.0),
+        "imports.add" => a.imports_accept(),
             _ => a.filtered_actions(c),
         }
     });

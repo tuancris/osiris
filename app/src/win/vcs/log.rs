@@ -739,13 +739,13 @@ impl LogView {
                     a.gfx.text(label, R::new(row.x + 40.0, row.y, row.w - 42.0, ROW), Font::Ui13, t.fg_strong, Align::Left);
                 }
                 Node::Group { label, depth, open, .. } => {
-                    let x = row.x + 2.0 + *depth as f32 * 18.0;
+                    let x = row.x + 2.0 + *depth as f32 * crate::win::shell::tree_step();
                     a.gfx.icon(if *open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t.dark, x, row.y + 5.0, 14.0);
                     a.gfx.icon(icons::FOLDER16, t.dark, x + 18.0, row.y + 4.0, 16.0);
                     a.gfx.text(label, R::new(x + 38.0, row.y, row.r() - x - 40.0, ROW), Font::Ui13, t.fg_strong, Align::Left);
                 }
                 Node::Branch { label, depth, current, ahead, behind, .. } => {
-                    let x = row.x + 20.0 + *depth as f32 * 18.0;
+                    let x = row.x + 20.0 + *depth as f32 * crate::win::shell::tree_step();
                     a.gfx.icon(if *current { ic::CURRENT } else { icons::BRANCH }, t.dark, x, row.y + 4.0, 16.0);
                     let lw = a.gfx.measure(label, Font::Ui13).min(row.r() - x - 24.0);
                     a.gfx.text(label, R::new(x + 20.0, row.y, lw + 2.0, ROW), Font::Ui13, t.fg_strong, Align::Left);

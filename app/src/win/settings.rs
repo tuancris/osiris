@@ -438,6 +438,7 @@ impl SettingsDialog {
         app.set_theme(THEMES[self.theme].0);
         app.apply_editor_font();
         app.update_title();
+        if crate::model::hidden::changed() { app.refresh_tree_keep(); app.index_files(); }
         if !crate::state::options().editor.code_style.detect_indents {
             for d in &mut app.docs {d.doc.indent=crate::state::default_indent();}
         }

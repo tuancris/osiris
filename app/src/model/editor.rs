@@ -4,6 +4,9 @@
 //! char indices into the rope.
 
 pub mod carets;
+pub mod paste;
+pub mod tags;
+pub mod words;
 
 pub mod fold;
 

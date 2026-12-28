@@ -27,7 +27,9 @@ impl App {
     /// A character typed in the editor.
     pub(super) fn type_text(&mut self, ch: char) {
         let lang = self.editing_lang();
+        let tags = (ch.is_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.')) && crate::state::options().editor.smart_keys.simultaneous_tag_editing;
         if let Some(d) = self.doc_mut() {
+            if tags && d.doc.edit_tags(&lang.id, |d, _| d.insert(&ch.to_string(), crate::model::editor::EditKind::Typing)) { return }
             d.doc.type_smart(ch, &lang);
         }
     }
@@ -81,7 +83,8 @@ impl App {
         }
         let known = match key {
             VK_RETURN => !(c && !s && !a),
-            VK_J | VK_U => c && s && !a,
+            VK_U => s && !(c && a) && (c || a),
+            VK_J => c && s && !a,
             VK_W => c && !a,
             VK_OEM_2 | VK_DIVIDE | VK_D | VK_Y => c && !a,
             VK_UP | VK_DOWN => c && s && !a,
@@ -103,6 +106,7 @@ impl App {
             VK_RETURN if s && !c && !a => d.start_new_line(&lang),
             VK_RETURN if !c && !a => d.enter_smart(&lang),
             VK_J => d.join_lines(&lang),
+            VK_U if a => d.cycle_case(),
             VK_U => d.toggle_case(),
             VK_OEM_2 | VK_DIVIDE if s => d.comment_block(&lang),
             VK_OEM_2 | VK_DIVIDE => d.comment_lines(&lang),

@@ -523,6 +523,7 @@ impl App {
     fn batch(&mut self, paths: Vec<PathBuf>, replace: Option<(String, String)>) {
         let root = self.project.clone();
         let marks = self.project_menu_state.marks.clone();
+        let tools = super::super::on_save::Tools::new(&crate::state::options());
         self.project_job(move || {
             let mut set = DiffSet {
                 title: if replace.is_some() { "Replace in Files" } else { "Reformat Files" }.into(),
@@ -543,7 +544,7 @@ impl App {
                     }
                     old.replace(from, to)
                 } else {
-                    refactor::batch_format(root.as_deref(), &path, &old)?
+                    refactor::batch_format(&tools, root.as_deref(), &path, &old)?
                 };
                 if old == new {
                     continue;

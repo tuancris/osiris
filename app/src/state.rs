@@ -96,6 +96,7 @@ pub fn swap_options(settings: Rc<Settings>) -> Rc<Settings> {
 }
 
 pub fn install_options(settings: Settings) {
+    crate::model::hidden::set(&settings.files.ignored_names, &settings.files.exclude);
     OPTIONS.with(|v| *v.borrow_mut() = Rc::new(settings));
 }
 pub fn load_options(project: Option<&Path>) {

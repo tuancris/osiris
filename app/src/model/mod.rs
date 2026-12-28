@@ -7,6 +7,7 @@ pub mod dftable;
 pub mod editor;
 pub mod lsp;
 pub mod wire;
+pub mod hidden;
 pub mod highlight;
 pub mod httplang;
 pub mod outline;
