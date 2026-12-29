@@ -9,3 +9,8 @@ fn squeeze_shrinks_wide_tabs_within_room() {
     let tiny = squeeze(&[100.0, 100.0, 100.0], 80.0);
     assert!(tiny.iter().all(|&w| w == LEAST));
 }
+
+#[test]
+fn preview_tab_is_off_by_default() {
+    assert!(!ide_core::settings::EditorTabsSettings::default().preview_tab);
+}

@@ -3,6 +3,10 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.27
+
+- **Editor tabs:** "Enable preview tab" is now off by default, matching JetBrains IDEs. Single-clicking a file in the Project tree no longer opens an italic preview tab unless you turn the option on in Settings > Editor > General > Editor Tabs.
+
 ## 0.2.26
 
 - **SQL file toolbar & smart completion:** `.sql` files now have a toolbar above the editor to pick a data source, run statements or scripts, switch `Tx: Auto` / `Manual` (with Commit/Rollback), set the row limit (`500 rows`), view query history, and run Explain Plan. Unsafe `UPDATE` / `DELETE` / `DROP` statements ask for confirmation in the editor, parameterized queries prompt for and remember parameter values, executed statements keep gutter marks that follow edits, and table/column/join names complete directly from the attached data source.
