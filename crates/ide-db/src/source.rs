@@ -170,7 +170,7 @@ impl DbIntrospection {
 
 /// `*` matches any run of characters, `?` a single one; a pattern without wildcards matches the
 /// name as typed (the dialog fills names from the list the server returned, so case is settled).
-fn schema_matches(pattern: &str, name: &str) -> bool {
+pub fn schema_matches(pattern: &str, name: &str) -> bool {
     if !pattern.contains('*') && !pattern.contains('?') {
         return pattern == name;
     }

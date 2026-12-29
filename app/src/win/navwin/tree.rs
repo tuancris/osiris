@@ -90,6 +90,12 @@ impl<T> Tree<T> {
         self.layout();
     }
 
+    /// Like `set`, with exactly the branches in `open` expanded (a tree that loads as it opens).
+    pub fn set_open_only(&mut self, nodes: Vec<Node<T>>, open: &HashSet<String>) {
+        self.closed = nodes.iter().filter(|n| n.branch && !open.contains(&n.key)).map(|n| n.key.clone()).collect();
+        self.set(nodes);
+    }
+
     fn layout(&mut self) {
         self.rows.clear();
         let mut skip: Option<usize> = None;

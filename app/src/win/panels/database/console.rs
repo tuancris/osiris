@@ -15,6 +15,9 @@ pub fn open(a: &mut App, source: &DataSource) {
     let path = old.unwrap_or_else(|| dir.join(format!("{name}.sql")));
     let ready = path.is_file() || std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, "")).is_ok();
     if ready {
+        if ide_db::split_target(&source.id).1.is_some() {
+            super::sqlbar::attach(&path, &source.id);
+        }
         a.open_file(&path);
     } else {
         a.notice("Cannot open the query console", path.to_string_lossy(), 2, vec![]);

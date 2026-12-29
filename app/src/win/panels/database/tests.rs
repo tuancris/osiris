@@ -77,7 +77,7 @@ fn wait(a: &mut App, what: &str, mut ok: impl FnMut(&mut App) -> bool) {
         if ok(a) {
             return;
         }
-        assert!(t.elapsed().as_secs() < 30, "timed out: {what}");
+        assert!(t.elapsed().as_secs() < 15, "timed out: {what}: {:?}, {:?}", tree(a, |p| p.labels()), a.with_dialog(|d, _| d.as_any().downcast_mut::<Editor>().map(|e| e.status.clone())));
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -494,30 +494,60 @@ fn console_runs_statements_into_result_tabs() {
     });
 }
 
+fn tree<V>(a: &mut App, f: impl FnOnce(&mut Explorer) -> V) -> V {
+    a.panel::<Explorer, _>(Tool::Database, |p, _| f(p)).unwrap()
+}
+
+/// Waits for a row, then clicks it (`n` times).
+fn row(a: &mut App, label: &str, n: u32) {
+    let l = label.to_owned();
+    wait(a, label, move |a| tree(a, |p| p.labels().contains(&l)));
+    tree(a, |p| p.scroll_to(label));
+    a.paint();
+    let h = tree(a, |p| p.row_hit(label));
+    let r = a.hit_rect(h);
+    assert!(r.w > 0., "{label} is not painted");
+    a.last_click.0 -= std::time::Duration::from_secs(5);
+    for _ in 0..n {
+        a.on_mouse_down(r.r() - 24., r.y + r.h / 2.);
+        a.on_mouse_up(r.r() - 24., r.y + r.h / 2.);
+    }
+    a.paint();
+}
+
+fn act(a: &mut App, id: u32) {
+    a.with_panel(Tool::Database, |p, a| p.action(a, id));
+    a.paint();
+}
+
 #[test]
 fn explorer_opens_a_table_from_the_keyboard() {
     with(|a, _, _| {
         a.show_tool(Tool::Database);
         a.paint();
         a.focus = Focus::Panel(Tool::Database);
-        let ready = |n: usize| move |a: &mut App| a.panel::<Explorer, _>(Tool::Database, |p, _| p.rows.len() == n).unwrap();
         key(a, "down");
         key(a, "right");
-        wait(a, "schemas", ready(2));
+        wait(a, "schemas", |a| tree(a, |p| p.labels() == ["Shop", "main"]));
         key(a, "right");
         key(a, "right");
-        wait(a, "tables", ready(4));
-        key(a, "down");
-        key(a, "down");
+        wait(a, "folders", |a| tree(a, |p| p.labels() == ["Shop", "main", "tables"]));
+        key(a, "right");
+        key(a, "right");
+        assert_eq!(tree(a, |p| p.labels()), ["Shop", "main", "tables", "log", "sale_order"]);
+        // Typing finds a table.
+        text(a, "sale");
+        assert_eq!(tree(a, |p| p.lead_label()), "sale_order");
+        key(a, "esc");
+        key(a, "right");
+        wait(a, "columns", |a| tree(a, |p| p.labels().contains(&"columns".into())));
+        row(a, "columns", 2);
+        row(a, "amount_total", 1);
         shot(a, "tree.png");
-        // Left goes to the parent, a double click opens.
+        // Left goes to the parent, a double click opens the data.
         key(a, "left");
-        assert_eq!(a.panel::<Explorer, _>(Tool::Database, |p, _| p.lead).unwrap(), 100000);
-        let r = a.hit_rect(Hit::Panel(Tool::Database, 200001));
-        a.on_mouse_down(r.x + 90., r.y + 9.);
-        a.on_mouse_up(r.x + 90., r.y + 9.);
-        a.on_mouse_down(r.x + 90., r.y + 9.);
-        a.on_mouse_up(r.x + 90., r.y + 9.);
+        assert_eq!(tree(a, |p| p.lead_label()), "columns");
+        row(a, "sale_order", 2);
         idle(a);
         assert_eq!(a.docs[0].tab_title(a), "sale_order [Shop]");
         // The DDL of the selected table.
@@ -530,5 +560,132 @@ fn explorer_opens_a_table_from_the_keyboard() {
         let grid = control(a, GRID);
         press(a, grid);
         assert_eq!(a.focus, Focus::Panel(OUT));
+    });
+}
+
+#[test]
+fn explorer_changes_objects_and_keeps_its_place() {
+    with(|a, _, s| {
+        a.show_tool(Tool::Database);
+        a.paint();
+        for r in ["Shop", "main", "tables"] {
+            row(a, r, 2);
+        }
+        row(a, "log", 1);
+        act(a, 202);
+        a.with_dialog(|d, a| d.key(a, VK_BACK.0, &crate::win::input::mods()));
+        text(a, "journal");
+        key(a, "enter");
+        wait(a, "renamed", |a| tree(a, |p| p.labels() == ["Shop", "main", "tables", "journal", "sale_order"]));
+        row(a, "journal", 1);
+        // A template lands in the console.
+        act(a, 222);
+        wait(a, "script", |a| a.docs.iter().any(|d| d.doc.rope.to_string().contains("insert into journal (line)\nvalues (?);")));
+        act(a, 203);
+        shot(a, "drop.png");
+        key(a, "enter");
+        wait(a, "dropped", |a| tree(a, |p| p.labels() == ["Shop", "main", "tables", "sale_order"]));
+        act(a, 201);
+        assert_eq!(tree(a, |p| p.labels()), ["Shop"]);
+        act(a, 200);
+        assert_eq!(tree(a, |p| p.labels().len()), 4);
+        // Deactivating forgets what was read.
+        row(a, "Shop", 1);
+        act(a, 3);
+        assert_eq!(tree(a, |p| p.labels()), ["Shop"]);
+        let _ = std::fs::remove_dir_all(engine::consoles_dir().join(&s.id));
+    });
+}
+
+/// `OSIRIS_PG_PORT`: a scratch server (trust authentication, user `qa`) with a database `shop`.
+#[test]
+#[ignore]
+fn explorer_lists_the_databases_of_a_server() {
+    let port: u16 = std::env::var("OSIRIS_PG_PORT").unwrap().parse().unwrap();
+    with(|a, _, _| {
+        let s = DataSource { name: "local".into(), id: fresh_id(), driver: D::Postgres, host: "127.0.0.1".into(), port: Some(port), user: "qa".into(), database: "postgres".into(), ..Default::default() };
+        // Test Connection says it worked.
+        a.show_tool(Tool::Database);
+        a.paint();
+        let d = Editor::new(a, s.clone(), 2);
+        a.open_dialog(Box::new(d));
+        a.paint();
+        press(a, Hit::Dialog(100));
+        text(a, "local");
+        press(a, Hit::Dialog(8));
+        wait(a, "test", |a| a.with_dialog(|d, _| d.as_any().downcast_mut::<Editor>().is_some_and(|e| e.status.starts_with("Succeeded ("))).unwrap());
+        shot(a, "pg-test.png");
+        // OK connects and opens it.
+        press(a, Hit::Dialog(9));
+        wait(a, "databases", |a| tree(a, |p| p.labels()) == ["local", "crm", "postgres", "shop", "Shop"]);
+        assert_eq!(tree(a, |p| p.badge("local")), "3 of 3");
+        // Another database of the server, down to the columns.
+        row(a, "shop", 2);
+        row(a, "public", 2);
+        row(a, "tables", 2);
+        assert_eq!(tree(a, |p| p.labels()), ["local", "crm", "postgres", "shop", "empty", "public", "tables", "sale_order", "sale_order_line", "views", "routines", "sequences", "Shop"]);
+        for r in ["routines", "sequences", "views", "sale_order_line", "columns", "foreign keys", "indexes"] {
+            row(a, r, if r == "sale_order_line" { 1 } else { 2 });
+            if r == "sale_order_line" {
+                a.focus = Focus::Panel(Tool::Database);
+                key(a, "right");
+            }
+        }
+        shot(a, "pg-tree.png");
+        // Its data, its DDL and its console work in that database.
+        row(a, "sale_order", 2);
+        idle(a);
+        assert_eq!(a.docs[0].tab_title(a), "sale_order [local: shop]");
+        assert_eq!(cell(a, 0, 1).as_deref(), Some("S00001"));
+        row(a, "order_total", 2);
+        wait(a, "ddl", |a| a.with_dialog(|d, _| d.as_any().downcast_mut::<Editor>().is_some_and(|e| e.fields[0].text.contains("order_total"))).unwrap());
+        a.close_dialog();
+        row(a, "public", 1);
+        act(a, 17);
+        let i = a.active;
+        a.docs[i].doc.insert("SELECT current_database() AS db;", crate::model::editor::EditKind::Other);
+        a.focus = Focus::Editor;
+        key(a, "ctrl+enter");
+        wait(a, "query", |a| a.panel::<Output, _>(OUT, |o, _| !o.running() && !o.result_ids().is_empty()).unwrap());
+        let got = a.panel::<Output, _>(OUT, |o, _| {
+            let id = *o.result_ids().last().unwrap();
+            o.view_mut(id).unwrap().page.as_ref().unwrap().cell(0, 0).map(str::to_owned)
+        });
+        assert_eq!(got.flatten().as_deref(), Some("shop"));
+        shot(a, "pg-console.png");
+        // A schema without tables, and the way to the referenced table.
+        row(a, "empty", 2);
+        wait(a, "empty", |a| tree(a, |p| p.labels().contains(&"Empty".into())));
+        row(a, "foreign-key #1", 1);
+        act(a, 211);
+        assert_eq!(tree(a, |p| p.lead_label()), "sale_order");
+        // Hiding a database.
+        let h = tree(a, |p| p.badge_hit("local"));
+        a.with_panel(Tool::Database, |p, a| {
+            let Hit::Panel(_, id) = h else { unreachable!() };
+            p.click(a, id, 0., 0., 1)
+        });
+        shot(a, "pg-pick.png");
+        act(a, 1000);
+        a.menu = None;
+        assert_eq!(tree(a, |p| p.badge("local")), "2 of 3");
+        assert!(!tree(a, |p| p.labels()).contains(&"crm".into()));
+        // Creating and dropping a schema refreshes in place.
+        row(a, "shop", 1);
+        act(a, 209);
+        text(a, "extra");
+        key(a, "enter");
+        wait(a, "created", |a| tree(a, |p| p.labels().contains(&"extra".into())));
+        row(a, "extra", 1);
+        act(a, 203);
+        shot(a, "pg-drop.png");
+        key(a, "enter");
+        wait(a, "dropped", |a| !tree(a, |p| p.labels().contains(&"extra".into())));
+        a.theme = crate::theme::Theme::LIGHT;
+        shot(a, "pg-light.png");
+        // A server that does not answer explains itself in the tree.
+        let db = engine(a.notify()).db(a.project.as_deref());
+        block(db.disconnect_source(&s.id));
+        let _ = std::fs::remove_dir_all(engine::consoles_dir());
     });
 }

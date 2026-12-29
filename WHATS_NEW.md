@@ -3,6 +3,16 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.28
+
+- **Database tree:** a PostgreSQL, SQL Server or Snowflake data source now lists every database of the server, not only the one it connects to. Under a schema there are folders with counts for tables, views, materialized views, routines, packages and sequences; a table opens into columns with their types, keys, foreign keys, indexes and triggers.
+- **It tells you what is going on:** nodes show "Loading…", "Empty" or the server's error instead of nothing, a green dot marks a connected data source, and a new data source connects and opens as soon as you press OK. Refresh keeps what you had expanded.
+- **"3 of 6":** click the counter next to a data source or database to choose which databases or schemas the tree shows.
+- **Find a table by typing** while the tree has the keyboard. Expand All and Collapse All are in the header.
+- **More in the context menu:** new database and schema, rename, drop, truncate, duplicate a data source, Copy Reference, SQL Scripts (SELECT, INSERT, UPDATE, DELETE templates and DDL into a console), Go to Referenced Table, and rename or delete a folder. Anything that deletes shows its SQL and asks first.
+- **Query consoles for any database:** a console opened from another database runs there, and the data source menu above `.sql` files lists the other databases too.
+- **Test Connection** says "Succeeded" in green with the time it took and the server version, or shows the error in red.
+
 ## 0.2.27
 
 - **Editor tabs:** "Enable preview tab" is now off by default, matching JetBrains IDEs. Single-clicking a file in the Project tree no longer opens an italic preview tab unless you turn the option on in Settings > Editor > General > Editor Tabs.

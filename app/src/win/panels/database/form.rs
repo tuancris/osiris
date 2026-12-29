@@ -1109,7 +1109,25 @@ impl Editor {
         self.form.max = (y + self.form.scroll - bottom).max(0.);
         a.ui_vscroll(area, area.h + self.form.max, self.form.scroll, None);
         if !self.status.is_empty() {
-            a.ui_label(R::new(left, b.b() - 79., b.w - 32., 32.), &self.status)
+            let (t, y, w) = (a.theme, b.b() - 82., right - left);
+            let mut lines = self.status.lines();
+            let first = lines.next().unwrap_or_default();
+            let rest = lines.collect::<Vec<_>>().join(" ");
+            let (icon, color) = match () {
+                _ if self.status == self.good => (Some(icons::CHECKMARK), t.success),
+                _ if !self.token.is_empty() => (None, t.fg_muted),
+                _ => (Some(icons::ERROR), t.danger),
+            };
+            let x = left + icon.map_or(0., |i| {
+                a.gfx.icon(i, t.dark, left, y + 1., 16.);
+                21.
+            });
+            if rest.is_empty() {
+                a.gfx.paragraph(first, R::new(x, y, right - x, 34.), Font::Ui13, color);
+            } else {
+                a.gfx.text(first, R::new(x, y, right - x, 18.), Font::Ui13, color, Align::Left);
+                a.gfx.text(&rest, R::new(x, y + 17., w - (x - left), 16.), Font::Ui12, t.fg_muted, Align::Left);
+            }
         }
         let idle = self.token.is_empty()
             && tab != 5

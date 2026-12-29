@@ -17,7 +17,7 @@ use crate::win::gfx::{Align, Font, R};
 use crate::win::menu::{Action, MenuItem};
 use ide_core::CancellationToken;
 use ide_db::split::{split, statements_in};
-use ide_db::{CompletionModel, ConsoleId, DataSource, DbDriver as D, DbManager, QueryResult};
+use ide_db::{split_target, CompletionModel, ConsoleId, DataSource, DbDriver as D, DbManager, QueryResult};
 use ropey::Rope;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -230,14 +230,70 @@ fn binding(a: &App, path: &Path) -> Option<DataSource> {
     let all = sources(a);
     let picked = crate::state::get(&source_key(path));
     let folder = || path.strip_prefix(consoles_dir()).ok()?.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
-    let found = all.iter().find(|s| picked.as_deref() == Some(s.id.as_str())).or_else(|| {
-        let f = folder()?;
-        all.iter().find(|s| safe_name(&s.id) == f)
-    });
+    if let Some(t) = &picked
+        && let Some(s) = all.iter().find(|s| s.id == split_target(t).0)
+    {
+        return Some(on_target(s, t));
+    }
+    let found = folder().and_then(|f| all.iter().find(|s| safe_name(&s.id) == f));
     found.or(match &all[..] {
         [only] => Some(only),
         _ => None,
     }).cloned()
+}
+
+/// Data source `s` working in the database of connection target `target`.
+pub fn on_target(s: &DataSource, target: &str) -> DataSource {
+    let mut s = s.clone();
+    if let Some(d) = split_target(target).1 {
+        s.name = format!("{}: {d}", s.name);
+        s.id = target.to_owned();
+    }
+    s
+}
+
+/// Console `path` runs on connection target `target`.
+pub fn attach(path: &Path, target: &str) {
+    crate::state::set(&source_key(path), target);
+}
+
+/// The databases of a server, for the data source menu.
+pub fn set_databases(id: &str, d: &ide_db::Databases) {
+    let names: Vec<&str> = d.names.iter().filter(|n| **n != d.current).map(String::as_str).collect();
+    crate::state::set(&format!("db.databases:{id}"), &names.join("\t"));
+}
+
+/// What a file can run on: the data sources, each followed by the other databases of its server.
+fn targets(a: &App) -> Vec<DataSource> {
+    let mut out = Vec::new();
+    for s in sources(a).iter() {
+        out.push(s.clone());
+        if super::explorer::lists_databases(s) {
+            let names = crate::state::get(&format!("db.databases:{}", s.id)).unwrap_or_default();
+            out.extend(names.split('\t').filter(|n| !n.is_empty()).map(|n| on_target(s, &format!("{}:{n}", s.id))));
+        }
+    }
+    out.truncate((NO_SCHEMA - SOURCES) as usize);
+    out
+}
+
+/// Adds SQL at the end of the console that was just opened, and selects it.
+pub fn append(a: &mut App, text: &str) {
+    if active(a).is_none() {
+        return;
+    }
+    let Some(d) = a.doc_mut() else { return };
+    let end = d.doc.rope.len_chars();
+    let last = d.doc.rope.len_lines().saturating_sub(1);
+    let gap = if end == 0 {
+        ""
+    } else if d.doc.rope.line(last).len_chars() == 0 {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    (d.doc.caret, d.doc.anchor) = (end, end);
+    paste(a, &format!("{gap}{text}"));
 }
 
 /// The schema statements of the file run in, when one was picked.
@@ -1107,7 +1163,7 @@ pub fn click(a: &mut App, id: u32) -> bool {
         }
         SOURCE => {
             st(|s| s.sources = None);
-            let all = sources(a);
+            let all = targets(a);
             let mut items: Vec<MenuItem> = all
                 .iter()
                 .take((NO_SCHEMA - SOURCES) as usize)
@@ -1196,7 +1252,7 @@ pub fn chosen(a: &mut App, id: u32) -> bool {
             crate::state::set(&schema_key(&path), &name.unwrap_or_default());
         }
         _ => {
-            let Some(to) = sources(a).get((id - SOURCES) as usize).map(|s| s.id.clone()) else { return true };
+            let Some(to) = targets(a).get((id - SOURCES) as usize).map(|s| s.id.clone()) else { return true };
             if source.as_ref().is_some_and(|s| s.id == to) {
                 // It may have been the only one; from now on it is the picked one.
                 crate::state::set(&source_key(&path), &to);
