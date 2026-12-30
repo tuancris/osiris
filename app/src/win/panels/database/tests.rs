@@ -19,13 +19,15 @@ use windows::{
 
 #[path = "tests/schema.rs"]
 mod schema_tests;
+#[path = "tests/table.rs"]
+mod table;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 
 const OUT: Tool = Tool::DatabaseOutput;
 
 fn with(f: impl FnOnce(&mut App, &Path, DataSource)) {
-    let dir = std::env::temp_dir().join(format!("osiris-db-{}", fresh_id()));
+    let dir = std::env::temp_dir().join(format!("osiris-db-{}-{}", std::process::id(), fresh_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("shop.db");
     std::fs::File::create(&file).unwrap();

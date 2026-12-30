@@ -1,6 +1,7 @@
 mod console;
 mod data;
 #[allow(dead_code)]
+mod dbdialog;
 mod dbicons;
 mod diagram;
 mod diagramlayout;
@@ -10,6 +11,7 @@ mod export;
 mod exportdlg;
 mod form;
 pub(in crate::win) mod grid;
+mod objdlg;
 mod objects;
 pub(in crate::win) mod output;
 mod schema;
@@ -18,6 +20,7 @@ mod sqlbar;
 mod sqldialogs;
 #[allow(dead_code)]
 mod sqltext;
+mod tabledlg;
 pub(in crate::win) mod tablesql;
 mod value;
 mod vendors;
