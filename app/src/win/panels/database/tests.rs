@@ -17,6 +17,8 @@ use windows::{
     core::w,
 };
 
+#[path = "tests/schema.rs"]
+mod schema_tests;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 

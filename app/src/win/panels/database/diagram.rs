@@ -19,9 +19,11 @@ use crate::win::viewers::image::{Place, clamp_zoom, step_zoom, zoom_at};
 use ide_core::CancellationToken;
 use ide_db::{DbManager, DbTableKind, TableDetails};
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 
 const HEADER: f32 = 28.0;
 const ROW: f32 = 22.0;
@@ -37,7 +39,9 @@ const NAME_TYPE: f32 = 20.0;
 const MARGIN: f32 = 24.0;
 const BAR: f32 = 32.0;
 /// Below this zoom the columns are not legible: a box shows its name only, as big as it fits.
-const ROWS_FROM: f32 = 0.45;
+const ROWS_FROM: f32 = 0.5;
+/// Texts kept laid out at most.
+const TEXTS: usize = 12_000;
 /// Tables referencing the selected ones that a diagram adds at most.
 const REFERENCING: usize = 60;
 
@@ -248,6 +252,7 @@ pub struct Diagram {
     drag: Option<Drag>,
     changed: bool,
     speed: String,
+    texts: RefCell<HashMap<(Font, u32), HashMap<String, (IDWriteTextLayout, f32)>>>,
     key: String,
     asked: u32,
     tx: Sender<Event>,
@@ -305,6 +310,7 @@ impl Diagram {
             drag: None,
             changed: false,
             speed: String::new(),
+            texts: Default::default(),
             key: String::new(),
             asked: 0,
             tx,
@@ -483,7 +489,25 @@ impl Diagram {
 
     // -------------------------------------------------------------- paint
 
-    /// The links to paint around: those on screen, the ones of the selection last.
+    /// Draws a text, laid out once: a screen of small tables holds a thousand of them.
+    fn text(&self, a: &App, s: &str, r: R, f: Font, c: u32, align: Align) {
+        let mut all = self.texts.borrow_mut();
+        let known = all.entry((f, r.h as u32)).or_default();
+        if known.len() > TEXTS {
+            known.clear();
+        }
+        if !known.contains_key(s) {
+            let Some(l) = a.gfx.layout(&s.encode_utf16().collect::<Vec<_>>(), f, r.h) else { return };
+            known.insert(s.to_owned(), (l, a.gfx.measure(s, f)));
+        }
+        let (l, w) = &known[s];
+        let x = match align {
+            Align::Left => r.x,
+            Align::Center => r.x + ((r.w - w) / 2.0).max(0.0),
+            Align::Right => r.r() - w,
+        };
+        a.gfx.draw_layout(l, x, r.y, c);
+    }
     fn row_y(&self, i: usize, row: Option<usize>) -> f32 {
         let top = self.places[i].1;
         match row.filter(|_| !self.collapsed[i]) {
@@ -518,10 +542,18 @@ impl Diagram {
                 if x > seen.r() || x2 < seen.x || y > seen.b() || y2 < seen.y {
                     continue;
                 }
-                let faint = selection && !own || z < 0.2 && !own;
-                let c = if own { t.accent } else { t.fg_muted & 0xffffff00 | if faint { 0x40 } else { 0xb0 } };
-                g.polyline(&p, c, if own { line * 1.5 } else { line }, e.optional && z >= ROWS_FROM);
-                if z >= 0.25 {
+                // Links that only pass by are drawn thin, so that the ones of the tables in view stand out.
+                let ends = [p[0], p[3]].iter().any(|p| seen.contains(p.0, p.1));
+                let faint = selection && !own || !ends || z < 0.2;
+                let c = if own { t.accent } else { t.fg_muted & 0xffffff00 | if faint { 0x38 } else { 0xb0 } };
+                let width = if own { line * 1.5 } else { line };
+                for s in p.windows(2) {
+                    // Only the part in view: a dashed line across a big diagram is thousands of dashes.
+                    if let Some(s) = clip(s[0], s[1], seen) {
+                        g.polyline(&s, c, width, e.optional && ends && z >= ROWS_FROM);
+                    }
+                }
+                if z >= 0.25 && seen.contains(p[3].0, p[3].1) {
                     let (tx, ty) = p[3];
                     let back = if p[2].0 < tx { -8.0 } else { 8.0 };
                     g.triangle([(tx, ty), (tx + back, ty - 4.0), (tx + back, ty + 4.0)], c);
@@ -559,10 +591,10 @@ impl Diagram {
         if z < ROWS_FROM {
             return;
         }
-        g.icon(if table.kind == DbTableKind::Table { ic::TABLE } else { ic::VIEW }, t.dark, r.x + PAD, r.y + (HEADER - ICON) / 2.0, ICON);
+        g.icon_copy(if table.kind == DbTableKind::Table { ic::TABLE } else { ic::VIEW }, t.dark, r.x + PAD, r.y + (HEADER - ICON) / 2.0, ICON, z);
         let x = r.x + PAD + ICON + GAP;
-        g.text(&table.label, R::new(x, r.y, r.r() - x - PAD - ICON, HEADER), Font::Ui13Bold, t.fg_strong, Align::Left);
-        g.icon(if self.collapsed[i] { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, t.dark, r.r() - PAD - ICON, r.y + (HEADER - ICON) / 2.0, ICON);
+        self.text(a, &table.label, R::new(x, r.y, r.r() - x - PAD - ICON, HEADER), Font::Ui13Bold, t.fg_strong, Align::Left);
+        g.icon_copy(if self.collapsed[i] { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, t.dark, r.r() - PAD - ICON, r.y + (HEADER - ICON) / 2.0, ICON, z);
         if self.collapsed[i] {
             return;
         }
@@ -573,14 +605,14 @@ impl Diagram {
             if y > seen.b() {
                 break;
             }
-            g.icon(if c.key { ic::COLUMN_KEY } else if c.foreign { ic::COLUMN_FK } else { ic::COLUMN }, t.dark, r.x + PAD, y + (ROW - ICON) / 2.0, ICON);
-            g.text(&c.name, R::new(x, y, r.r() - x, ROW), Font::Ui12, t.fg_strong, Align::Left);
+            g.icon_copy(if c.key { ic::COLUMN_KEY } else if c.foreign { ic::COLUMN_FK } else { ic::COLUMN }, t.dark, r.x + PAD, y + (ROW - ICON) / 2.0, ICON, z);
+            self.text(a, &c.name, R::new(x, y, r.r() - x, ROW), Font::Ui12, t.fg_strong, Align::Left);
             let mut right = r.r() - PAD;
             for m in [c.unique.then_some("UK"), c.indexed.then_some("IX")].into_iter().flatten() {
-                g.text(m, R::new(right - MARK, y, MARK, ROW), Font::Ui11, t.accent, Align::Right);
+                self.text(a, m, R::new(right - MARK, y, MARK, ROW), Font::Ui11, t.accent, Align::Right);
                 right -= MARK;
             }
-            g.text(&c.kind, R::new(x, y, right - x, ROW), Font::Ui12, t.fg_muted, Align::Right);
+            self.text(a, &c.kind, R::new(x, y, right - x, ROW), Font::Ui12, t.fg_muted, Align::Right);
         }
     }
 
@@ -592,17 +624,29 @@ impl Diagram {
             if r.x > seen.r() || r.r() < seen.x || r.y > seen.b() || r.b() < seen.y {
                 continue;
             }
-            let name = &self.data.tables[i].label;
             let (w, h) = (r.w * z - 4.0, r.h * z - 2.0);
-            let own = self.sizes[i].0.min(name.chars().count() as f32 * 7.4 + 4.0);
-            let s = (w / own).min(h / 18.0).min(1.0);
-            if s < 0.42 {
+            let scale = |lines: &[String]| {
+                let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f32;
+                (w / (longest * 7.4 + 4.0)).min(h / (16.0 * lines.len() as f32 + 2.0)).min(1.1)
+            };
+            // On one line, or on as many as make it bigger.
+            let label = &self.data.tables[i].label;
+            let mut lines = vec![label.clone()];
+            for width in [16, 11, 7] {
+                let more = wrap(label, width);
+                if scale(&more) > scale(&lines) * 1.05 {
+                    lines = more;
+                }
+            }
+            let s = scale(&lines);
+            if s < 0.38 {
                 continue;
             }
-            // Over the header when that is tall enough, else over the box.
-            let tall = if h > 3.0 * HEADER * z { 22.0 * s } else { h };
             a.gfx.zoom(c.x + v.x + r.x * z + 2.0, c.y + v.y + r.y * z + 1.0, s);
-            a.gfx.text(name, R::new(0.0, 0.0, w / s, tall / s), Font::Ui13Bold, a.theme.fg_strong, Align::Center);
+            let top = (h / s - 16.0 * lines.len() as f32) / 2.0;
+            for (n, l) in lines.iter().enumerate() {
+                self.text(a, l, R::new(0.0, top + 16.0 * n as f32, w / s, 16.0), Font::Ui13Bold, a.theme.fg_strong, Align::Center);
+            }
         }
         a.gfx.unzoom();
     }
@@ -850,12 +894,15 @@ impl Diagram {
         if !self.ready {
             return;
         }
-        let m = |l: &str, id| MenuItem::new(l, self.command(id));
-        let items = if let Some(i) = self.table_at(x, y) {
+        let at = self.table_at(x, y);
+        if let Some(i) = at {
             if !self.selected.contains(&i) {
                 self.select(i)
             }
             self.lead = Some(i);
+        }
+        let m = |l: &str, id| MenuItem::new(l, self.command(id));
+        let items = if at.is_some() {
             let expand = self.selected.iter().all(|&i| self.collapsed[i]);
             vec![
                 m("Jump to Source", JUMP).icon(icons::EDIT).key("F4"),
@@ -995,6 +1042,28 @@ impl Diagram {
         o.push_str("</svg>\n");
         o
     }
+}
+
+/// The part of a level or upright line inside `r`, with a little to spare.
+fn clip(a: P, b: P, r: R) -> Option<[P; 2]> {
+    let r = r.inset(-8.0, -8.0);
+    let (x, y) = (|v: f32| v.clamp(r.x, r.r()), |v: f32| v.clamp(r.y, r.b()));
+    let out = a.0.max(b.0) < r.x || a.0.min(b.0) > r.r() || a.1.max(b.1) < r.y || a.1.min(b.1) > r.b();
+    (!out).then(|| [(x(a.0), y(a.1)), (x(b.0), y(b.1))])
+}
+
+/// A name on several lines of about `width` characters, broken after `_` and `.`.
+fn wrap(name: &str, width: usize) -> Vec<String> {
+    let mut out: Vec<String> = vec![String::new()];
+    for part in name.split_inclusive(['_', '.']) {
+        let last = out.last_mut().unwrap();
+        if !last.is_empty() && last.chars().count() + part.chars().count() > width {
+            out.push(part.to_owned())
+        } else {
+            last.push_str(part)
+        }
+    }
+    out
 }
 
 /// Diagrams › Show Diagram: in an editor tab.

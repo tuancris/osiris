@@ -169,12 +169,33 @@ fn layered(part: &[usize], sizes: &[P], next: &[Vec<usize>], prev: &[Vec<usize>]
             settle(&columns[i], &mut place);
         }
     }
-    // A column much taller than the picture should be is folded into several.
+    // A column much taller than the picture should be is folded into several; a long row of short
+    // columns is pushed together, neighbours into one.
     let area: f32 = part.iter().map(|&v| (sizes[v].0 + COLUMN_GAP) * (sizes[v].1 + ROW_GAP)).sum();
     let most = (area / ASPECT).sqrt().max(1400.0);
+    let tall = |c: &[usize]| c.iter().map(|&v| sizes[v].1 + ROW_GAP).sum::<f32>();
+    let wide: f32 = columns.iter().map(|c| c.iter().map(|&v| sizes[v].0).fold(0.0, f32::max) + COLUMN_GAP).sum();
+    if wide > 2.2 * ASPECT * most {
+        let mut merged: Vec<Vec<usize>> = Vec::new();
+        for c in columns {
+            match merged.last_mut() {
+                Some(last) if tall(last) + tall(&c) <= most => last.extend(c),
+                _ => merged.push(c),
+            }
+        }
+        columns = merged;
+        for c in &columns {
+            settle(c, &mut place);
+        }
+        for c in &mut columns {
+            let mut keyed: Vec<(f32, usize)> = c.iter().map(|&v| (mean(v, &|w| place[w]), v)).collect();
+            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            *c = keyed.into_iter().map(|k| k.1).collect();
+        }
+    }
     let mut stacks: Vec<Vec<usize>> = Vec::new();
     for c in columns {
-        let total: f32 = c.iter().map(|&v| sizes[v].1 + ROW_GAP).sum();
+        let total = tall(&c);
         let each = total / (total / most).ceil().max(1.0);
         let (mut stack, mut h) = (Vec::new(), 0.0);
         for v in c {

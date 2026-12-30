@@ -711,6 +711,34 @@ impl Gfx {
         let Some((doc, native)) = doc else { return };
         self.draw_svg(&doc,native,x,y,size);
     }
+    /// [`Gfx::icon`] from a bitmap: for pictures with hundreds of icons, at any zoom.
+    pub fn icon_copy(&self, ic: crate::icons::Icon, dark: bool, x: f32, y: f32, size: f32, zoom: f32) {
+        // Enough pixels for the zoom, in a few steps only.
+        let px = [16u32, 24, 32, 48].into_iter().find(|p| *p as f32 >= size * zoom * self.dpi / 96.0 * 0.95).unwrap_or(64);
+        let key = (ic.light.as_ptr() as u64) << 8 | (dark as u64) << 7 | px as u64;
+        let old = self.bitmaps.borrow().get(&key).cloned();
+        let made = old.or_else(|| unsafe {
+            let side = D2D_SIZE_F { width: size, height: size };
+            let pixels = D2D_SIZE_U { width: px, height: px };
+            let rt = self.t().CreateCompatibleRenderTarget(Some(&side), Some(&pixels), None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
+            let dc = rt.cast::<ID2D1DeviceContext5>().ok()?;
+            let bytes = if dark { ic.dark.map_or_else(|| crate::icons::darken(ic.light), <[u8]>::to_vec) } else { ic.light.to_vec() };
+            let native = svg_size(&bytes);
+            let doc = dc.CreateSvgDocument(&SHCreateMemStream(Some(&bytes))?, D2D_SIZE_F { width: native, height: native }).ok()?;
+            rt.BeginDraw();
+            rt.Clear(None);
+            dc.SetTransform(&Matrix3x2 { M11: size / native, M12: 0.0, M21: 0.0, M22: size / native, M31: 0.0, M32: 0.0 });
+            dc.DrawSvgDocument(&doc);
+            rt.EndDraw(None, None).ok()?;
+            let b = rt.GetBitmap().ok()?;
+            self.bitmaps.borrow_mut().insert(key, b.clone());
+            Some(b)
+        });
+        match made {
+            Some(b) => unsafe { self.t().DrawBitmap(&b, Some(&R::new(x, y, size, size).d2d()), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) },
+            None => self.icon(ic, dark, x, y, size),
+        }
+    }
     pub fn catalog_svg(&self,svg:&str,x:f32,y:f32,size:f32)->bool{
         let Some(dc)=&self.dc5 else{return false};
         let native=svg_size(svg.as_bytes());

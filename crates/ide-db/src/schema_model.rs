@@ -9,7 +9,7 @@ use futures::StreamExt;
 const PARALLEL: usize = 4;
 
 /// The catalog queries of a schema: columns, indexes and foreign keys, each row led by its table.
-fn queries(driver: DbDriver, schema: &str) -> Option<[String; 3]> {
+fn queries(driver: DbDriver, schema: &str) -> Option<[String; 4]> {
     let s = sql::quote_literal(driver, schema);
     match driver {
         DbDriver::Postgres => Some([
@@ -44,6 +44,11 @@ fn queries(driver: DbDriver, schema: &str) -> Option<[String; 3]> {
                  JOIN pg_attribute ta ON ta.attrelid = tc.oid AND ta.attnum = con.confkey[k.ord] \
                  WHERE con.contype = 'f' AND sn.nspname = {s} ORDER BY 2, 3, k.ord"
             ),
+            format!(
+                "SELECT c.relname, con.conname, pg_get_expr(con.conbin, con.conrelid) FROM pg_constraint con \
+                 JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE con.contype = 'c' AND n.nspname = {s} ORDER BY 1, 2"
+            ),
         ]),
         DbDriver::Mysql => Some([
             format!(
@@ -65,6 +70,12 @@ fn queries(driver: DbDriver, schema: &str) -> Option<[String; 3]> {
                  AND r.table_name = k.table_name \
                  WHERE k.referenced_table_name IS NOT NULL AND k.table_schema = {s} \
                  ORDER BY k.table_name, k.constraint_name, k.ordinal_position"
+            ),
+            format!(
+                "SELECT tc.table_name, c.constraint_name, c.check_clause FROM information_schema.table_constraints tc \
+                 JOIN information_schema.check_constraints c ON c.constraint_schema = tc.constraint_schema \
+                 AND c.constraint_name = tc.constraint_name /*M! AND c.table_name = tc.table_name */ \
+                 WHERE tc.constraint_type = 'CHECK' AND tc.table_schema = {s} ORDER BY 1, 2"
             ),
         ]),
         _ => None,
@@ -91,17 +102,24 @@ impl DbManager {
         if (names.is_none() || tables.len() > 20)
             && let Some(q) = queries(pool.driver(), schema)
         {
-            let all = futures::future::try_join3(
+            let all = futures::future::try_join4(
                 pool.rows(&q[0], MAX_META_ROWS * 10),
                 pool.rows(&q[1], MAX_META_ROWS * 10),
                 pool.rows(&q[2], MAX_META_ROWS * 10),
+                async {
+                    // MySQL has no `check_constraints` before 8.0.16.
+                    Ok(pool.rows(&q[3], MAX_META_ROWS).await.unwrap_or_else(|e| {
+                        tracing::warn!("check constraints: {}", e.message);
+                        Vec::new()
+                    }))
+                },
             );
             let all = tokio::select! {
                 r = all => r,
                 () = cancel.cancelled() => return Err(IdeError::invalid("Cancelled")),
             };
             match all {
-                Ok((columns, indexes, keys)) => return Ok(assemble(tables, columns, indexes, keys)),
+                Ok(rows) => return Ok(assemble(pool.driver(), tables, rows)),
                 // A server that only speaks the protocol may lack a catalog: ask table by table.
                 Err(e) => tracing::warn!("schema catalog: {}", e.message),
             }
@@ -129,13 +147,17 @@ impl DbManager {
         if pool.driver() == DbDriver::Jdbc {
             return Ok(Vec::new());
         }
-        Ok(group_foreign_keys(pool.rows(sql::foreign_keys(pool.driver()), MAX_META_ROWS).await?, &[]))
+        Ok(group_foreign_keys(pool.rows(sql::foreign_keys(pool.driver()), MAX_META_ROWS).await?, &[], true))
     }
 }
 
 type Rows = Vec<Vec<Option<String>>>;
 
-fn assemble(tables: Vec<TableInfo>, columns: Rows, indexes: Rows, keys: Rows) -> Vec<(TableInfo, TableDetails)> {
+fn assemble(
+    driver: DbDriver,
+    tables: Vec<TableInfo>,
+    (columns, indexes, keys, checks): (Rows, Rows, Rows, Rows),
+) -> Vec<(TableInfo, TableDetails)> {
     let mut out: Vec<(TableInfo, TableDetails)> = tables
         .into_iter()
         .map(|t| {
@@ -157,6 +179,7 @@ fn assemble(tables: Vec<TableInfo>, columns: Rows, indexes: Rows, keys: Rows) ->
             default: next(),
             primary_key: flag(&next()),
             comment: next().filter(|c| !c.is_empty()),
+            default_constraint: None,
         });
     }
     for r in indexes {
@@ -175,9 +198,17 @@ fn assemble(tables: Vec<TableInfo>, columns: Rows, indexes: Rows, keys: Rows) ->
             }),
         }
     }
-    for k in group_foreign_keys(keys, &[]) {
+    for k in group_foreign_keys(keys, &[], true) {
         if let Some(&t) = index.get(&k.table) {
             out[t].1.foreign_keys.push(k);
+        }
+    }
+    for r in checks {
+        let mut it = r.into_iter();
+        if let (Some(t), Some(name), Some(sql)) = (at(it.next().flatten()), it.next().flatten(), it.next().flatten())
+            && let Some(expression) = sql::check_expression(driver, &sql)
+        {
+            out[t].1.checks.push(CheckInfo { name, expression });
         }
     }
     out

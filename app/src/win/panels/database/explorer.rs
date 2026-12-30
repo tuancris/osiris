@@ -1507,7 +1507,9 @@ impl Panel for Explorer {
                     }
                 }
                 Msg::Go(at, kind, false) => {
-                    a.show_tool(T);
+                    // Not `show_tool`: it would look for this panel, which is running.
+                    *a.slot(T.anchor()) = Some(T);
+                    a.focus = crate::win::app::Focus::Panel(T);
                     self.reveal(a, &at.target, &at.schema, &at.table, kind);
                 }
                 Msg::Databases(k, seq, r) => {

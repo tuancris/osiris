@@ -621,6 +621,11 @@ impl Gfx {
         svg::draw(self.c(), ic, dark, x.round() as f64, y.round() as f64, size as f64);
     }
 
+    /// [`Gfx::icon`] for pictures with hundreds of icons, at any zoom.
+    pub fn icon_copy(&self, ic: crate::icons::Icon, dark: bool, x: f32, y: f32, size: f32, _zoom: f32) {
+        self.icon(ic, dark, x, y, size);
+    }
+
     pub fn catalog_svg(&self, svg: &str, x: f32, y: f32, size: f32) -> bool {
         let native = svg_size(svg.as_bytes());
         if !native.is_finite() || native <= 0. {
