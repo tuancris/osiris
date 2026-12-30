@@ -3,6 +3,19 @@
 Release notes, newest first. Each `## <version>` section is shown in the What's New tab
 of that version and is used as the body of its GitHub release.
 
+## 0.2.29
+
+The Database tools do the work now, not only show it.
+
+- **New Table and Modify Table (Ctrl+F6):** columns with types, defaults, NOT NULL and comments, primary and unique keys, indexes, foreign keys and checks in one dialog, with table properties and grants on their own tabs. The SQL is shown as you type. On PostgreSQL, SQLite and SQL Server everything is applied in one transaction, so a change that fails leaves nothing half done, and the dialog stays open with the server's message.
+- **Back up and restore** with `pg_dump`, `pg_restore`, `psql`, `mysqldump` and `mysql`: pick the format, schemas and tables, see the command, follow its output live and stop it. The format of a dump is recognized, and Osiris warns before a restore drops anything. Vietnamese and other non-English names work.
+- **Run SQL Script** on a data source, database or schema: one or more files with progress, Stop and a link to the statement that failed.
+@@GRID@@
+@@SCHEMA@@
+- **Rename, drop, truncate, new database and new schema** have real dialogs with options such as CASCADE, IF EXISTS, owner, template and encoding, a preview of the SQL, and the server's error in place. Databases can be renamed, and dropped while other clients are connected.
+- **Tables in Search Everywhere:** press Shift twice and type a table name. Only what was already read is searched, so it never connects.
+- **Show Table Sizes** in the menu of the tables folder. Column types now show their length and precision, such as `numeric(10,2)`.
+
 ## 0.2.28
 
 - **Database tree:** a PostgreSQL, SQL Server or Snowflake data source now lists every database of the server, not only the one it connects to. Under a schema there are folders with counts for tables, views, materialized views, routines, packages and sequences; a table opens into columns with their types, keys, foreign keys, indexes and triggers.
