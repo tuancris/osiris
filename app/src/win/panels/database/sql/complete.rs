@@ -572,6 +572,9 @@ mod tests {
                 ref_schema: "public".into(),
                 ref_table: "users".into(),
                 ref_columns: vec!["id".into()],
+                name: None,
+                on_delete: None,
+                on_update: None,
             }],
         }
     }

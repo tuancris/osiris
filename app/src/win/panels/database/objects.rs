@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn templates_use_the_key() {
-        let c = |name: &str, primary_key| ColumnInfo { name: name.into(), data_type: "int".into(), nullable: false, default: None, primary_key, comment: None };
+        let c = |name: &str, primary_key| ColumnInfo { name: name.into(), data_type: "int".into(), nullable: false, default: None, primary_key, comment: None, default_constraint: None };
         let cols = [c("id", true), c("name", false)];
         assert_eq!(script(D::Postgres, Script::Update, "public", "t", &cols), "update public.t\nset name = ?\nwhere id = ?;\n");
         assert_eq!(script(D::Postgres, Script::Insert, "public", "t", &cols), "insert into public.t (id, name)\nvalues (?, ?);\n");

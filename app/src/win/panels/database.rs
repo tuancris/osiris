@@ -18,6 +18,7 @@ mod sqlbar;
 mod sqldialogs;
 #[allow(dead_code)]
 mod sqltext;
+pub(in crate::win) mod tablesql;
 mod value;
 mod vendors;
 mod view;
