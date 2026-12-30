@@ -198,7 +198,9 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_info({t}, {s}) ORDER BY cid"
         ),
         DbDriver::Postgres => format!(
-            "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
+            "SELECT c.column_name, COALESCE((SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a \
+               WHERE a.attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass AND a.attnum = c.ordinal_position::int), c.data_type), \
+             c.is_nullable, c.column_default, \
              CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc \
                JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name \
                AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name \
@@ -232,7 +234,11 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} ORDER BY ordinal_position"
         ),
         DbDriver::Oracle => format!(
-            "SELECT c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
+            "SELECT c.column_name, c.data_type || CASE WHEN c.data_type IN ('VARCHAR2', 'CHAR', 'NVARCHAR2', 'NCHAR') THEN '(' || c.char_length || ')' \
+               WHEN c.data_type = 'RAW' THEN '(' || c.data_length || ')' \
+               WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL THEN '(' || c.data_precision || \
+                 CASE WHEN c.data_scale > 0 THEN ',' || c.data_scale END || ')' END, \
+             DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
              CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments \
              FROM all_tab_columns c \
              LEFT JOIN all_col_comments cc ON cc.owner = c.owner AND cc.table_name = c.table_name \

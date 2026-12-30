@@ -3,6 +3,7 @@
 //! level is read when it is first opened. A database other than the data source's own is the
 //! target `<id>:<database>` (see `ide_db::split_target`), which every `DbManager` call takes.
 
+use super::objdlg::{self, What};
 use super::objects::{self, Kind, Object, SCRIPTS, Script};
 use super::sqltext::quote_ident;
 use super::*;
@@ -13,9 +14,7 @@ use crate::win::navwin::{ROWS, label};
 use crate::win::{input, sys};
 use ide_core::{CancellationToken, IdeResult};
 use ide_db::{Databases, DbObjectKind, DbVisibilityChange, SchemaObjects, TableDetails, TableInfo, source::DbSchemaSelection, split_target};
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 const T: Tool = Tool::Database;
 
@@ -44,6 +43,9 @@ const DIAGRAM: u32 = 212;
 const FOLDER_RENAME: u32 = 213;
 const FOLDER_DELETE: u32 = 214;
 const SCRIPT: u32 = 220;
+const NEW_TABLE: u32 = 230;
+const NEW_COLUMN: u32 = 231;
+const MODIFY: u32 = 232;
 const TO_ROOT: u32 = 300;
 const TO_FOLDER: u32 = 301;
 const PICK_ALL: u32 = 999;
@@ -407,7 +409,7 @@ impl Explorer {
     }
 
     /// Drops what target `id` loaded, and closes its nodes.
-    fn forget(&mut self, id: &str) {
+    pub(super) fn forget(&mut self, id: &str) {
         let (source, database) = split_target(id);
         let gone = |t: &str| t == id || database.is_none() && split_target(t).0 == source;
         self.databases.retain(|k, _| !gone(k));
@@ -791,7 +793,7 @@ impl Explorer {
     }
 
     /// Selects a table, opening and loading what is around it.
-    fn reveal(&mut self, a: &App, target: &str, schema: &str, table: &str) {
+    pub(super) fn reveal(&mut self, a: &App, target: &str, schema: &str, table: &str) {
         let Some(s) = self.source(target).cloned() else { return };
         let mut key = source_key(&s.id);
         self.open.insert(key.clone());
@@ -883,18 +885,6 @@ impl Explorer {
     // ------------------------------------------------------------ actions
 
     /// Runs a statement in the background, then reads the target again.
-    fn run(&self, a: &App, target: String, title: String, f: impl FnOnce(Arc<DbManager>) -> futures_box::Job) {
-        let e = engine(a.notify());
-        let job = f(e.db(a.project.as_deref()));
-        e.run(Inbox::Explorer, async move {
-            let r = job.await.map_err(engine::msg);
-            Msg::Ran(target, title, r)
-        });
-    }
-    fn execute(&self, a: &App, target: &str, title: &str, sql: String) {
-        let t = target.to_owned();
-        self.run(a, target.into(), title.into(), move |db| Box::pin(async move { db.execute(&t, &sql, 0, &CancellationToken::new()).await.map(|_| ()) }));
-    }
     /// Changes the list of data sources in the background.
     fn edit_sources(&self, a: &App, f: impl FnOnce(&mut Vec<DataSource>) + Send + 'static, disconnect: Option<String>) {
         let e = engine(a.notify());
@@ -984,18 +974,17 @@ impl Explorer {
                 })))
             }
             Some(Item::Folder(_)) => self.act(a, FOLDER_RENAME, 0., 0.),
+            Some(Item::Database { target, name, current: false }) => {
+                if let Some(s) = self.bound(&target).filter(|s| !s.read_only && s.driver != D::Snowflake) {
+                    objdlg::open(a, s, What::RenameDatabase(name))
+                }
+            }
             Some(item) => {
                 let (Some(o), Some(s)) = (item.object(), item.target().and_then(|t| self.bound(t))) else { return };
                 if s.read_only || !objects::can_rename(s.driver, o.kind) {
                     return;
                 }
-                let title = format!("Rename {}", o.kind.word());
-                a.open_dialog(Box::new(InputDialog::new(&title, "New name:", &o.name.clone(), move |a, to| {
-                    let to = to.trim().to_owned();
-                    if to != o.name {
-                        a.panel::<Explorer, _>(T, |p, a| p.execute(a, &s.id, "Cannot rename", objects::rename(s.driver, &o, &to)));
-                    }
-                })))
+                objdlg::open(a, s, What::Rename(o))
             }
             None => {}
         }
@@ -1008,28 +997,32 @@ impl Explorer {
             return;
         }
         if let Item::Database { name, current: false, .. } = &item {
-            let (id, name) = (split_target(&s.id).0.to_owned(), name.clone());
-            let sql = format!("drop database {}", quote_ident(&name, s.driver));
-            let text = format!("Database {name} and everything in it will be deleted from the server. This cannot be undone.\n\n{sql}");
-            a.open_dialog(Box::new(ConfirmDialog::new("Drop Database", &text, "Drop", move |a| {
-                a.panel::<Explorer, _>(T, |p, a| {
-                    p.forget(&format!("{id}:{name}"));
-                    p.run(a, id.clone(), "Cannot drop the database".into(), move |db| Box::pin(async move { db.drop_database(&id, &name, &sql).await }));
-                });
-            })));
-            return;
+            return objdlg::open(a, s, What::DropDatabase(vec![name.clone()]));
         }
         let Some(o) = item.object().filter(|o| objects::can_drop(s.driver, o.kind)) else { return };
-        let text = format!("The {} {} will be deleted from the database. This cannot be undone.\n\n{}", o.kind.word(), objects::reference(s.driver, &o), objects::drop(s.driver, &o, false));
-        let cascade = Rc::new(Cell::new(false));
-        let (on, driver) = (cascade.clone(), s.driver);
-        let mut d = ConfirmDialog::new("Confirm Drop", &text, "Drop", move |a| {
-            a.panel::<Explorer, _>(T, |p, a| p.execute(a, &s.id, "Cannot drop", objects::drop(s.driver, &o, cascade.get())));
-        });
-        if driver == D::Postgres {
-            d = d.checkbox("Cascade: also drop the objects that depend on it", move |v| on.set(v));
+        let constraint = item.at().and_then(|at| self.table_details(at)).and_then(|t| t.columns.iter().find(|c| c.name == o.name)).and_then(|c| c.default_constraint.clone());
+        objdlg::open(a, s, What::Drop(vec![o], constraint));
+    }
+    fn table_details(&self, at: &At) -> Option<&TableDetails> {
+        self.details.get(&(at.target.clone(), at.schema.clone(), at.table.clone()))?.value.as_ref()?.as_ref().ok()
+    }
+
+    /// New Table in the selected schema, or Modify Table on the selected table or column.
+    fn design(&mut self, a: &mut App, id: u32) {
+        let Some(item) = self.lead().cloned() else { return };
+        let Some(at) = item.at().cloned() else { return };
+        let Some(s) = self.bound(&at.target).filter(|s| !s.read_only) else { return };
+        if id == NEW_TABLE {
+            return if s.driver != D::Jdbc { tabledlg::open(a, s, at.schema, None, None, false) };
         }
-        a.open_dialog(Box::new(d));
+        if at.table.is_empty() || !tablesql::can_modify(s.driver) {
+            return;
+        }
+        let column = match item {
+            Item::Column { name, .. } => Some(name),
+            _ => None,
+        };
+        tabledlg::open(a, s, at.schema, Some(at.table), column, id == NEW_COLUMN)
     }
 
     fn act(&mut self, a: &mut App, id: u32, x: f32, y: f32) {
@@ -1104,12 +1097,9 @@ impl Explorer {
             TRUNCATE => {
                 let Some(at) = item.as_ref().and_then(Item::table).cloned() else { return };
                 let Some(s) = self.bound(&at.target).filter(|s| !s.read_only) else { return };
-                let sql = objects::truncate(s.driver, &at.schema, &at.table);
-                let text = format!("All rows of {} will be deleted. This cannot be undone.\n\n{sql}", at.table);
-                a.open_dialog(Box::new(ConfirmDialog::new("Truncate Table", &text, "Truncate", move |a| {
-                    a.panel::<Explorer, _>(T, |p, a| p.execute(a, &s.id, "Cannot truncate", sql));
-                })));
+                objdlg::open(a, s, What::Truncate { schema: at.schema, table: at.table })
             }
+            NEW_TABLE | NEW_COLUMN | MODIFY => self.design(a, id),
             COPY_REF => {
                 let Some(item) = item else { return };
                 let d = source.map_or(D::Sqlite, |s| s.driver);
@@ -1145,19 +1135,14 @@ impl Explorer {
                 });
             }
             NEW_DATABASE => {
-                let Some(s) = source else { return };
-                a.open_dialog(Box::new(InputDialog::new("New Database", "Name:", "", move |a, name| {
-                    let sql = format!("create database {}", quote_ident(name.trim(), s.driver));
-                    let template = if s.driver == D::SqlServer { "model" } else { "template1" };
-                    let id = s.id.clone();
-                    a.panel::<Explorer, _>(T, |p, a| p.run(a, s.id, "Cannot create the database".into(), move |db| Box::pin(async move { db.create_database(&id, template, &sql).await })));
-                })))
+                if let Some(s) = source.filter(|s| !s.read_only) {
+                    objdlg::open(a, s, What::NewDatabase)
+                }
             }
             NEW_SCHEMA => {
-                let Some(s) = self.target().and_then(|t| self.bound(&t)) else { return };
-                a.open_dialog(Box::new(InputDialog::new("New Schema", "Name:", "", move |a, name| {
-                    a.panel::<Explorer, _>(T, |p, a| p.execute(a, &s.id, "Cannot create the schema", objects::create_schema(s.driver, name.trim())));
-                })))
+                if let Some(s) = self.target().and_then(|t| self.bound(&t)).filter(|s| !s.read_only) {
+                    objdlg::open(a, s, What::NewSchema)
+                }
             }
             REFERENCED => {
                 if let Some(Item::ForeignKey { at, schema, table }) = item {
@@ -1219,6 +1204,9 @@ impl Explorer {
         let drop = || m("Drop…", DROP).key("Delete").enabled(write && o.as_ref().is_some_and(|o| objects::can_drop(s.driver, o.kind)));
         let ddl = || m("Go to DDL", DDL).key("Ctrl+B");
         let ddls = || vec![m("Copy DDL to Clipboard", DDL_COPY), m("Open DDL in Query Console", DDL_CONSOLE)];
+        let table = || m("Table…", NEW_TABLE).icon(ic::TABLE).enabled(write && s.driver != D::Jdbc);
+        let column = || m("Column…", NEW_COLUMN).icon(ic::COLUMN).enabled(write && tablesql::can_modify(s.driver));
+        let modify = |l: &str| m(l, MODIFY).key("Ctrl+F6").enabled(write && tablesql::can_modify(s.driver));
         let schemas = !matches!(s.driver, D::Sqlite | D::Jdbc | D::Oracle);
         match item {
             Item::Source(_) => {
@@ -1258,41 +1246,56 @@ impl Explorer {
                     refresh(),
                     m("Deactivate", DISCONNECT).icon(ic::DISCONNECT).enabled(live && !current),
                     sep(),
+                    m("Rename…", RENAME).key("Shift+F6").enabled(write && !current && s.driver != D::Snowflake),
+                    sep(),
                     m("Drop…", DROP).key("Delete").enabled(write && !current && s.driver != D::Snowflake),
                 ]
             }
             Item::Schema(at) => {
                 self.compare = self.schemas.get(&at.target).and_then(|l| l.value.as_ref()).and_then(|r| r.as_ref().ok()).map(|v| v.iter().filter(|n| **n != at.schema).take((ROWS - COMPARE) as usize).cloned().collect()).unwrap_or_default();
-                let mut v = vec![console(), reference(), refresh(), sep(), rename(), sep(), m("Show Diagram", DIAGRAM)];
+                let mut v = vec![MenuItem::sub("New", vec![console(), sep(), table()]), reference(), refresh(), sep(), rename(), sep(), m("Show Diagram", DIAGRAM)];
                 if !self.compare.is_empty() {
                     v.push(MenuItem::sub("Compare Schema with", self.compare.iter().enumerate().map(|(i, n)| m(n, COMPARE + i as u32).icon(ic::SCHEMA)).collect()))
                 }
                 v.extend([sep(), drop()]);
                 v
             }
+            Item::Dir(_, Dir::Tables) => vec![MenuItem::sub("New", vec![console(), sep(), table()]), refresh()],
             Item::Dir(..) => vec![console(), refresh()],
             Item::Table(_, kind) => {
                 let mut scripts = ddls();
                 scripts.push(sep());
                 scripts.extend(SCRIPTS.iter().enumerate().map(|(i, s)| m(s.1, SCRIPT + i as u32)));
-                let mut v = vec![m("Edit Data", EDIT_DATA).icon(ic::TABLE).key("F4"), console(), reference(), refresh(), sep(), rename(), sep(), ddl(), MenuItem::sub("SQL Scripts", scripts), sep()];
-                if *kind == DbTableKind::Table {
+                let real = *kind == DbTableKind::Table;
+                let new = if real { MenuItem::sub("New", vec![console(), sep(), table(), column()]) } else { console() };
+                let mut v = vec![m("Edit Data", EDIT_DATA).icon(ic::TABLE).key("F4"), new, reference(), refresh(), sep()];
+                if real {
+                    v.push(modify("Modify Table…"))
+                }
+                v.extend([rename(), sep(), ddl(), MenuItem::sub("SQL Scripts", scripts), sep()]);
+                if real {
                     v.push(m("Truncate…", TRUNCATE).enabled(write && s.driver != D::Jdbc))
                 }
                 v.push(drop());
                 v
             }
-            Item::Column { .. } => vec![m("Edit Data", EDIT_DATA).icon(ic::TABLE).key("F4"), reference(), refresh(), sep(), rename(), sep(), ddl(), sep(), drop()],
+            Item::Column { .. } => vec![m("Edit Data", EDIT_DATA).icon(ic::TABLE).key("F4"), MenuItem::sub("New", vec![column()]), reference(), refresh(), sep(), modify("Modify Column…"), rename(), sep(), ddl(), sep(), drop()],
             Item::Index(..) => vec![reference(), refresh(), sep(), rename(), sep(), ddl(), sep(), drop()],
-            Item::ForeignKey { .. } => vec![m("Go to Referenced Table", REFERENCED), ddl(), sep(), refresh()],
+            Item::ForeignKey { .. } => vec![m("Go to Referenced Table", REFERENCED), modify("Modify Table…"), ddl(), sep(), refresh()],
             Item::Routine { .. } | Item::Package(..) | Item::Sequence(..) | Item::Trigger(..) => {
                 vec![reference(), refresh(), sep(), ddl(), MenuItem::sub("SQL Scripts", ddls()), sep(), drop()]
             }
-            Item::Group(_) | Item::Key(_) => vec![refresh(), sep(), ddl()],
+            Item::Group(_) | Item::Key(_) => vec![modify("Modify Table…"), refresh(), sep(), ddl()],
             Item::Other(..) => vec![refresh()],
             Item::Message(_) | Item::Folder(_) => vec![],
         }
     }
+}
+
+pub(super) use futures_box::Job;
+/// A dialog's statements ran on `target`: the tree reads it again.
+pub(super) fn ran(e: &engine::Engine, target: String, title: String, r: Result<(), String>) {
+    e.post(Inbox::Explorer, Msg::Ran(target, title, r));
 }
 
 /// Boxed work, named to keep the signatures readable.
@@ -1422,6 +1425,7 @@ impl Panel for Explorer {
         match key {
             VK_F5 if m.ctrl && !m.alt => self.act(a, REFRESH, 0., 0.),
             VK_F6 if m.shift && !m.ctrl && !m.alt => self.rename(a),
+            VK_F6 if m.ctrl && !m.shift && !m.alt => self.design(a, MODIFY),
             VK_C if m.ctrl && !m.alt && !m.shift => self.act(a, COPY_REF, 0., 0.),
             VK_B if m.ctrl && !m.alt && !m.shift => self.open_ddl(a),
             VK_ADD | VK_OEM_PLUS if m.ctrl && !m.alt => self.expand_all(),
@@ -1533,6 +1537,9 @@ impl Panel for Explorer {
 #[cfg(test)]
 impl Explorer {
     /// The labels on screen.
+    pub fn set_read_only(&mut self) {
+        self.sources.iter_mut().for_each(|s| s.read_only = true)
+    }
     pub fn labels(&self) -> Vec<String> {
         (0..).map_while(|r| self.tree.at(r)).map(|n| n.label.clone()).collect()
     }

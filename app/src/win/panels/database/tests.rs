@@ -17,6 +17,8 @@ use windows::{
     core::w,
 };
 
+#[path = "tests/table.rs"]
+mod table;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 

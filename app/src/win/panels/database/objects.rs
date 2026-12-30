@@ -75,8 +75,6 @@ pub fn can_drop(d: D, k: Kind) -> bool {
         D::Clickhouse => matches!(k, Kind::Table | Kind::View | Kind::MatView | Kind::Column | Kind::Schema),
         D::Snowflake => !matches!(k, Kind::Index | Kind::Trigger),
         D::Sqlite => k != Kind::Schema,
-        // Its default constraint would have to go first.
-        D::SqlServer => k != Kind::Column,
         _ => true,
     }
 }
@@ -104,31 +102,111 @@ pub fn rename(d: D, o: &Object, to: &str) -> String {
     }
 }
 
-pub fn drop(d: D, o: &Object, cascade: bool) -> String {
+#[derive(Clone, Default)]
+pub struct DropOptions {
+    pub if_exists: bool,
+    /// PostgreSQL's.
+    pub cascade: bool,
+    /// The default constraint of a SQL Server column, which has to go with it.
+    pub constraint: Option<String>,
+}
+pub fn takes_if_exists(d: D, k: Kind) -> bool {
+    match k {
+        Kind::Column => d == D::Postgres,
+        Kind::Index => !matches!(d, D::Mysql | D::Oracle),
+        Kind::Schema | Kind::Package => d != D::Oracle,
+        _ => true,
+    }
+}
+
+pub fn drop(d: D, o: &Object, options: &DropOptions) -> String {
+    let maybe = if options.if_exists && takes_if_exists(d, o.kind) { "if exists " } else { "" };
+    let cascade = options.cascade;
     let name = reference(d, o);
     let table = qualified(&o.schema, &o.table, d);
     let cascade = if cascade && d == D::Postgres { " cascade" } else { "" };
     match o.kind {
-        Kind::Column => format!("alter table {table} drop column {}{cascade}", q(&o.name, d)),
-        Kind::Index if matches!(d, D::Mysql | D::SqlServer) => format!("drop index {} on {table}", q(&o.name, d)),
-        Kind::Schema if d == D::Oracle => format!("drop user {name} cascade"),
-        Kind::Schema if matches!(d, D::Mysql | D::Clickhouse) => format!("drop database {name}"),
-        Kind::MatView if d == D::Clickhouse => format!("drop table {name}"),
-        Kind::Function | Kind::Procedure if matches!(d, D::Postgres | D::Snowflake) => {
-            format!("drop {} {name}({}){cascade}", o.kind.word(), o.arguments)
+        Kind::Column if d == D::SqlServer && options.constraint.is_some() => {
+            format!("alter table {table} drop constraint {}, column {}", q(options.constraint.as_deref().unwrap_or_default(), d), q(&o.name, d))
         }
-        Kind::Trigger if d == D::Postgres => format!("drop trigger {} on {table}{cascade}", q(&o.name, d)),
-        k => format!("drop {} {name}{cascade}", k.word()),
+        Kind::Column => format!("alter table {table} drop column {maybe}{}{cascade}", q(&o.name, d)),
+        Kind::Index if matches!(d, D::Mysql | D::SqlServer) => format!("drop index {maybe}{} on {table}", q(&o.name, d)),
+        Kind::Schema if d == D::Oracle => format!("drop user {name} cascade"),
+        Kind::Schema if matches!(d, D::Mysql | D::Clickhouse) => format!("drop database {maybe}{name}"),
+        Kind::MatView if d == D::Clickhouse => format!("drop table {maybe}{name}"),
+        Kind::Function | Kind::Procedure if matches!(d, D::Postgres | D::Snowflake) => {
+            format!("drop {} {maybe}{name}({}){cascade}", o.kind.word(), o.arguments)
+        }
+        Kind::Trigger if d == D::Postgres => format!("drop trigger {maybe}{} on {table}{cascade}", q(&o.name, d)),
+        k => format!("drop {} {maybe}{name}{cascade}", k.word()),
     }
 }
 
-pub fn truncate(d: D, schema: &str, table: &str) -> String {
+pub fn truncate(d: D, schema: &str, table: &str, restart: bool, cascade: bool) -> String {
     let name = qualified(schema, table, d);
-    if d == D::Sqlite { format!("delete from {name}") } else { format!("truncate table {name}") }
+    match d {
+        D::Sqlite => format!("delete from {name}"),
+        D::Postgres => format!("truncate table {name}{}{}", if restart { " restart identity" } else { "" }, if cascade { " cascade" } else { "" }),
+        _ => format!("truncate table {name}"),
+    }
 }
 
-pub fn create_schema(d: D, name: &str) -> String {
-    format!("create {} {}", if matches!(d, D::Mysql | D::Clickhouse) { "database" } else { "schema" }, q(name, d))
+/// Options of New Database and New Schema; empty ones are the server's to decide.
+#[derive(Clone, Default)]
+pub struct CreateOptions {
+    pub owner: String,
+    pub template: String,
+    pub encoding: String,
+    pub tablespace: String,
+    pub charset: String,
+    pub collation: String,
+}
+
+pub fn create_database(d: D, name: &str, o: &CreateOptions) -> String {
+    let mut s = format!("create database {}", q(name, d));
+    let mut add = |word: &str, v: &str, f: &dyn Fn(&str) -> String| {
+        if !v.is_empty() {
+            s += &format!(" {word} {}", f(v))
+        }
+    };
+    let name = |v: &str| q(v, d);
+    match d {
+        D::Postgres => {
+            add("owner", &o.owner, &name);
+            add("template", &o.template, &name);
+            add("encoding", &o.encoding, &literal);
+            add("tablespace", &o.tablespace, &name);
+        }
+        D::SqlServer => add("collate", &o.collation, &|v| v.into()),
+        _ => {}
+    }
+    s
+}
+
+pub fn create_schema(d: D, name: &str, o: &CreateOptions) -> String {
+    let name = q(name, d);
+    let with = |word: &str, v: &str| if v.is_empty() { String::new() } else { format!(" {word} {v}") };
+    match d {
+        D::Mysql => format!("create database {name}{}{}", with("character set", &o.charset), with("collate", &o.collation)),
+        D::Clickhouse => format!("create database {name}"),
+        _ if o.owner.is_empty() => format!("create schema {name}"),
+        _ => format!("create schema {name} authorization {}", q(&o.owner, d)),
+    }
+}
+
+/// `force` closes the other clients' sessions.
+pub fn drop_database(d: D, name: &str, force: bool) -> String {
+    let name = q(name, d);
+    match d {
+        // One batch: the session that sets single-user mode is the single user, so it drops too.
+        D::SqlServer if force => format!("alter database {name} set single_user with rollback immediate;\ndrop database {name}"),
+        D::Postgres if force => format!("drop database {name} with (force)"),
+        _ => format!("drop database {name}"),
+    }
+}
+
+pub fn rename_database(d: D, name: &str, to: &str) -> String {
+    format!("alter database {} {} {}", q(name, d), if d == D::SqlServer { "modify name =" } else { "rename to" }, q(to, d))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -193,11 +271,22 @@ mod tests {
         assert_eq!(rename(pg, &o(Kind::View, "v"), "w"), "alter view public.v rename to w");
         assert_eq!(rename(D::Mysql, &o(Kind::Table, "a"), "b"), "rename table public.a to public.b");
         assert_eq!(rename(D::SqlServer, &o(Kind::Table, "a"), "b'c"), "exec sp_rename N'public.a', N'b''c'");
-        assert_eq!(drop(pg, &o(Kind::Table, "a"), true), "drop table public.a cascade");
-        assert_eq!(drop(pg, &o(Kind::Function, "f"), false), "drop function public.f(integer)");
-        assert_eq!(drop(pg, &o(Kind::Trigger, "t"), false), "drop trigger t on public.sale_order");
-        assert_eq!(drop(D::Mysql, &o(Kind::Index, "i"), true), "drop index i on public.sale_order");
-        assert_eq!(truncate(D::Sqlite, "main", "log"), "delete from log");
+        let plain = DropOptions::default();
+        let all = DropOptions { if_exists: true, cascade: true, constraint: Some("DF_a".into()) };
+        assert_eq!(drop(pg, &o(Kind::Table, "a"), &all), "drop table if exists public.a cascade");
+        assert_eq!(drop(pg, &o(Kind::Function, "f"), &plain), "drop function public.f(integer)");
+        assert_eq!(drop(pg, &o(Kind::Trigger, "t"), &all), "drop trigger if exists t on public.sale_order cascade");
+        assert_eq!(drop(pg, &o(Kind::Column, "c"), &all), "alter table public.sale_order drop column if exists c cascade");
+        assert_eq!(drop(D::Mysql, &o(Kind::Index, "i"), &all), "drop index i on public.sale_order");
+        assert_eq!(drop(D::SqlServer, &o(Kind::Column, "c"), &all), "alter table public.sale_order drop constraint DF_a, column c");
+        assert_eq!(truncate(D::Sqlite, "main", "log", true, true), "delete from log");
+        assert_eq!(truncate(pg, "public", "log", true, true), "truncate table public.log restart identity cascade");
+        let new = CreateOptions { owner: "Me".into(), template: "template0".into(), encoding: "UTF8".into(), collation: "utf8mb4_bin".into(), ..Default::default() };
+        assert_eq!(create_database(pg, "shop", &new), "create database shop owner \"Me\" template template0 encoding 'UTF8'");
+        assert_eq!(create_schema(pg, "crm", &new), "create schema crm authorization \"Me\"");
+        assert_eq!(create_schema(D::Mysql, "crm", &new), "create database crm collate utf8mb4_bin");
+        assert_eq!(drop_database(pg, "shop", true), "drop database shop with (force)");
+        assert_eq!(rename_database(D::SqlServer, "a", "b"), "alter database a modify name = b");
         assert!(!can_drop(D::Sqlite, Kind::Schema) && !can_rename(D::Mysql, Kind::Index));
     }
 
