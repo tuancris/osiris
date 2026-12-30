@@ -654,7 +654,7 @@ pub fn binary_column(driver: DbDriver, data_type: &str) -> bool {
 }
 
 /// The literal of `value` for a column: the bytes of a `0x…` hex value in a binary column, else text.
-fn column_literal(driver: DbDriver, column: &str, value: &str, binary: &[String]) -> String {
+pub(crate) fn column_literal(driver: DbDriver, column: &str, value: &str, binary: &[String]) -> String {
     let hex = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"));
     match hex {
         Some(hex)

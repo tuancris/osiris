@@ -44,6 +44,7 @@ const DIAGRAM: u32 = 212;
 const FOLDER_RENAME: u32 = 213;
 const FOLDER_DELETE: u32 = 214;
 const SCRIPT: u32 = 220;
+const IMPORT_DATA: u32 = 270;
 const TO_ROOT: u32 = 300;
 const TO_FOLDER: u32 = 301;
 const PICK_ALL: u32 = 999;
@@ -790,6 +791,12 @@ impl Explorer {
         }
     }
 
+    /// The table of a row of the tree.
+    pub fn table_at(&self, id: u32) -> Option<(DataSource, String, String)> {
+        let at = self.tree.nodes.get(id.checked_sub(ROWS)? as usize)?.data.item.table()?;
+        Some((self.bound(&at.target)?, at.schema.clone(), at.table.clone()))
+    }
+
     /// Selects a table, opening and loading what is around it.
     fn reveal(&mut self, a: &App, target: &str, schema: &str, table: &str) {
         let Some(s) = self.source(target).cloned() else { return };
@@ -1050,6 +1057,11 @@ impl Explorer {
             }
             9 => a.open_dialog(Box::new(InputDialog::new("Data Source from URL", "URL", "", vendors::import))),
             10 => vendors::import(a, sys::clipboard_get(a.hwnd).unwrap_or_default()),
+            IMPORT_DATA => {
+                if let Some((at, s)) = item.as_ref().and_then(Item::table).and_then(|t| Some((t.clone(), self.bound(&t.target)?))) {
+                    super::importdlg::open(a, s, at.schema, at.table, None)
+                }
+            }
             4 | CONSOLE => self.open_console(a),
             REFRESH => {
                 if self.sources.is_empty() { self.reload(a) } else { self.refresh(a) }
@@ -1277,6 +1289,7 @@ impl Explorer {
                 scripts.extend(SCRIPTS.iter().enumerate().map(|(i, s)| m(s.1, SCRIPT + i as u32)));
                 let mut v = vec![m("Edit Data", EDIT_DATA).icon(ic::TABLE).key("F4"), console(), reference(), refresh(), sep(), rename(), sep(), ddl(), MenuItem::sub("SQL Scripts", scripts), sep()];
                 if *kind == DbTableKind::Table {
+                    v.push(MenuItem::sub("Import/Export", vec![m("Import Data from File…", IMPORT_DATA).icon(ic::IMPORT).enabled(super::importdlg::supported(&s))]));
                     v.push(m("Truncate…", TRUNCATE).enabled(write && s.driver != D::Jdbc))
                 }
                 v.push(drop());
