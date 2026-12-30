@@ -18,6 +18,7 @@ pub mod history;
 mod oracle;
 pub mod plan;
 pub mod plugin;
+mod schema_model;
 pub mod secrets;
 mod snowflake;
 pub mod source;

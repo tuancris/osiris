@@ -2,6 +2,8 @@ mod console;
 mod data;
 #[allow(dead_code)]
 mod dbicons;
+mod diagram;
+mod diagramlayout;
 mod engine;
 mod explorer;
 mod export;

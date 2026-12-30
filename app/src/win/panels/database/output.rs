@@ -3,6 +3,7 @@
 
 use super::engine::{self, Inbox, engine};
 use super::view::{DataView, IDS, Origin, Reply, discard_dialog};
+use super::diagram::{self, Diagram};
 use super::{dbicons as ic, exportdlg, sqlbar};
 use crate::icons::{self, Icon};
 use crate::win::app::{App, Focus, Hit, OpenDoc, Tool};
@@ -55,6 +56,8 @@ pub struct Output {
     tab: usize,
     /// Tables, tabs of the editor area.
     pages: Vec<DataView>,
+    /// Diagrams, tabs of the editor area too (`db:<id>#diagram|<title>`).
+    diagrams: Vec<Diagram>,
     /// The keyboard is in the editor area's page, not in the tool window.
     in_page: Option<u32>,
     dragged: u32,
@@ -68,15 +71,15 @@ pub fn is_page(page: &str) -> bool {
 }
 
 fn page_id(page: &str) -> Option<u32> {
-    page.strip_prefix("db:")?.split('|').next()?.parse().ok()
+    page.strip_prefix("db:")?.split(['|', '#']).next()?.parse().ok()
 }
 
 pub fn page_title(page: &str) -> String {
     page.split_once('|').map_or(page, |(_, t)| t).to_owned()
 }
 
-pub fn page_icon() -> Icon {
-    ic::TABLE
+pub fn page_icon(page: &str) -> Icon {
+    if page.split('|').next().is_some_and(|p| p.ends_with("#diagram")) { ic::SCHEMA } else { ic::TABLE }
 }
 
 /// Paints a table's editor tab.
@@ -92,6 +95,8 @@ pub fn paint_page(a: &mut App, page: &str, body: R) {
         a.gfx.fill(body, a.theme.island);
         if let Some(v) = o.pages.iter_mut().find(|v| v.id == id) {
             v.paint(a, body, focused);
+        } else if let Some(d) = o.diagram(id) {
+            d.paint(a, body);
         }
     });
 }
@@ -101,6 +106,8 @@ pub fn page_wheel(a: &mut App, x: f32, y: f32, lines: f32, horizontal: bool) {
     a.panel::<Output, _>(T, |o, _| {
         if let Some(v) = o.view_mut(id) {
             v.wheel(x, y, lines, horizontal);
+        } else if let Some(d) = o.diagram(id) {
+            d.wheel(x, y, lines, horizontal);
         }
     });
 }
@@ -112,6 +119,7 @@ pub fn closing(a: &mut App, i: usize) -> bool {
         let dirty = o.pages.iter().any(|v| v.id == id && v.dirty());
         if !dirty {
             o.pages.retain(|v| v.id != id);
+            o.diagrams.retain(|d| d.page != Some(id));
             o.in_page = o.in_page.filter(|p| *p != id);
         }
         dirty
@@ -157,14 +165,35 @@ pub fn open_table(a: &mut App, source: DataSource, schema: String, table: String
         id
     });
     let Some(id) = id else { return };
+    let title = a.panel::<Output, _>(T, |o, _| o.view_mut(id).map(|v| format!("{} [{}]", v.title, v.source.name))).flatten();
+    show_page(a, id, "", &title.unwrap_or_default());
+}
+
+/// Opens a diagram in an editor tab, or shows the tab that has it.
+pub fn open_diagram(a: &mut App, want: diagram::Want) {
+    let title = want.title.clone();
+    let id = a.panel::<Output, _>(T, |o, a| {
+        if let Some(d) = o.diagrams.iter().find(|d| d.want == want) {
+            return d.page;
+        }
+        let id = o.new_id();
+        o.diagrams.push(Diagram::new(a, want, Some(id)));
+        Some(id)
+    });
+    if let Some(Some(id)) = id {
+        show_page(a, id, "#diagram", &title);
+    }
+}
+
+/// Shows the editor tab of a page, adding it next to the active one.
+fn show_page(a: &mut App, id: u32, kind: &str, title: &str) {
     if let Some(i) = a.docs.iter().position(|d| d.page.as_deref().and_then(page_id) == Some(id)) {
         a.active = i;
     } else {
-        let title = a.panel::<Output, _>(T, |o, _| o.view_mut(id).map(|v| format!("{} [{}]", v.title, v.source.name))).flatten();
         let doc = crate::model::editor::Document::from_text(None, "");
         let lang = crate::model::highlight::languages().detect(std::path::Path::new("table.txt"), None);
         let hl = crate::model::highlight::Highlights::compute(&lang, &doc.rope, doc.version);
-        let page = Some(format!("db:{id}|{}", title.unwrap_or_default()));
+        let page = Some(format!("db:{id}{kind}|{title}"));
         let od = OpenDoc { tab: Default::default(), view: None, pinned: false, secondary: a.tab_group(), blame: None, lang_name: String::new(), comment: String::new(), lang, doc, hl, page };
         let at = if a.docs.is_empty() { 0 } else { a.active + 1 };
         a.docs.insert(at, od);
@@ -180,7 +209,7 @@ pub fn tip(id: u32) -> Option<(String, &'static str)> {
     if id < IDS {
         return (id == STOP).then(|| ("Stop".to_owned(), ""));
     }
-    super::view::tip(id).map(|(name, key)| (name.to_owned(), key))
+    diagram::tip(id % IDS).or_else(|| super::view::tip(id)).map(|(name, key)| (name.to_owned(), key))
 }
 
 /// The resize cursor over a column edge or the value panel's edge.
@@ -196,6 +225,10 @@ impl Output {
 
     pub fn view_mut(&mut self, id: u32) -> Option<&mut DataView> {
         self.pages.iter_mut().chain(&mut self.results).find(|v| v.id == id)
+    }
+
+    fn diagram(&mut self, id: u32) -> Option<&mut Diagram> {
+        self.diagrams.iter_mut().find(|d| d.page == Some(id))
     }
 
     /// The view with the keyboard.
@@ -354,9 +387,11 @@ impl Panel for Output {
     fn click(&mut self, a: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         self.dragged = id / IDS;
         if id >= IDS {
-            self.in_page = self.pages.iter().any(|v| v.id == id / IDS).then_some(id / IDS);
+            self.in_page = (self.pages.iter().any(|v| v.id == id / IDS) || self.diagram(id / IDS).is_some()).then_some(id / IDS);
             if let Some(v) = self.view_mut(id / IDS) {
                 v.click(a, id, x, y, clicks);
+            } else if let Some(d) = self.diagram(id / IDS) {
+                d.click(a, id % IDS, x, y, clicks);
             }
             return;
         }
@@ -400,15 +435,19 @@ impl Panel for Output {
             _ => {
                 if let Some(v) = self.view_mut(id / IDS) {
                     v.action(a, id);
+                } else if let Some(d) = self.diagram(id / IDS) {
+                    d.act(a, id % IDS);
                 }
             }
         }
     }
     fn context(&mut self, a: &mut App, id: u32, x: f32, y: f32) {
         if id >= IDS {
-            self.in_page = self.pages.iter().any(|v| v.id == id / IDS).then_some(id / IDS);
+            self.in_page = (self.pages.iter().any(|v| v.id == id / IDS) || self.diagram(id / IDS).is_some()).then_some(id / IDS);
             if let Some(v) = self.view_mut(id / IDS) {
                 v.context(a, id, x, y);
+            } else if let Some(d) = self.diagram(id / IDS) {
+                d.context(a, x, y);
             }
         } else if (TABS + 1..CLOSE_OTHERS).contains(&id) {
             let i = if id >= CLOSE { id - CLOSE } else { id - TABS - 1 };
@@ -428,6 +467,14 @@ impl Panel for Output {
         let id = self.dragged;
         if let Some(v) = self.view_mut(id) {
             v.drag(a, x, y);
+        } else if let Some(d) = self.diagram(id) {
+            d.dragged(x, y);
+        }
+    }
+    fn release(&mut self, _: &mut App, _: f32, _: f32) {
+        let id = self.dragged;
+        if let Some(d) = self.diagram(id) {
+            d.release();
         }
     }
     fn wheel(&mut self, _: &mut App, x: f32, y: f32, lines: f32) {
@@ -444,15 +491,24 @@ impl Panel for Output {
             self.tab = (self.tab + if vk == 0x27 { 1 } else { n - 1 }) % n;
             return true;
         }
+        if let Some(d) = self.in_page.and_then(|id| self.diagram(id)) {
+            return d.key(a, vk, m);
+        }
         self.current().is_some_and(|v| v.key(a, vk, m))
     }
     fn char(&mut self, a: &mut App, ch: char) -> bool {
+        if let Some(d) = self.in_page.and_then(|id| self.diagram(id)) {
+            return d.char(ch);
+        }
         self.current().is_some_and(|v| v.char(a, ch))
     }
     fn text_cursor(&self, id: u32) -> bool {
         id >= IDS && DataView::text_cursor(id)
     }
     fn poll(&mut self, a: &mut App) {
+        for d in &mut self.diagrams {
+            d.poll(a);
+        }
         let Some(e) = engine::running() else { return };
         for m in e.take(Inbox::Output) {
             let Ok(m) = m.downcast::<Msg>() else { continue };
@@ -480,6 +536,9 @@ impl Panel for Output {
 
 #[cfg(test)]
 impl Output {
+    pub fn shown_diagram(&mut self) -> &mut Diagram {
+        self.diagrams.last_mut().expect("a diagram")
+    }
     pub fn page_ids(&self) -> Vec<u32> {
         self.pages.iter().map(|v| v.id).collect()
     }

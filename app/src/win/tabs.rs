@@ -186,7 +186,7 @@ impl App {
         if d.pinned { self.gfx.ellipse(tr.x + 4., tr.y + 5., 2.5, t.accent); }
         let ic = match &d.page {
             Some(p) if super::whatsnew::is_page(p) => icons::INFO,
-            Some(p) if super::panels::database::is_page(p) => super::panels::database::page_icon(),
+            Some(p) if super::panels::database::is_page(p) => super::panels::database::page_icon(p),
             Some(p) => super::agents::tab_icon(p),
             None => d.doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),
         };

@@ -3,6 +3,7 @@
 //! level is read when it is first opened. A database other than the data source's own is the
 //! target `<id>:<database>` (see `ide_db::split_target`), which every `DbManager` call takes.
 
+use super::diagram::{self, Part, Want};
 use super::objects::{self, Kind, Object, SCRIPTS, Script};
 use super::sqltext::quote_ident;
 use super::*;
@@ -57,16 +58,16 @@ struct Load<V> {
     seq: u64,
     value: Option<Result<V, String>>,
 }
-type Key2 = (String, String);
-type Key3 = (String, String, String);
-type Members = (Vec<TableInfo>, SchemaObjects);
+pub(super) type Key2 = (String, String);
+pub(super) type Key3 = (String, String, String);
+pub(super) type Members = (Vec<TableInfo>, SchemaObjects);
 
 /// Where a node is: the connection target, schema and table.
 #[derive(Clone, Default, PartialEq, Debug)]
-struct At {
-    target: String,
-    schema: String,
-    table: String,
+pub struct At {
+    pub target: String,
+    pub schema: String,
+    pub table: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -126,7 +127,9 @@ pub(super) struct Row {
     badge: String,
 }
 
-enum Msg {
+pub enum Msg {
+    /// Shows a table in the tree, or (`true`) opens its rows.
+    Go(At, DbTableKind, bool),
     Databases(String, u64, Result<Databases, String>),
     Schemas(String, u64, Result<Vec<String>, String>),
     Members(Key2, u64, Result<Members, String>),
@@ -169,6 +172,8 @@ pub(super) struct Explorer {
     details: HashMap<Key3, Load<TableDetails>>,
     /// A node to select once it is there.
     want: Option<String>,
+    /// A table to show once its data source has told its databases.
+    goal: Option<(At, DbTableKind)>,
     pick: Option<Pick>,
     /// Compare Schema with ▸: the target and its schemas.
     compare: Vec<String>,
@@ -791,20 +796,29 @@ impl Explorer {
     }
 
     /// Selects a table, opening and loading what is around it.
-    fn reveal(&mut self, a: &App, target: &str, schema: &str, table: &str) {
+    fn reveal(&mut self, a: &App, target: &str, schema: &str, table: &str, kind: DbTableKind) {
         let Some(s) = self.source(target).cloned() else { return };
         let mut key = source_key(&s.id);
+        if let Some(f) = self.folders.iter().find(|f| f.sources.contains(&s.id)) {
+            self.open.insert(format!("f:{}", f.id));
+        }
         self.open.insert(key.clone());
+        self.load(a, &Item::Source(s.id.clone()), false);
         if lists_databases(&s) {
             let current = self.databases.get(&s.id).and_then(|l| l.value.as_ref()).and_then(|r| r.as_ref().ok()).map(|d| d.current.clone());
-            let Some(name) = split_target(target).1.map(str::to_owned).or(current) else { return };
+            let Some(name) = split_target(target).1.map(str::to_owned).or(current) else {
+                self.goal = Some((At { target: target.into(), schema: schema.into(), table: table.into() }, kind));
+                return self.rebuild();
+            };
             key = database_key(&s.id, &name);
             self.open.insert(key.clone());
+            self.load_schemas(a, target.into(), false);
         }
         key = join(&key, schema);
         self.open.insert(key.clone());
         self.load(a, &Item::Schema(At { target: target.into(), schema: schema.into(), table: String::new() }), false);
-        key = join(&key, "tables");
+        let dir = table_dir(kind);
+        key = join(&key, DIRS.iter().find(|d| d.0 == dir).map_or("tables", |d| d.1));
         self.open.insert(key.clone());
         self.want = Some(join(&key, table));
         self.rebuild();
@@ -881,6 +895,41 @@ impl Explorer {
     }
 
     // ------------------------------------------------------------ actions
+
+    /// The selected nodes.
+    fn selected(&self) -> Vec<&Item> {
+        self.tree.sel.iter().filter_map(|&i| self.tree.nodes.get(i)).map(|n| &n.data.item).collect()
+    }
+    /// Show Diagram: the tables of the selected schemas and folders, or the selected tables with
+    /// the ones linked to them.
+    fn diagram(&self) -> Option<Want> {
+        let mut parts: Vec<Part> = Vec::new();
+        let items = self.selected();
+        for i in &items {
+            let (at, kind) = match i {
+                Item::Schema(at) => (at, DbTableKind::Table),
+                Item::Dir(at, Dir::Tables) => (at, DbTableKind::Table),
+                Item::Dir(at, Dir::Views) => (at, DbTableKind::View),
+                Item::Dir(at, Dir::MatViews) => (at, DbTableKind::MaterializedView),
+                Item::Table(at, _) => {
+                    match parts.iter_mut().find(|p| p.names.is_some() && p.target == at.target && p.schema == at.schema) {
+                        Some(p) => p.names.get_or_insert_default().push(at.table.clone()),
+                        None => parts.push(Part { target: at.target.clone(), schema: at.schema.clone(), names: Some(vec![at.table.clone()]), kind: DbTableKind::Table }),
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            parts.push(Part { target: at.target.clone(), schema: at.schema.clone(), names: None, kind });
+        }
+        let title = match items[..] {
+            [Item::Table(at, _)] => at.table.clone(),
+            [i] => i.at()?.schema.clone(),
+            _ => "Diagram".into(),
+        };
+        let neighbours = parts.iter().all(|p| p.names.is_some());
+        (!parts.is_empty()).then_some(Want { title, parts, neighbours })
+    }
 
     /// Runs a statement in the background, then reads the target again.
     fn run(&self, a: &App, target: String, title: String, f: impl FnOnce(Arc<DbManager>) -> futures_box::Job) {
@@ -1161,12 +1210,12 @@ impl Explorer {
             }
             REFERENCED => {
                 if let Some(Item::ForeignKey { at, schema, table }) = item {
-                    self.reveal(a, &at.target, &schema, &table)
+                    self.reveal(a, &at.target, &schema, &table, DbTableKind::Table)
                 }
             }
             DIAGRAM => {
-                if let Some(at) = item.as_ref().and_then(Item::at) {
-                    schema::open(a, at.target.clone(), at.schema.clone(), None)
+                if let Some(want) = self.diagram() {
+                    diagram::open(a, want)
                 }
             }
             FOLDER_RENAME => {
@@ -1451,6 +1500,16 @@ impl Panel for Explorer {
             let Ok(v) = v.downcast::<Msg>() else { continue };
             changed = true;
             match *v {
+                Msg::Go(at, _, true) => {
+                    if let Some(s) = self.bound(&at.target) {
+                        a.close_dialog();
+                        output::open_table(a, s, at.schema, at.table);
+                    }
+                }
+                Msg::Go(at, kind, false) => {
+                    a.show_tool(T);
+                    self.reveal(a, &at.target, &at.schema, &at.table, kind);
+                }
                 Msg::Databases(k, seq, r) => {
                     if let Ok(d) = &r {
                         sqlbar::set_databases(&k, d)
@@ -1492,7 +1551,14 @@ impl Panel for Explorer {
             }
         }
         if changed {
-            self.rebuild()
+            self.rebuild();
+            if let Some((at, kind)) = self.goal.take() {
+                if self.databases.get(split_target(&at.target).0).is_some_and(|l| l.value.is_none()) {
+                    self.goal = Some((at, kind));
+                } else {
+                    self.reveal(a, &at.target, &at.schema, &at.table, kind);
+                }
+            }
         }
     }
     fn context(&mut self, a: &mut App, id: u32, x: f32, y: f32) {

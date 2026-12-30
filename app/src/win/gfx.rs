@@ -99,6 +99,7 @@ pub struct Gfx {
     hwnd_target: Option<ID2D1HwndRenderTarget>,
     dc5: Option<ID2D1DeviceContext5>,
     brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
+    dash: std::cell::OnceCell<Option<ID2D1StrokeStyle>>,
     formats: HashMap<Font, IDWriteTextFormat>,
     catalog_icons:RefCell<HashMap<blake3::Hash,ID2D1SvgDocument>>,
     svgs: RefCell<HashMap<usize, Option<(ID2D1SvgDocument, f32)>>>,
@@ -217,6 +218,7 @@ impl Gfx {
                 hwnd_target: None,
                 dc5: None,
                 brushes: RefCell::default(),
+                dash: Default::default(),
                 formats: HashMap::new(),
                 catalog_icons:Default::default(),
                 svgs: RefCell::default(),
@@ -544,6 +546,38 @@ impl Gfx {
 
     pub fn segment(&self,x:f32,y:f32,x2:f32,y2:f32,color:u32){
         unsafe{self.t().DrawLine(Vector2{X:x,Y:y},Vector2{X:x2,Y:y2},&self.brush(color),1.5,None)}
+    }
+    /// Everything drawn next is scaled by `z` and moved to (`x`, `y`), until [`Gfx::unzoom`].
+    pub fn zoom(&self, x: f32, y: f32, z: f32) {
+        unsafe { self.t().SetTransform(&Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: x, M32: y }) };
+    }
+    pub fn unzoom(&self) {
+        unsafe { self.t().SetTransform(&Matrix3x2::identity()) };
+    }
+    /// A line through `points`.
+    pub fn polyline(&self, points: &[(f32, f32)], c: u32, width: f32, dashed: bool) {
+        let b = self.brush(c);
+        let style = dashed.then(|| self.dashes()).flatten();
+        for p in points.windows(2) {
+            unsafe { self.t().DrawLine(Vector2 { X: p[0].0, Y: p[0].1 }, Vector2 { X: p[1].0, Y: p[1].1 }, &b, width, style.as_ref()) };
+        }
+    }
+    fn dashes(&self) -> Option<ID2D1StrokeStyle> {
+        let props = D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_DASH, ..Default::default() };
+        self.dash.get_or_init(|| unsafe { self.factory.CreateStrokeStyle(&props, None).ok() }).clone()
+    }
+    pub fn triangle(&self, p: [(f32, f32); 3], c: u32) {
+        unsafe {
+            let Ok(g) = self.factory.CreatePathGeometry() else { return };
+            let Ok(s) = g.Open() else { return };
+            let v = p.map(|p| Vector2 { X: p.0, Y: p.1 });
+            s.BeginFigure(v[0], D2D1_FIGURE_BEGIN_FILLED);
+            s.AddLines(&v[1..]);
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if s.Close().is_ok() {
+                self.t().FillGeometry(&g, &self.brush(c), None);
+            }
+        }
     }
     pub fn ellipse(&self, cx: f32, cy: f32, r: f32, c: u32) {
         let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
