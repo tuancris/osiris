@@ -800,6 +800,14 @@ pub fn cancel_all() {
     st(|s| s.files.values().filter_map(|f| f.run.as_ref()).for_each(|r| r.cancel.cancel()));
 }
 
+/// The tables and views of the models read for completion: target, schema, name and kind.
+pub(super) fn known_tables() -> Vec<((String, String, String), ide_db::DbTableKind)> {
+    st(|s| {
+        let ready = s.models.iter().filter_map(|(id, m)| if let Model::Ready(m) = m { Some((id, m)) } else { None });
+        ready.flat_map(|(id, m)| m.tables.iter().map(|t| ((id.clone(), t.schema.clone(), t.name.clone()), t.kind))).collect()
+    })
+}
+
 /// Statements after which names of the model may be others.
 fn defines(sql: &str) -> bool {
     let first = sql.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_lowercase();

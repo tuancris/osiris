@@ -13,7 +13,7 @@ use crate::win::navwin::tree::{Ev, Node, Tree};
 use crate::win::navwin::{ROWS, label};
 use crate::win::{input, sys};
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{Databases, DbObjectKind, DbVisibilityChange, SchemaObjects, TableDetails, TableInfo, source::DbSchemaSelection, split_target};
+use ide_db::{Databases, DbObjectKind, DbVisibilityChange, SchemaObjects, TableDetails, TableInfo, TableSize, source::DbSchemaSelection, split_target};
 use std::collections::{HashMap, HashSet};
 
 const T: Tool = Tool::Database;
@@ -46,6 +46,9 @@ const SCRIPT: u32 = 220;
 const NEW_TABLE: u32 = 230;
 const NEW_COLUMN: u32 = 231;
 const MODIFY: u32 = 232;
+const SIZES: u32 = 233;
+/// The objects Search Everywhere lists, by their place in `FOUND`.
+const FOUND_ID: u32 = 10_000_000;
 const TO_ROOT: u32 = 300;
 const TO_FOLDER: u32 = 301;
 const PICK_ALL: u32 = 999;
@@ -133,6 +136,7 @@ enum Msg {
     Schemas(String, u64, Result<Vec<String>, String>),
     Members(Key2, u64, Result<Members, String>),
     Details(Key3, u64, Result<TableDetails, String>),
+    Sizes(Key2, u64, Result<HashMap<String, TableSize>, String>),
     /// The data sources were edited.
     Sources(Option<PathBuf>, Result<(), String>),
     /// A statement ran on a target; the title is for its error.
@@ -169,6 +173,8 @@ pub(super) struct Explorer {
     schemas: HashMap<String, Load<Vec<String>>>,
     members: HashMap<Key2, Load<Members>>,
     details: HashMap<Key3, Load<TableDetails>>,
+    /// Read only with Show Table Sizes.
+    sizes: HashMap<Key2, Load<HashMap<String, TableSize>>>,
     /// A node to select once it is there.
     want: Option<String>,
     pick: Option<Pick>,
@@ -415,6 +421,7 @@ impl Explorer {
         self.databases.retain(|k, _| !gone(k));
         self.schemas.retain(|k, _| !gone(k));
         self.members.retain(|k, _| !gone(&k.0));
+        self.sizes.retain(|k, _| !gone(&k.0));
         self.details.retain(|k, _| !gone(&k.0));
         let node = database.map_or_else(|| source_key(source), |d| database_key(source, d));
         self.open.retain(|k| *k != node && !k.starts_with(&format!("{node}/")));
@@ -464,6 +471,20 @@ impl Explorer {
                             Err(e) => Err(engine::msg(e)),
                         };
                         Msg::Members(k, seq, r)
+                    });
+                }
+                let k = (at.target.clone(), at.schema.clone());
+                if sizes_on()
+                    && let Some(seq) = due(&mut self.sizes, k.clone(), &mut self.seq, again)
+                {
+                    let db = e.db(a.project.as_deref());
+                    e.run(Inbox::Explorer, async move {
+                        // The tables themselves are what connects.
+                        let r = match db.schemas(&k.0).await {
+                            Ok(_) => db.connected_table_sizes(&k.0, &k.1).await,
+                            Err(e) => Err(e),
+                        };
+                        Msg::Sizes(k, seq, r.map(|v| v.into_iter().map(|s| (s.name.clone(), s)).collect()).map_err(engine::msg))
                     });
                 }
             }
@@ -684,6 +705,7 @@ impl Explorer {
     fn add_members(&self, b: &mut Build, s: &DataSource, at: &At, parent: &str, depth: usize) {
         let Some((tables, o)) = b.value(parent, depth, self.members.get(&(at.target.clone(), at.schema.clone()))) else { return };
         let ok = |n: &str| passes(n, &s.introspection.object_filter);
+        let sizes = self.sizes.get(&(at.target.clone(), at.schema.clone())).filter(|_| sizes_on()).and_then(|l| l.value.as_ref()).and_then(|r| r.as_ref().ok());
         let mut any = false;
         for (dir, name) in DIRS {
             let count = match dir {
@@ -707,7 +729,11 @@ impl Explorer {
                     for t in tables.iter().filter(|t| table_dir(t.kind) == dir && ok(&t.name)) {
                         let key = join(&key, &t.name);
                         let at = At { table: t.name.clone(), ..at.clone() };
-                        let detail = t.comment.as_deref().map(one_line).unwrap_or_default();
+                        let mut detail = t.comment.as_deref().map(one_line).unwrap_or_default();
+                        if let Some(size) = sizes.and_then(|s| s.get(&t.name)) {
+                            let size = crate::win::viewers::size_text(size.total_bytes);
+                            detail = if detail.is_empty() { size } else { format!("{size} · {detail}") };
+                        }
                         if b.add(&key, d, true, &t.name, Item::Table(at.clone(), t.kind), detail, String::new()) {
                             self.add_details(b, &at, &key, d + 1);
                         }
@@ -1100,6 +1126,15 @@ impl Explorer {
                 objdlg::open(a, s, What::Truncate { schema: at.schema, table: at.table })
             }
             NEW_TABLE | NEW_COLUMN | MODIFY => self.design(a, id),
+            SIZES => {
+                crate::state::set("db.sizes", if sizes_on() { "0" } else { "1" });
+                let open: Vec<Item> = self.tree.nodes.iter().filter(|n| self.open.contains(&n.key) && matches!(n.data.item, Item::Schema(_))).map(|n| n.data.item.clone()).collect();
+                for i in open {
+                    self.load(a, &i, false);
+                }
+                self.rebuild();
+            }
+            FOUND_ID.. => open_found(a, (id - FOUND_ID) as usize),
             COPY_REF => {
                 let Some(item) = item else { return };
                 let d = source.map_or(D::Sqlite, |s| s.driver);
@@ -1260,7 +1295,7 @@ impl Explorer {
                 v.extend([sep(), drop()]);
                 v
             }
-            Item::Dir(_, Dir::Tables) => vec![MenuItem::sub("New", vec![console(), sep(), table()]), refresh()],
+            Item::Dir(_, Dir::Tables) => vec![MenuItem::sub("New", vec![console(), sep(), table()]), refresh(), sep(), m("Show Table Sizes", SIZES).checked(sizes_on())],
             Item::Dir(..) => vec![console(), refresh()],
             Item::Table(_, kind) => {
                 let mut scripts = ddls();
@@ -1289,6 +1324,55 @@ impl Explorer {
             Item::Other(..) => vec![refresh()],
             Item::Message(_) | Item::Folder(_) => vec![],
         }
+    }
+}
+
+fn sizes_on() -> bool {
+    crate::state::get("db.sizes").as_deref() == Some("1")
+}
+
+/// A table for Search Everywhere: its target, schema and name.
+type Found = (String, String, String);
+thread_local! {
+    static FOUND: std::cell::RefCell<Vec<Found>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// The tables and views read so far, by the tree or for completion: searching never connects.
+/// Each with where it is, its icon and what opens it.
+pub fn search_objects(a: &mut App) -> Vec<(String, String, icons::Icon, Action)> {
+    let mut all: std::collections::BTreeMap<Found, DbTableKind> = sqlbar::known_tables().into_iter().collect();
+    let mut names: HashMap<String, String> = HashMap::new();
+    if a.panels.contains_key(&T) {
+        a.panel::<Explorer, _>(T, |p, _| {
+            names = p.sources.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+            for ((target, schema), l) in &p.members {
+                if let Some(Ok((tables, _))) = &l.value {
+                    all.extend(tables.iter().map(|t| ((target.clone(), schema.clone(), t.name.clone()), t.kind)));
+                }
+            }
+        });
+    } else if !all.is_empty() {
+        names = engine(a.notify()).db(a.project.as_deref()).sources().unwrap_or_default().into_iter().map(|s| (s.id, s.name)).collect();
+    }
+    all.retain(|k, _| names.contains_key(split_target(&k.0).0));
+    let rows = all.iter().enumerate().map(|(i, ((target, schema, name), kind))| {
+        let (id, database) = split_target(target);
+        let place: Vec<&str> = [names[id].as_str(), database.unwrap_or_default(), schema].into_iter().filter(|s| !s.is_empty()).collect();
+        let icon = match kind {
+            DbTableKind::Table => ic::TABLE,
+            DbTableKind::View => ic::VIEW,
+            DbTableKind::MaterializedView => ic::MATVIEW,
+        };
+        (name.clone(), place.join(" · "), icon, Action::Panel(T, FOUND_ID + i as u32))
+    });
+    let rows = rows.collect();
+    FOUND.with(|f| *f.borrow_mut() = all.into_keys().collect());
+    rows
+}
+fn open_found(a: &mut App, i: usize) {
+    let Some((target, schema, table)) = FOUND.with(|f| f.borrow().get(i).cloned()) else { return };
+    let sources = engine(a.notify()).db(a.project.as_deref()).sources().unwrap_or_default();
+    if let Some(s) = sources.iter().find(|s| s.id == split_target(&target).0) {
+        output::open_table(a, sqlbar::on_target(s, &target), schema, table)
     }
 }
 
@@ -1463,6 +1547,7 @@ impl Panel for Explorer {
                 }
                 Msg::Schemas(k, seq, r) => put(&mut self.schemas, &k, seq, r),
                 Msg::Members(k, seq, r) => put(&mut self.members, &k, seq, r),
+                Msg::Sizes(k, seq, r) => put(&mut self.sizes, &k, seq, r),
                 Msg::Details(k, seq, r) => put(&mut self.details, &k, seq, r),
                 Msg::Sources(root, r) => {
                     if let Err(e) = r {
@@ -1539,6 +1624,9 @@ impl Explorer {
     /// The labels on screen.
     pub fn set_read_only(&mut self) {
         self.sources.iter_mut().for_each(|s| s.read_only = true)
+    }
+    pub fn detail(&self, label: &str) -> String {
+        self.tree.nodes.iter().find(|n| n.label == label).map(|n| n.data.detail.clone()).unwrap_or_default()
     }
     pub fn labels(&self) -> Vec<String> {
         (0..).map_while(|r| self.tree.at(r)).map(|n| n.label.clone()).collect()

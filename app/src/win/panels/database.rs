@@ -1,7 +1,7 @@
 mod console;
 mod data;
-#[allow(dead_code)]
 mod dbdialog;
+#[allow(dead_code)]
 mod dbicons;
 mod engine;
 mod explorer;
@@ -36,6 +36,7 @@ use dbicons as ic;
 use engine::{Inbox, engine};
 use explorer::Explorer;
 use ide_db::{DataSource, DbDriver as D, DbManager, DbSourceFolder, DbTableKind, source};
+pub use explorer::search_objects;
 pub use output::{closing, is_page, page_icon, page_title, page_wheel, paint_page, resizing, tip};
 pub use sqlbar::{SCHEMA_KIND, click as sql_click, command, completes, completions, gutter as sql_gutter, kind_icon, line as sql_line, run_console, supports, tip as sql_tip, toolbar as sql_toolbar};
 use std::{any::Any, path::PathBuf, sync::Arc};
