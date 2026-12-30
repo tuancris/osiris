@@ -808,6 +808,11 @@ pub(super) fn known_tables() -> Vec<((String, String, String), ide_db::DbTableKi
     })
 }
 
+/// Completion reads the names of data source `id` again.
+pub fn forget_models(id: &str) {
+    st(|s| s.models.retain(|k, _| ide_db::split_target(k).0 != id));
+}
+
 /// Statements after which names of the model may be others.
 fn defines(sql: &str) -> bool {
     let first = sql.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_lowercase();

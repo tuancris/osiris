@@ -3,6 +3,9 @@ mod data;
 mod dbdialog;
 #[allow(dead_code)]
 mod dbicons;
+mod dump;
+mod dumpdlg;
+mod dumprun;
 mod engine;
 mod explorer;
 mod export;
@@ -12,6 +15,7 @@ pub(in crate::win) mod grid;
 mod objdlg;
 mod objects;
 pub(in crate::win) mod output;
+mod runscript;
 mod schema;
 mod sql;
 mod sqlbar;

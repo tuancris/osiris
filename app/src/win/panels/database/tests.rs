@@ -19,6 +19,8 @@ use windows::{
 
 #[path = "tests/table.rs"]
 mod table;
+#[path = "tests/dump.rs"]
+mod dump;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 
