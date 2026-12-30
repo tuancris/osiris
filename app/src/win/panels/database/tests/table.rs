@@ -232,7 +232,32 @@ alter table design.orders rename to \"order\";"
         assert_eq!((t.foreign_keys.len(), t.checks.len(), t.comment.as_deref()), (1, 2, Some("Đơn hàng")));
         assert_eq!(t.columns[3].comment.as_deref(), Some("Ghi chú của khách"));
         assert_eq!(run(&db, &s, "select count(*) from design.\"order\"")[0][0].as_deref(), Some("2"));
+        // Search Everywhere knows the tables the tree has read, and opens one.
+        wait(a, "the tree", |a| tree(a, |p| p.labels().contains(&"order".into())));
+        a.open_popup();
+        for c in "customer".chars() {
+            a.on_char(c);
+        }
+        shot(a, "search-table.png");
+        let (name, detail, action) = {
+            let p = a.popup.as_ref().unwrap();
+            let r = &p.extras[usize::MAX - p.results[0]];
+            (r.0.clone(), r.1.clone(), r.2.clone())
+        };
+        assert_eq!((name.as_str(), detail.as_str()), ("customer", "local · design"));
+        a.popup = None;
+        let Action::Panel(_, id) = action else { panic!() };
+        act(a, id);
+        idle(a);
+        assert_eq!(a.docs[0].tab_title(a), "customer [local]");
+        // Sizes of the tables.
+        act(a, 233);
+        wait(a, "the sizes", |a| tree(a, |p| p.detail("order")).contains("KB"));
+        shot(a, "sizes.png");
+        act(a, 233);
+        assert!(!tree(a, |p| p.detail("order")).contains("KB"));
         // Another primary key.
+        row(a, "order", 1);
         act(a, 232);
         ready(a);
         choose(a, "remark");

@@ -1256,6 +1256,20 @@ impl DbManager {
         cancel: &CancellationToken,
         on_output: impl FnMut(Vec<tools::ToolLine>),
     ) -> IdeResult<Option<i32>> {
+        self.run_tool_with(id, executable, job, &[], cancel, on_output).await
+    }
+
+    /// [`run_tool`](Self::run_tool) with arguments the user added. A dump that fails or is
+    /// cancelled leaves no unfinished file behind.
+    pub async fn run_tool_with(
+        &self,
+        id: &str,
+        executable: &std::path::Path,
+        job: &tools::DbToolJob,
+        extra: &[String],
+        cancel: &CancellationToken,
+        on_output: impl FnMut(Vec<tools::ToolLine>),
+    ) -> IdeResult<Option<i32>> {
         let tool = job.tool();
         if !tool.is_program(executable) {
             return Err(IdeError::invalid(format!("{} is not {}", executable.display(), tool.program())));
@@ -1265,23 +1279,38 @@ impl DbManager {
             return Err(IdeError::invalid(format!("{} cannot connect to {}", tool.program(), source.name)));
         }
         // Keep the same route as the connected pool for the entire tool invocation.
-        let connection = self.connection(id).await?;
+        let connection = tokio::select! {
+            c = self.connection(id) => c?,
+            _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+        };
         let target = connection.target(&source);
         let password = self.password(&source).await;
-        let mut prepared = tools::prepare(job, executable, &target, password.as_deref())?;
+        let mut prepared = tools::prepare(job, executable, &target, password.as_deref(), extra)?;
         if source.external_tunnel.is_some() {
             // libpq gives PGHOSTADDR precedence over --host when choosing the TCP peer.
             prepared.env.push(("PGHOSTADDR".into(), target.host.clone()));
         }
-        tools::run(executable, &prepared.args, &prepared.env, prepared.input.as_deref(), cancel, on_output).await
+        let (input, cwd) = (prepared.input.as_deref(), prepared.cwd.as_deref());
+        let result = tools::run(executable, &prepared.args, &prepared.env, input, cwd, cancel, on_output).await;
+        let finished = prepared.finish(matches!(result, Ok(Some(0))));
+        let code = result?;
+        finished.map(|()| code)
     }
 
     /// The command [`DbManager::run_tool`] would run, for the dialogs' preview: the data source's
     /// own host and port (not a tunnel's local end), and no password.
     pub fn tool_preview(&self, id: &str, executable: &std::path::Path, job: &tools::DbToolJob) -> IdeResult<String> {
-        let source = self.source(id)?;
-        let prepared = tools::prepare(job, executable, &source, None)?;
-        Ok(tools::command_line(executable, &prepared.args, job.input()))
+        self.tool_preview_with(id, executable, job, &[])
+    }
+
+    pub fn tool_preview_with(
+        &self,
+        id: &str,
+        executable: &std::path::Path,
+        job: &tools::DbToolJob,
+        extra: &[String],
+    ) -> IdeResult<String> {
+        tools::preview(job, executable, &self.source(id)?, extra)
     }
 
     /// The PostgreSQL server's `server_version_num` (`150013` for 15.13).

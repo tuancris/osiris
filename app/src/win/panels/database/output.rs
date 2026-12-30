@@ -4,7 +4,7 @@
 use super::engine::{self, Inbox, engine};
 use super::view::{DataView, IDS, Origin, Reply, discard_dialog};
 use super::diagram::{self, Diagram};
-use super::{dbicons as ic, exportdlg, sqlbar};
+use super::{dbicons as ic, dumprun, exportdlg, sqlbar};
 use crate::icons::{self, Icon};
 use crate::win::app::{App, Focus, Hit, OpenDoc, Tool};
 use crate::win::gfx::{Align, Font, R};
@@ -38,6 +38,8 @@ pub enum Msg {
     Sql(sqlbar::Event),
     Clip(String),
     Exported(PathBuf, Result<usize, String>),
+    /// News from the client tools and script files.
+    Tool(dumprun::Event),
 }
 
 struct Line {
@@ -63,6 +65,8 @@ pub struct Output {
     dragged: u32,
     next: u32,
     exported: Option<PathBuf>,
+    /// Client tools and script files, each a tab.
+    pub runs: dumprun::Runs,
 }
 
 /// Whether an editor tab page is a table's.
@@ -207,7 +211,7 @@ fn show_page(a: &mut App, id: u32, kind: &str, title: &str) {
 /// Tooltips of the views and the tool window.
 pub fn tip(id: u32) -> Option<(String, &'static str)> {
     if id < IDS {
-        return (id == STOP).then(|| ("Stop".to_owned(), ""));
+        return if id == STOP { Some("Stop") } else { dumprun::tip(id) }.map(|t| (t.to_owned(), ""));
     }
     diagram::tip(id % IDS).or_else(|| super::view::tip(id)).map(|(name, key)| (name.to_owned(), key))
 }
@@ -235,6 +239,7 @@ impl Output {
     fn current(&mut self) -> Option<&mut DataView> {
         match self.in_page {
             Some(id) => self.view_mut(id),
+            None if self.runs.selected.is_some() => None,
             None => self.tab.checked_sub(1).and_then(|i| self.results.get_mut(i)),
         }
     }
@@ -252,6 +257,7 @@ impl Output {
     /// The former results of a console make room for new ones.
     pub fn clear_console(&mut self, console: &Path) {
         self.results.retain(|v| v.console.as_deref() != Some(console));
+        self.runs.selected = None;
         self.tab = 0;
         self.in_page = None;
     }
@@ -259,6 +265,7 @@ impl Output {
     pub fn ran(&mut self, a: &App, source: DataSource, console: PathBuf, origin: Origin, result: Result<QueryResult, String>) {
         let plan = if matches!(origin, Origin::Plan { .. }) { "EXPLAIN " } else { "" };
         self.line(format!("{}> {plan}{}", source.name, origin.sql().trim()), false);
+        self.runs.selected = None;
         let r = match result {
             Ok(r) => r,
             Err(e) => {
@@ -313,7 +320,7 @@ impl Output {
             let tw = a.gfx.measure(&label, Font::Ui13).min(200.0);
             let tr = R::new(x, r.y + 3.0, tw + 36.0 + if result.is_some() { 20.0 } else { 0.0 }, 26.0);
             let hit = Hit::Panel(T, TABS + i as u32);
-            if i == self.tab {
+            if i == self.tab && self.runs.selected.is_none() {
                 a.gfx.fill_round(tr, 4.0, t.stripe_selected);
             } else if a.is_hover(hit) {
                 a.gfx.fill_round(tr, 4.0, t.toolbar_hover);
@@ -332,6 +339,7 @@ impl Output {
             }
             x += tr.w + 4.0;
         }
+        dumprun::paint_tabs(&self.runs, a, r, x);
         a.gfx.unclip();
         a.gfx.fill(R::new(r.x, r.b() - 1.0, r.w, 1.0), t.border);
     }
@@ -360,7 +368,7 @@ impl Panel for Output {
     }
     fn actions(&self, _: &App) -> Vec<(u32, Icon, &'static str)> {
         let mut v = vec![(CLEAR, icons::DELETE, "Clear All")];
-        if sqlbar::running() {
+        if sqlbar::running() || self.runs.running() {
             v.insert(0, (STOP, icons::STOP, "Stop"));
         }
         v
@@ -371,13 +379,16 @@ impl Panel for Output {
         if self.in_page.is_some() && self.in_page != page {
             self.in_page = None;
         }
-        if self.log.is_empty() && self.results.is_empty() {
+        if self.log.is_empty() && self.results.is_empty() && self.runs.is_empty() {
             let text = if sqlbar::running() { "Executing…" } else { "Execute a statement of an SQL file with Ctrl+Enter" };
             return a.ui_empty(b, text, &[]);
         }
         self.tab = self.tab.min(self.results.len());
         self.paint_tabs(a, R::new(b.x, b.y, b.w, 32.0));
         let r = R::new(b.x, b.y + 32.0, b.w, (b.h - 32.0).max(0.0));
+        if self.runs.selected.is_some() {
+            return dumprun::paint(&mut self.runs, a, r);
+        }
         let focused = a.focus == Focus::Panel(T) && self.in_page.is_none();
         match self.tab.checked_sub(1).and_then(|i| self.results.get_mut(i)) {
             Some(v) => v.paint(a, r, focused),
@@ -397,8 +408,9 @@ impl Panel for Output {
         }
         self.in_page = None;
         match id {
+            _ if dumprun::IDS.contains(&id) => dumprun::act(self, a, id),
             CLOSE..CLOSE_OTHERS => self.close((id - CLOSE) as usize),
-            TABS..CLOSE => self.tab = (id - TABS) as usize,
+            TABS..CLOSE => (self.tab, self.runs.selected) = ((id - TABS) as usize, None),
             _ => {}
         }
     }
@@ -410,9 +422,14 @@ impl Panel for Output {
             CLEAR => {
                 self.log.clear();
                 self.results.clear();
+                self.runs.clear();
                 self.tab = 0;
             }
-            STOP => sqlbar::cancel_all(),
+            STOP => {
+                sqlbar::cancel_all();
+                self.runs.stop_all();
+            }
+            _ if dumprun::IDS.contains(&id) => dumprun::act(self, a, id),
             CLOSE_ALL => {
                 self.results.clear();
                 self.tab = 0;
@@ -449,6 +466,8 @@ impl Panel for Output {
             } else if let Some(d) = self.diagram(id / IDS) {
                 d.context(a, x, y);
             }
+        } else if dumprun::IDS.contains(&id) {
+            dumprun::context(self, a, id, x, y);
         } else if (TABS + 1..CLOSE_OTHERS).contains(&id) {
             let i = if id >= CLOSE { id - CLOSE } else { id - TABS - 1 };
             let item = |label: &str, id: u32| MenuItem::new(label, Action::Panel(T, id));
@@ -478,6 +497,9 @@ impl Panel for Output {
         }
     }
     fn wheel(&mut self, _: &mut App, x: f32, y: f32, lines: f32) {
+        if self.runs.selected.is_some() && self.in_page.is_none() {
+            return dumprun::wheel(&mut self.runs, lines);
+        }
         match self.tab.checked_sub(1).and_then(|i| self.results.get_mut(i)) {
             Some(v) if v.contains(x, y) => v.wheel(x, y, lines, false),
             Some(_) => {}
@@ -488,6 +510,7 @@ impl Panel for Output {
         // Alt+Right / Alt+Left: the next / previous result tab.
         if self.in_page.is_none() && m.alt && !m.ctrl && !m.shift && matches!(vk, 0x25 | 0x27) && !self.results.is_empty() {
             let n = self.results.len() + 1;
+            self.runs.selected = None;
             self.tab = (self.tab + if vk == 0x27 { 1 } else { n - 1 }) % n;
             return true;
         }
@@ -519,6 +542,7 @@ impl Panel for Output {
                     }
                 }
                 Msg::Sql(e) => sqlbar::event(a, self, e),
+                Msg::Tool(e) => dumprun::event(self, a, e),
                 Msg::Clip(text) => {
                     sys::clipboard_set(a.hwnd, &text);
                     a.flash("Copied to the clipboard");
