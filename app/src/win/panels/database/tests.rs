@@ -17,6 +17,8 @@ use windows::{
     core::w,
 };
 
+#[path = "tests/dump.rs"]
+mod dump;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 

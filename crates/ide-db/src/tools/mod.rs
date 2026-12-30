@@ -3,6 +3,7 @@
 //! running them.
 
 mod jobs;
+mod names;
 pub use jobs::*;
 
 use crate::source::{DataSource, DbDriver, DbSslMode};
@@ -252,6 +253,8 @@ pub struct DumpInfo {
     /// An SQL dump that runs `CREATE DATABASE` itself: `mysqldump --databases` / `--all-databases`,
     /// or `pg_dump --create`. Archives say `false`; `pg_restore --create` decides for them.
     pub creates_database: bool,
+    /// An SQL dump that drops what it creates, so that existing objects are lost.
+    pub drops: bool,
 }
 
 /// Blocking: reads at most the first 64 KiB, where both tools write their `CREATE DATABASE`.
@@ -259,7 +262,7 @@ pub fn dump_info(path: &Path) -> IdeResult<DumpInfo> {
     use std::io::Read;
     if path.is_dir() {
         let kind = if path.join("toc.dat").is_file() { DbDumpKind::PostgresArchive } else { DbDumpKind::Unknown };
-        return Ok(DumpInfo { kind, creates_database: false });
+        return Ok(DumpInfo { kind, creates_database: false, drops: false });
     }
     let mut head = Vec::with_capacity(64 * 1024);
     std::fs::File::open(path)
@@ -273,7 +276,8 @@ fn info_of(head: &[u8]) -> DumpInfo {
     let kind = kind_of(head);
     let sql = matches!(kind, DbDumpKind::PostgresSql | DbDumpKind::MysqlSql);
     let creates_database = sql && String::from_utf8_lossy(head).lines().any(|l| l.starts_with("CREATE DATABASE "));
-    DumpInfo { kind, creates_database }
+    let drops = sql && String::from_utf8_lossy(head).lines().any(|l| l.starts_with("DROP ") || l.starts_with("ALTER TABLE IF EXISTS "));
+    DumpInfo { kind, creates_database, drops }
 }
 
 fn kind_of(head: &[u8]) -> DbDumpKind {
@@ -401,16 +405,36 @@ struct SecretFile(PathBuf);
 
 impl SecretFile {
     fn mysql_password(password: &str) -> IdeResult<Self> {
+        let escaped = password.replace('\\', "\\\\").replace('"', "\\\"");
+        Self::write("cnf", &format!("[client]\npassword=\"{escaped}\"\n"))
+    }
+
+    /// The tools read their arguments and environment in the ANSI code page of Windows, but this
+    /// file as it is: the way to give libpq a name or password with letters outside ASCII.
+    fn pg_service(entries: &[(&str, &str)]) -> IdeResult<Self> {
+        let mut text = "[osiris]\n".to_owned();
+        for (key, value) in entries {
+            if value.contains(['\r', '\n']) {
+                return Err(IdeError::invalid(format!("the {key} must be on one line")));
+            }
+            text.push_str(&format!("{key}={value}\n"));
+        }
+        Self::write("conf", &text)
+    }
+
+    fn write(extension: &str, text: &str) -> IdeResult<Self> {
         use std::io::Write;
-        let path = std::env::temp_dir().join(format!("osiris-mysql-{}.cnf", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir();
+        #[cfg(windows)]
+        let dir = if names::ascii(&dir.to_string_lossy()) { dir } else { ide_core::process::short_path(&dir).unwrap_or(dir) };
+        let path = dir.join(format!("osiris-{}.{extension}", uuid::Uuid::new_v4()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&path)?;
         let secret = SecretFile(path);
-        let escaped = password.replace('\\', "\\\\").replace('"', "\\\"");
-        writeln!(file, "[client]\npassword=\"{escaped}\"")?;
+        file.write_all(text.as_bytes())?;
         Ok(secret)
     }
 
@@ -426,34 +450,90 @@ impl Drop for SecretFile {
     }
 }
 
-/// How a tool is started: connection arguments, then the job's, the environment, and the file
-/// piped to its standard input. Keep it until the tool exits: it owns the password file.
+/// How a tool is started: connection arguments, then the job's, the environment, the folder it
+/// starts in and the file piped to its standard input. Keep it until the tool exits: it owns the
+/// password file.
 pub struct Prepared {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub input: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    output: Option<names::Output>,
     _secret: Option<SecretFile>,
 }
 
-/// The command for `job` at `executable` against `source`. The password goes in `PGPASSWORD` or
-/// a MySQL option file, never in the arguments, which other users of the machine can read in the
-/// process list.
-pub fn prepare(job: &DbToolJob, executable: &Path, source: &DataSource, password: Option<&str>) -> IdeResult<Prepared> {
+impl Prepared {
+    /// Call when the tool has ended: puts a finished dump in its place and removes an unfinished one.
+    pub fn finish(&mut self, ok: bool) -> IdeResult<()> {
+        self.output.take().map_or(Ok(()), |o| o.finish(ok))
+    }
+}
+
+/// The command for `job` at `executable` against `source`, with the arguments the user added.
+/// The password goes in `PGPASSWORD` or an option file, never in the arguments, which other users
+/// of the machine can read in the process list.
+pub fn prepare(
+    job: &DbToolJob,
+    executable: &Path,
+    source: &DataSource,
+    password: Option<&str>,
+    extra: &[String],
+) -> IdeResult<Prepared> {
     job.check()?;
     let tool = job.tool();
+    let place = if cfg!(windows) { names::place(job)? } else { names::Place::of(job) };
     let (mut args, mut env) = connection(tool, executable, source);
-    args.extend(job.args());
+    let mut password = password.filter(|p| !p.is_empty());
     let mut secret = None;
-    match password.filter(|p| !p.is_empty()) {
-        Some(p) if tool.driver() == DbDriver::Mysql => {
+    if tool.driver() == DbDriver::Mysql {
+        if let Some(p) = password {
             let file = SecretFile::mysql_password(p)?;
             args.insert(0, file.arg());
             secret = Some(file);
         }
-        Some(p) => env.push(("PGPASSWORD".into(), p.to_owned())),
-        None => {}
+    } else {
+        let user = source.user.trim();
+        let entries: Vec<(&str, &str)> = [("dbname", source.database.as_str()), ("user", user), ("password", password.unwrap_or_default())]
+            .into_iter()
+            .filter(|(_, v)| !names::ascii(v))
+            .collect();
+        if cfg!(windows) && !entries.is_empty() {
+            let file = SecretFile::pg_service(&entries)?;
+            for (key, _) in &entries {
+                match *key {
+                    "dbname" => args.retain(|a| !a.starts_with("--dbname=")),
+                    "user" => args.retain(|a| !a.starts_with("--username=")),
+                    _ => password = None,
+                }
+            }
+            // The service gives what the connection string does not.
+            let name = args.iter().position(|a| a.starts_with("--dbname=")).map(|i| args.remove(i)["--dbname=".len()..].to_owned());
+            let name = name.map(|n| if n.starts_with("dbname=") { n } else { format!("dbname='{}'", n.replace('\\', "\\\\").replace('\'', "\\'")) });
+            args.push(format!("--dbname=service=osiris {}", name.unwrap_or_default()).trim_end().to_owned());
+            env.push(("PGSERVICEFILE".into(), file.0.to_string_lossy().into_owned()));
+            secret = Some(file);
+        }
+        if let Some(p) = password {
+            env.push(("PGPASSWORD".into(), p.to_owned()));
+        }
     }
-    Ok(Prepared { args, env, input: job.input().map(PathBuf::from), _secret: secret })
+    // Before the job's: databases, tables and archives are plain arguments and come last.
+    args.extend(extra.iter().cloned());
+    args.extend(place.job.args());
+    let input = place.input.or_else(|| job.input().map(PathBuf::from));
+    Ok(Prepared { args, env, input, cwd: place.cwd, output: place.output, _secret: secret })
+}
+
+/// What [`prepare`] stands for, as the user reads it: no password, and names as they are.
+pub fn preview(job: &DbToolJob, executable: &Path, source: &DataSource, extra: &[String]) -> IdeResult<String> {
+    job.check()?;
+    let (mut args, _) = connection(job.tool(), executable, source);
+    args.extend(extra.iter().map(|a| match a.split_once('=') {
+        Some(("--password", _)) => "--password=***".to_owned(),
+        _ => a.clone(),
+    }));
+    args.extend(job.args());
+    Ok(command_line(executable, &args, job.input()))
 }
 
 /// Runs `program` until it exits, passing its output in batches; `input` is piped to its standard
@@ -464,6 +544,7 @@ pub async fn run(
     args: &[String],
     env: &[(String, String)],
     input: Option<&Path>,
+    cwd: Option<&Path>,
     cancel: &CancellationToken,
     mut on_output: impl FnMut(Vec<ToolLine>),
 ) -> IdeResult<Option<i32>> {
@@ -481,6 +562,9 @@ pub async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     ide_core::process::prepare(cmd.as_std_mut());
     ide_core::process::own_group(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(|e| IdeError::invalid(format!("cannot start {}: {e}", program.display())))?;
@@ -683,7 +767,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("osiris-input-{}", uuid::Uuid::new_v4()));
         std::fs::write(&file, "from the file\n").unwrap();
         let mut lines = Vec::new();
-        run(Path::new("/bin/cat"), &[], &[], Some(&file), &CancellationToken::new(), |b| lines.extend(b))
+        run(Path::new("/bin/cat"), &[], &[], Some(&file), None, &CancellationToken::new(), |b| lines.extend(b))
             .await
             .unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -707,7 +791,7 @@ mod tests {
         let several = b"-- MySQL dump 10.13\n--\n-- Current Database: `shop`\n--\n\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop`;\nUSE `shop`;\n";
         assert!(info_of(several).creates_database);
         let pg = b"--\n-- PostgreSQL database dump\n--\nSET client_encoding = 'UTF8';\nCREATE DATABASE shop WITH TEMPLATE = template0;\n\\connect shop\n";
-        assert_eq!(info_of(pg), DumpInfo { kind: DbDumpKind::PostgresSql, creates_database: true });
+        assert_eq!(info_of(pg), DumpInfo { kind: DbDumpKind::PostgresSql, creates_database: true, drops: false });
         assert!(!info_of(b"CREATE DATABASE x;\n").creates_database, "only for a dump the tools wrote");
     }
 
@@ -724,6 +808,7 @@ mod tests {
             Path::new("/bin/sh"),
             &["-c".into(), "echo out; echo err >&2; exit 3".into()],
             &[],
+            None,
             None,
             &CancellationToken::new(),
             |batch| lines.extend(batch),
@@ -744,7 +829,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             stop.cancel();
         });
-        let result = run(Path::new("/bin/sh"), &["-c".into(), "sleep 30".into()], &[], None, &cancel, |_| {}).await;
+        let result = run(Path::new("/bin/sh"), &["-c".into(), "sleep 30".into()], &[], None, None, &cancel, |_| {}).await;
         assert!(result.is_err());
     }
 
@@ -823,11 +908,11 @@ mod tests {
             let mysql = job.tool().driver() == DbDriver::Mysql;
             let source = if mysql { DataSource { driver: DbDriver::Mysql, ..pg() } } else { pg() };
             let program = echo_tool(&dir, job.tool());
-            let prepared = prepare(&job, &program, &source, Some(SECRET)).unwrap();
+            let prepared = prepare(&job, &program, &source, Some(SECRET), &[]).unwrap();
             assert!(!prepared.args.iter().any(|a| a.contains(SECRET)), "{:?}", prepared.args);
             assert!(!mysql || prepared.env.is_empty(), "{:?}", prepared.env);
             let mut lines = Vec::new();
-            run(&program, &prepared.args, &prepared.env, None, &CancellationToken::new(), |b| lines.extend(b))
+            run(&program, &prepared.args, &prepared.env, None, None, &CancellationToken::new(), |b| lines.extend(b))
                 .await
                 .unwrap();
             let text: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();

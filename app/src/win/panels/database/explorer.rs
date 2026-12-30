@@ -44,6 +44,9 @@ const DIAGRAM: u32 = 212;
 const FOLDER_RENAME: u32 = 213;
 const FOLDER_DELETE: u32 = 214;
 const SCRIPT: u32 = 220;
+const DUMP: u32 = 250;
+const RESTORE: u32 = 251;
+const RUN_SCRIPT: u32 = 252;
 const TO_ROOT: u32 = 300;
 const TO_FOLDER: u32 = 301;
 const PICK_ALL: u32 = 999;
@@ -882,6 +885,48 @@ impl Explorer {
 
     // ------------------------------------------------------------ actions
 
+    /// A restore or script changed `target`: reads its open nodes again.
+    pub fn refresh_target(&mut self, a: &App, target: &str) {
+        let id = split_target(target);
+        let (source, database) = (source_key(id.0), id.1.map(|d| database_key(id.0, d)));
+        let find = |k: &String| self.tree.nodes.iter().position(|n| n.key == *k);
+        if let Some(i) = database.as_ref().and_then(find).or_else(|| find(&source)) {
+            self.refresh_at(a, i);
+        }
+        self.rebuild();
+    }
+    /// What Export and Restore with the client tools, and Run SQL Script, work on.
+    fn scope(&self, item: &Item) -> Option<dumpdlg::Scope> {
+        let source = self.bound(item.target()?)?;
+        let at = item.at().cloned().unwrap_or_default();
+        let database = match item {
+            Item::Database { name, .. } => name.clone(),
+            _ => split_target(&source.id).1.map_or_else(|| source.database.clone(), str::to_owned),
+        };
+        Some(dumpdlg::Scope { source, database, schema: at.schema, table: at.table })
+    }
+    fn dump_items(s: &DataSource, restore: bool) -> Vec<MenuItem> {
+        let (dump, load) = match s.driver {
+            D::Postgres => ("Export with 'pg_dump'…", "Restore with 'pg_restore'/'psql'…"),
+            D::Mysql => ("Export with 'mysqldump'…", "Restore with 'mysql'…"),
+            _ => return vec![],
+        };
+        let mut v = vec![MenuItem::new(dump, Action::Panel(T, DUMP))];
+        if restore {
+            v.push(MenuItem::new(load, Action::Panel(T, RESTORE)).enabled(!s.read_only));
+        }
+        v
+    }
+    /// SQL Scripts and Import/Export of a data source, database or schema.
+    fn script_items(s: &DataSource) -> Vec<MenuItem> {
+        let mut v = vec![MenuItem::sub("SQL Scripts", vec![MenuItem::new("Run SQL Script…", Action::Panel(T, RUN_SCRIPT)).icon(icons::RUN)])];
+        let dump = Self::dump_items(s, true);
+        if !dump.is_empty() {
+            v.push(MenuItem::sub("Import/Export", dump));
+        }
+        v
+    }
+
     /// Runs a statement in the background, then reads the target again.
     fn run(&self, a: &App, target: String, title: String, f: impl FnOnce(Arc<DbManager>) -> futures_box::Job) {
         let e = engine(a.notify());
@@ -1182,6 +1227,17 @@ impl Explorer {
                     a.panel::<Explorer, _>(T, |p, a| p.edit_folders(a, |v| v.retain(|f| f.id != id)));
                 })))
             }
+            DUMP | RESTORE => {
+                if let Some(scope) = item.as_ref().and_then(|i| self.scope(i)) {
+                    let d = dumpdlg::DumpDialog::new(a, scope, id == RESTORE);
+                    a.open_dialog(Box::new(d));
+                }
+            }
+            RUN_SCRIPT => {
+                if let Some(s) = item.as_ref().and_then(|i| self.scope(i)) {
+                    runscript::open(a, s.source.id, s.source.name, s.source.driver, Some(s.schema).filter(|s| !s.is_empty()));
+                }
+            }
             TO_ROOT..PICK_ALL => {
                 let (Some(s), to) = (source, id.checked_sub(TO_FOLDER).and_then(|i| self.folders.get(i as usize)).map(|f| f.id.clone())) else { return };
                 self.edit_folders(a, |v| {
@@ -1231,7 +1287,7 @@ impl Explorer {
                 }
                 let mut folders: Vec<MenuItem> = self.folders.iter().enumerate().take(600).map(|(i, f)| m(&f.name, TO_FOLDER + i as u32).icon(ic::FOLDER).checked(f.sources.contains(&s.id))).collect();
                 folders.push(m("Root", TO_ROOT));
-                vec![
+                let mut v = vec![
                     m("Properties", PROPERTIES).icon(ic::PROPERTIES),
                     sep(),
                     MenuItem::sub("New", new),
@@ -1243,8 +1299,10 @@ impl Explorer {
                     sep(),
                     m("Rename…", RENAME).key("Shift+F6"),
                     sep(),
-                    m("Remove Data Source…", REMOVE).key("Delete"),
-                ]
+                ];
+                v.extend(Self::script_items(&s));
+                v.extend([sep(), m("Remove Data Source…", REMOVE).key("Delete")]);
+                v
             }
             Item::Database { target, current, .. } => {
                 let live = self.schemas.contains_key(target);
@@ -1252,18 +1310,21 @@ impl Explorer {
                 if schemas {
                     new.extend([sep(), m("Schema…", NEW_SCHEMA).icon(ic::SCHEMA).enabled(write)])
                 }
-                vec![
+                let mut v = vec![
                     MenuItem::sub("New", new),
                     reference(),
                     refresh(),
                     m("Deactivate", DISCONNECT).icon(ic::DISCONNECT).enabled(live && !current),
                     sep(),
-                    m("Drop…", DROP).key("Delete").enabled(write && !current && s.driver != D::Snowflake),
-                ]
+                ];
+                v.extend(Self::script_items(&s));
+                v.extend([sep(), m("Drop…", DROP).key("Delete").enabled(write && !current && s.driver != D::Snowflake)]);
+                v
             }
             Item::Schema(at) => {
                 self.compare = self.schemas.get(&at.target).and_then(|l| l.value.as_ref()).and_then(|r| r.as_ref().ok()).map(|v| v.iter().filter(|n| **n != at.schema).take((ROWS - COMPARE) as usize).cloned().collect()).unwrap_or_default();
                 let mut v = vec![console(), reference(), refresh(), sep(), rename(), sep(), m("Show Diagram", DIAGRAM)];
+                v.extend(Self::script_items(&s));
                 if !self.compare.is_empty() {
                     v.push(MenuItem::sub("Compare Schema with", self.compare.iter().enumerate().map(|(i, n)| m(n, COMPARE + i as u32).icon(ic::SCHEMA)).collect()))
                 }
@@ -1277,6 +1338,10 @@ impl Explorer {
                 scripts.extend(SCRIPTS.iter().enumerate().map(|(i, s)| m(s.1, SCRIPT + i as u32)));
                 let mut v = vec![m("Edit Data", EDIT_DATA).icon(ic::TABLE).key("F4"), console(), reference(), refresh(), sep(), rename(), sep(), ddl(), MenuItem::sub("SQL Scripts", scripts), sep()];
                 if *kind == DbTableKind::Table {
+                    let dump = Self::dump_items(&s, false);
+                    if !dump.is_empty() {
+                        v.push(MenuItem::sub("Import/Export", dump));
+                    }
                     v.push(m("Truncate…", TRUNCATE).enabled(write && s.driver != D::Jdbc))
                 }
                 v.push(drop());
