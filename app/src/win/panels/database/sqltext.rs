@@ -81,8 +81,14 @@ pub fn utf16_of_char(text: &str, ch: usize) -> u32 {
 fn plain_ident(name: &str, driver: DbDriver) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else { return false };
-    // PostgreSQL folds unquoted names to lower case; a name with capitals needs quotes.
-    let ok = |c: char| c == '_' || c.is_ascii_digit() || if driver == DbDriver::Postgres { c.is_ascii_lowercase() } else { c.is_ascii_alphabetic() };
+    // PostgreSQL folds unquoted names to lower case, Oracle and Snowflake to upper case.
+    let ok = |c: char| {
+        c == '_' || c.is_ascii_digit() || match driver {
+            DbDriver::Postgres => c.is_ascii_lowercase(),
+            DbDriver::Oracle | DbDriver::Snowflake => c.is_ascii_uppercase(),
+            _ => c.is_ascii_alphabetic(),
+        }
+    };
     (first == '_' || first.is_ascii_alphabetic()) && ok(first) && chars.all(ok) && !RESERVED.contains(&name.to_ascii_lowercase().as_str())
 }
 

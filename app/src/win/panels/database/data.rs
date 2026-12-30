@@ -334,7 +334,7 @@ mod tests {
     use ide_db::TableDetails;
 
     fn column(name: &str, ty: &str, primary_key: bool) -> ColumnInfo {
-        ColumnInfo { name: name.into(), data_type: ty.into(), nullable: !primary_key, default: None, primary_key, comment: None }
+        ColumnInfo { name: name.into(), data_type: ty.into(), nullable: !primary_key, default: None, primary_key, comment: None, default_constraint: None }
     }
 
     pub fn result(cols: &[(&str, &str)], rows: Vec<Vec<Cell>>) -> QueryResult {
