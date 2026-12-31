@@ -287,7 +287,7 @@ fn several_tables_drop_together() {
 fn quick_documentation_tells_what_a_table_is() {
     with(|a, _, s| {
         sql(a, &s.id, &SHOP);
-        sql(a, &s.id, &["INSERT INTO partner (id, name) VALUES (1, 'Sơn Hà')", "CREATE TABLE stock (id INTEGER PRIMARY KEY, qty INTEGER, CONSTRAINT qty_ok CHECK (qty > 0))"]);
+        sql(a, &s.id, &["INSERT INTO partner (id, name) VALUES (1, 'Sơn Hà')"]);
         tables(a);
         row(a, "partner", 1);
         a.focus = Focus::Panel(Tool::Database);
@@ -306,15 +306,6 @@ fn quick_documentation_tells_what_a_table_is() {
         unsafe { let _ = SetKeyboardState(&[0; 256]); }
         a.on_key(VK_F4.0);
         wait(a, "rows", |a| a.dialog.is_none() && a.docs.first().is_some_and(|d| d.tab_title(a).starts_with("partner")));
-        // Check constraints have their own folder.
-        row(a, "stock", 1);
-        a.focus = Focus::Panel(Tool::Database);
-        key(a, "right");
-        row(a, "checks", 2);
-        row(a, "qty_ok", 1);
-        assert!(tree(a, |p| p.detail("qty_ok")).contains("qty > 0"));
-        act(a, 282);
-        assert!(doc(a).1.contains("qty_ok"));
     });
 }
 
@@ -413,6 +404,23 @@ fn pg_structures_compare_and_migrate() {
         a.show_tool(Tool::Database);
         a.panel::<Explorer, _>(Tool::Database, |p, a| p.reload(a));
         a.paint();
+        // Check constraints have their own folder and documentation.
+        for r in ["scratch", "qa_schema_cmp", "new", "tables"] {
+            if !tree(a, |p| p.labels().iter().any(|l| l == "invoice")) {
+                row(a, r, 2);
+            }
+        }
+        row(a, "invoice", 1);
+        a.focus = Focus::Panel(Tool::Database);
+        key(a, "right");
+        row(a, "checks", 2);
+        row(a, "total_ok", 1);
+        assert!(tree(a, |p| p.detail("total_ok")).contains("total >= "));
+        act(a, 282);
+        shot(a, "check-doc.png");
+        let text = a.with_dialog(|d, _| d.as_any().downcast_mut::<super::super::quickdoc::QuickDoc>().map(|q| q.text())).flatten().unwrap();
+        assert!(text.contains("total_ok"), "{text}");
+        a.close_dialog();
         let source = Some((s.clone(), "new".to_owned()));
         super::super::comparedlg::open(a, source);
         wait(a, "schemas", |a| compare(a, |d| d.schemas(0).len() >= 2 && d.schemas(1).len() >= 2));

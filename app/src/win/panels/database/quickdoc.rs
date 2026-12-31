@@ -276,6 +276,8 @@ impl Dialog for QuickDoc {
         if std::mem::take(&mut self.stale) {
             self.layout(a)
         }
+        // Not against the edge of the window.
+        self.at.0 = self.at.0.min(a.width - W - 8.0);
     }
     fn done(&self) -> bool {
         self.done
