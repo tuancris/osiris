@@ -126,7 +126,6 @@ impl<T> Tree<T> {
         self.nodes[i].branch && !self.closed.contains(&self.nodes[i].key)
     }
     /// The node painted on row `row`.
-    #[cfg(test)]
     pub fn at(&self, row: usize) -> Option<&Node<T>> {
         self.nodes.get(*self.rows.get(row)?)
     }
