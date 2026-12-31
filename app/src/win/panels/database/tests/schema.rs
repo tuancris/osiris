@@ -148,7 +148,7 @@ fn a_table_shows_with_its_neighbours() {
 
 fn server(a: &mut App, database: &str) -> DataSource {
     let port: u16 = std::env::var("OSIRIS_PG_PORT").unwrap().parse().unwrap();
-    let s = DataSource { name: "scratch".into(), id: fresh_id(), driver: D::Postgres, host: "127.0.0.1".into(), port: Some(port), user: "qa".into(), database: database.into(), ..Default::default() };
+    let s = DataSource { name: format!("scratch {database}"), id: fresh_id(), driver: D::Postgres, host: "127.0.0.1".into(), port: Some(port), user: "qa".into(), database: database.into(), ..Default::default() };
     let db = engine(a.notify()).db(a.project.as_deref());
     let mut all = db.sources().unwrap();
     all.push(s.clone());
@@ -392,6 +392,8 @@ fn pg_structures_compare_and_migrate() {
     with(|a, _, _| {
         let admin = server(a, "postgres");
         sql(a, &admin.id, &["drop database if exists qa_schema_cmp with (force)", "create database qa_schema_cmp"]);
+        // Its connection belongs to a runtime that is gone.
+        block(engine(a.notify()).db(a.project.as_deref()).disconnect_source(&admin.id));
         let s = server(a, "qa_schema_cmp");
         sql(a, &s.id, &[
             "create schema old", "create schema new",
@@ -401,11 +403,12 @@ fn pg_structures_compare_and_migrate() {
             "create table old.partner (id serial primary key, name varchar(40), fax text)",
             "create table old.gone (id int)",
         ]);
+        block(engine(a.notify()).db(a.project.as_deref()).disconnect_source(&s.id));
         a.show_tool(Tool::Database);
         a.panel::<Explorer, _>(Tool::Database, |p, a| p.reload(a));
         a.paint();
         // Check constraints have their own folder and documentation.
-        for r in ["scratch", "qa_schema_cmp", "new", "tables"] {
+        for r in ["scratch qa_schema_cmp", "qa_schema_cmp", "new", "tables"] {
             if !tree(a, |p| p.labels().iter().any(|l| l == "invoice")) {
                 row(a, r, 2);
             }
