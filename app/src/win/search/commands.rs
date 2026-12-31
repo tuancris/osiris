@@ -75,7 +75,7 @@ pub fn key(a: &App, vk: u16, m: &Mods) -> Option<&'static str> {
     let id = match (m.ctrl, m.shift, m.alt, VIRTUAL_KEY(vk)) {
         (true, true, false, VK_F) if a.focus != Focus::Tree => "find.inPath",
         (true, true, false, VK_R) if a.focus != Focus::Tree => "find.replaceInPath",
-        (true, false, false, VK_F12) => "navigate.fileStructure",
+        (true, false, false, VK_F12) if a.focus != Focus::Panel(Tool::DatabaseOutput) => "navigate.fileStructure",
         _ => return None,
     };
     supports(a, id).filter(|s| s.0).map(|_| id)

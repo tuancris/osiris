@@ -19,6 +19,9 @@ use crate::win::ui::TextField;
 use ide_core::CancellationToken;
 use ide_db::{DataSource, DbDriver, DbManager, SortKey, TablePage};
 use std::sync::Arc;
+#[path = "viewplus.rs"]
+mod plus;
+pub use plus::Goto;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// Hit and menu ids of one view: `base + id`.
@@ -65,6 +68,30 @@ const REVERT_SELECTED: u32 = 189;
 const SHOW_VALUE: u32 = 190;
 const SHOW_AGGREGATES: u32 = 191;
 const TRANSPOSE: u32 = 192;
+pub const IMPORT: u32 = 200;
+pub const AUTO: u32 = 201;
+pub const PREVIEW: u32 = 202;
+pub const COLUMNS: u32 = 203;
+pub const COUNT: u32 = 204;
+pub const CLONE: u32 = 205;
+pub const PASTE_NEW: u32 = 206;
+const SAVE_VALUE: u32 = 207;
+const LOAD_VALUE: u32 = 208;
+const HIDE_COLUMN: u32 = 209;
+const GO_ROW: u32 = 210;
+const HISTORY_WHERE: u32 = 211;
+const HISTORY_ORDER: u32 = 212;
+const PASTE: u32 = 213;
+const AUTO_CUSTOM: u32 = 214;
+const AUTO_PAUSE: u32 = 215;
+/// Filter by ▸.
+const FILTER_OPS: u32 = 220;
+const AUTO_EVERY: u32 = 240;
+const SUGGESTED: u32 = 250;
+const HISTORY: u32 = 270;
+/// Values of an enum or boolean cell; the last one is NULL.
+pub const CHOICE: u32 = 300;
+pub const RELATED: u32 = 600;
 
 const PAGE_SIZES: [u64; 5] = [10, 100, 500, 1000, 5000];
 const BAR_H: f32 = 32.0;
@@ -90,6 +117,13 @@ pub fn tip(id: u32) -> Option<(&'static str, &'static str)> {
         FIND_PREVIOUS => ("Previous Occurrence", "Shift+Enter"),
         FIND_NEXT => ("Next Occurrence", "Enter"),
         FIND_CLOSE => ("Close", "Escape"),
+        IMPORT => ("Import Data from File…", ""),
+        AUTO => ("Auto-Refresh", ""),
+        PREVIEW => ("Preview Pending Changes", ""),
+        COLUMNS => ("Columns", "Ctrl+F12"),
+        COUNT => ("Count all rows", ""),
+        HISTORY_WHERE => ("Filter History", "Down"),
+        HISTORY_ORDER => ("Order by History", "Down"),
         _ => return None,
     })
 }
@@ -160,6 +194,11 @@ pub enum Loaded {
 pub enum Reply {
     Page(Request, Result<Loaded, String>),
     Applied(Result<u64, String>),
+    /// Keys that point to the table and values of its enums.
+    Relations(ide_db::grid::TableRelations),
+    Count(Result<u64, String>),
+    /// The statements Submit would run.
+    Statements(Result<Vec<String>, String>),
 }
 
 /// Reads one page of a table or a query.
@@ -189,6 +228,11 @@ fn repeatable(sql: &str) -> bool {
         Some("with") => !words.any(|w| matches!(w, "insert" | "update" | "delete" | "merge")),
         _ => false,
     }
+}
+
+/// The CSV options chosen in Export Data.
+fn csv_style() -> super::export::CsvStyle {
+    super::export::CsvStyle::load(&crate::state::get("db.csv").unwrap_or_default())
 }
 
 /// The table a simple query reads, as written, for SQL Inserts and the export's file name.
@@ -241,6 +285,9 @@ pub struct DataView {
     find_r: R,
     split_r: R,
     pressed: u32,
+    /// A result tab that stays when its file runs again.
+    pub pinned: bool,
+    plus: plus::Plus,
 }
 
 impl Drop for DataView {
@@ -292,6 +339,8 @@ impl DataView {
             find_r: R::default(),
             split_r: R::default(),
             pressed: 0,
+            pinned: false,
+            plus: plus::Plus::default(),
         }
     }
 
@@ -374,15 +423,22 @@ impl DataView {
     }
 
     fn accept(&mut self, r: Request, loaded: Loaded) {
-        let page = match loaded {
+        let mut page = match loaded {
             Loaded::Table(p) => Page::table(p, r.offset),
             Loaded::Query(q) => Page::query(q, r.offset),
         };
+        if self.source.driver == DbDriver::Postgres {
+            page.name_booleans();
+        }
         let same = self.page.as_ref().is_some_and(|p| p.names() == page.names());
         let moved = self.now.offset != r.offset || self.now.sort != r.sort || self.now.filter != r.filter;
         if !same {
             self.grid.reset();
-        } else if moved {
+            self.plus.order.clear();
+        } else if let Some(old) = &self.page {
+            page.arrange(old.arranged().to_vec());
+        }
+        if same && moved {
             self.grid.scroll.1 = 0.0;
         }
         self.grid.edit = None;
@@ -398,37 +454,64 @@ impl DataView {
             _ if !page.has_key() => "Read-only: the table has no primary key to identify rows.".into(),
             _ => String::new(),
         };
-        let names = page.names();
         self.grid.sort = match self.origin {
-            Origin::Table { .. } => {
-                r.sort.iter().filter_map(|k| Some((names.iter().position(|n| *n == k.column)?, k.descending))).collect()
-            }
+            Origin::Table { .. } => r.sort.iter().filter_map(|k| Some((page.shown_at(&k.column)?, k.descending))).collect(),
             Origin::Query { .. } | Origin::Plan { .. } => vec![],
         };
-        self.filter.set(r.filter.clone());
-        self.order.set(order_text(&r.sort));
+        if self.now.filter != r.filter {
+            self.plus.total = None;
+        }
+        // Text typed while the page was loading stays.
+        if self.pane != Pane::Where || self.filter.text == self.now.filter || self.filter.text.trim() == r.filter {
+            self.filter.set(r.filter.clone());
+        }
+        if self.pane != Pane::Order || moved {
+            self.order.set(order_text(&r.sort));
+        }
         self.now = r;
         self.page = Some(page);
     }
 
     pub fn reply(&mut self, a: &mut App, seq: u64, reply: Reply) {
+        let reply = match reply {
+            Reply::Relations(r) => return self.plus.relations = Some(r),
+            Reply::Count(r) => return self.counted(r),
+            r => r,
+        };
         if seq != self.seq {
             return;
         }
         self.busy = false;
         match reply {
-            Reply::Page(r, Ok(loaded)) => self.accept(r, loaded),
-            Reply::Page(_, Err(e)) => self.error = Some(e),
+            Reply::Relations(_) | Reply::Count(_) => {}
+            Reply::Statements(Ok(s)) => super::editdlg::preview(a, self.id, &self.title, s),
+            Reply::Statements(Err(e)) => self.error = Some(e),
+            Reply::Page(r, Ok(loaded)) => {
+                self.accept(r, loaded);
+                self.ask_relations(a);
+                self.tick_later(a);
+            }
+            Reply::Page(_, Err(e)) => {
+                // A failing refresh is not tried again and again.
+                self.plus.paused = true;
+                self.error = Some(e);
+            }
             Reply::Applied(Ok(n)) => {
                 a.flash(format!("{}: {n} row(s) changed", self.title));
+                self.plus.total = None;
                 self.fetch(a, self.now.clone());
             }
             Reply::Applied(Err(e)) => self.error = Some(e),
         }
     }
 
+    /// Submit: rows are deleted only after a look at the statements.
     fn submit(&mut self, a: &App) {
         self.commit_edit();
+        if self.page.as_ref().is_some_and(Page::deletes) { self.preview(a) } else { self.submit_now(a) }
+    }
+
+    pub fn submit_now(&mut self, a: &App) {
         let Origin::Table { schema, table } = self.origin.clone() else { return };
         if self.busy || !self.dirty() {
             return;
@@ -501,9 +584,8 @@ impl DataView {
     }
 
     fn commit_edit(&mut self) {
-        let ev = self.grid.commit(Step::Stay);
-        if let (Ev::Commit(r, c, v, _), Some(p)) = (ev, &mut self.page) {
-            p.set(r, c, Some(v));
+        if let Ev::Commit(r, c, v, _) = self.grid.commit(Step::Stay) {
+            self.put_typed(r, c, v);
         }
     }
 
@@ -575,6 +657,10 @@ impl DataView {
             return;
         }
         let (mut bottom, mut right) = (top, left);
+        // Rows past the last one become new rows.
+        for _ in p.len()..top + rows.len() {
+            p.add_row();
+        }
         for (i, row) in rows.into_iter().enumerate() {
             for (j, v) in row.into_iter().enumerate() {
                 let (r, c) = (top + i, left + j);
@@ -584,6 +670,7 @@ impl DataView {
                 }
             }
         }
+        self.grid.clamp(p.len(), p.heads().len());
         self.grid.sel = Some(grid::Sel { r0: top, c0: left, r1: bottom, c1: right });
     }
 
@@ -592,8 +679,9 @@ impl DataView {
     /// The rows of this page.
     pub fn table(&self) -> Option<Table> {
         let p = self.page.as_ref()?;
-        let cols: Vec<usize> = (0..p.heads().len()).collect();
-        Some(p.extract(0..p.len(), &cols, self.target(), self.source.driver))
+        let mut t = p.extract_all(0..p.len(), self.target(), self.source.driver);
+        t.csv = csv_style();
+        Some(t)
     }
 
     fn copy(&self, a: &App, format: Option<Format>, header: bool) {
@@ -606,19 +694,14 @@ impl DataView {
         }
         let format = format.unwrap_or(if self.extractor == Format::Csv { Format::Csv } else { Format::Tsv });
         // SQL needs the key columns: it takes whole rows.
-        let cols: Vec<usize> =
-            if matches!(format, Format::Inserts | Format::Updates) { (0..p.heads().len()).collect() } else { s.cols().collect() };
-        let t = p.extract(s.rows().filter(|r| *r < p.len()), &cols, self.target(), self.source.driver);
+        let rows = s.rows().filter(|r| *r < p.len());
+        let mut t = if matches!(format, Format::Inserts | Format::Updates | Format::Deletes) {
+            p.extract_all(rows, self.target(), self.source.driver)
+        } else {
+            p.extract(rows, &s.cols().collect::<Vec<_>>(), self.target(), self.source.driver)
+        };
+        t.csv = csv_style();
         sys::clipboard_set(a.hwnd, &t.text(format, header));
-    }
-
-    fn filter_by_cell(&mut self, a: &mut App) {
-        let (Some(p), Some((r, c))) = (&self.page, self.grid.lead()) else { return };
-        let (name, ty) = (quote_ident(&p.heads()[c].name, self.source.driver), p.heads()[c].note.clone());
-        let v = p.cell(r, c).map(str::to_owned);
-        let one = if v.is_none() { format!("{name} IS NULL") } else { format!("{name} = {}", sql_literal(&v, &ty)) };
-        let filter = if self.now.filter.is_empty() { one } else { format!("({}) AND {one}", self.now.filter) };
-        self.go(a, Request { offset: 0, filter, ..self.now.clone() });
     }
 
     // ------------------------------------------------------------- searching
@@ -708,7 +791,12 @@ impl DataView {
             self.icon(a, &mut x, y, icons::ADD, ADD, idle, false);
             self.icon(a, &mut x, y, icons::REMOVE, REMOVE, idle && deletable, false);
             self.icon(a, &mut x, y, ic::UNDO, REVERT, idle && dirty, false);
+            self.icon(a, &mut x, y, icons::SHOW, PREVIEW, idle && dirty, false);
             self.icon(a, &mut x, y, icons::ARROW_UP, SUBMIT, idle && dirty, false);
+        }
+        if matches!(self.origin, Origin::Table { .. }) {
+            sep(a, &mut x);
+            self.paint_auto(a, &mut x, y);
         }
         if self.busy {
             a.gfx.text("Loading…", R::new(x + 6.0, y, 90.0, 24.0), Font::Ui12, a.theme.fg_muted, Align::Left);
@@ -716,6 +804,12 @@ impl DataView {
         let mut rx = r.r() - 34.0;
         self.icon(a, &mut rx, y, icons::PREVIEW_PANE, PANEL, self.page.is_some(), self.value.open);
         rx -= 56.0;
+        self.icon(a, &mut rx, y, ic::COLUMNS, COLUMNS, self.page.is_some(), self.hides());
+        rx -= 56.0;
+        if matches!(self.origin, Origin::Table { .. }) {
+            self.icon(a, &mut rx, y, ic::IMPORT, IMPORT, super::importdlg::supported(&self.source), false);
+            rx -= 56.0;
+        }
         self.icon(a, &mut rx, y, ic::EXPORT, EXPORT, self.page.is_some(), false);
         let w = a.gfx.measure(self.extractor.label(), Font::Ui13) + 30.0;
         self.drop_down(a, rx - 32.0 - w, y, 24.0, self.extractor.label(), EXTRACTOR, false);
@@ -730,10 +824,15 @@ impl DataView {
         let (wh, oh) = (self.hit(WHERE), self.hit(ORDER));
         a.push_hit(R::new(r.x, r.y, half, r.h), wh);
         a.push_hit(R::new(r.x + half, r.y, r.w - half, r.h), oh);
-        for (x, icon, label, on) in [
-            (r.x + 10.0, icons::FILTER, "WHERE", self.pane == Pane::Where),
-            (r.x + half + 10.0, ic::SORT, "ORDER BY", self.pane == Pane::Order),
+        for (x, icon, label, on, id) in [
+            (r.x + 10.0, icons::FILTER, "WHERE", self.pane == Pane::Where, HISTORY_WHERE),
+            (r.x + half + 10.0, ic::SORT, "ORDER BY", self.pane == Pane::Order, HISTORY_ORDER),
         ] {
+            let button = R::new(x - 5.0, r.y + 2.0, 24.0, r.h - 5.0);
+            if a.is_hover(self.hit(id)) {
+                a.gfx.fill_round(button, 4.0, t.toolbar_hover);
+            }
+            a.push_hit(button, self.hit(id));
             a.gfx.icon(icon, t.dark, x, r.y + (r.h - 14.0) / 2.0, 14.0);
             a.gfx.text(label, R::new(x + 20.0, r.y, 64.0, r.h), Font::Ui12, if on && focused { t.link } else { t.fg_muted }, Align::Left);
         }
@@ -777,7 +876,12 @@ impl DataView {
             rows_label(n as usize)
         } else {
             let (first, last) = (self.now.offset + 1, self.now.offset + n);
-            format!("{first}-{last} of {}", if more { format!("{}+", last + 1) } else { last.to_string() })
+            let total = match self.plus.total {
+                Some(n) => n.to_string(),
+                None if more => format!("{}+", last + 1),
+                None => last.to_string(),
+            };
+            format!("{first}-{last} of {total}")
         };
         a.gfx.fill(R::new(r.x, r.y, r.w, 1.0), t.border);
         let tw = a.gfx.measure(&range, Font::Ui12);
@@ -793,6 +897,13 @@ impl DataView {
             a.ui_icon_button(x, y, icons::CHEVRON_LEFT, self.hit(FIRST), back);
             a.ui_icon_button(x + 28.0, y, icons::CHEVRON_LEFT, self.hit(PREVIOUS), back);
             x += 56.0;
+        }
+        if more && self.plus.total.is_none() && pages {
+            let r = R::new(x + 2.0, y, tw + 12.0, 24.0);
+            if a.is_hover(self.hit(COUNT)) {
+                a.gfx.fill_round(r, 4.0, t.toolbar_hover);
+            }
+            a.push_hit(r, self.hit(COUNT));
         }
         a.gfx.text(&range, R::new(x + 8.0, y, tw + 2.0, 24.0), Font::Ui12, t.fg_secondary, Align::Left);
         x += tw + 16.0;
@@ -860,6 +971,9 @@ impl DataView {
             self.split_r = R::new(g.r() - 3.0, b.y, 6.0, b.h);
             a.push_hit(self.split_r, self.hit(SPLIT));
         }
+        if table && focused {
+            self.paint_suggest(a);
+        }
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
@@ -880,12 +994,10 @@ impl DataView {
         match ev {
             Ev::Ignored => return false,
             Ev::Used => {}
-            Ev::Edit(r, c) => self.begin_edit(r, c, None),
+            Ev::Edit(r, c) => self.edit_cell(a, r, c),
             Ev::Type(r, c, ch) => self.begin_edit(r, c, Some(ch)),
             Ev::Commit(r, c, v, step) => {
-                if let Some(p) = &mut self.page {
-                    p.set(r, c, Some(v));
-                }
+                self.put_typed(r, c, v);
                 if step != Step::Stay {
                     self.grid.tab(step == Step::Previous);
                 }
@@ -917,8 +1029,7 @@ impl DataView {
             self.grid.sort = keys;
             return;
         }
-        let names = p.names();
-        let sort = keys.into_iter().map(|(c, descending)| SortKey { column: names[c].clone(), descending }).collect();
+        let sort = keys.into_iter().map(|(c, descending)| SortKey { column: p.heads()[c].name.clone(), descending }).collect();
         self.go(a, Request { sort, ..self.now.clone() });
     }
 
@@ -940,6 +1051,9 @@ impl DataView {
     pub fn click(&mut self, a: &mut App, id: u32, x: f32, y: f32, clicks: u32) {
         let id = id % IDS;
         self.pressed = id;
+        if !(SUGGESTED..HISTORY).contains(&id) {
+            self.plus.suggest.close();
+        }
         if !(id == GRID && self.grid.editing_at(x, y)) && !matches!(id, REVERT | STOP) {
             self.commit_edit();
         }
@@ -1019,6 +1133,7 @@ impl DataView {
             SUBMIT => self.submit(a),
             FIRST | PREVIOUS | NEXT => self.turn(a, id),
             ERROR_CLOSE => self.error = None,
+            IMPORT..=AUTO_PAUSE | FILTER_BY | FILTER_OPS..IDS => self.act_plus(a, id),
             PANEL => {
                 if self.value.open {
                     self.value.open = false;
@@ -1052,11 +1167,10 @@ impl DataView {
             EXPORT_DIALOG => super::exportdlg::open(a, self),
             EDIT => {
                 if let Some((r, c)) = self.grid.lead() {
-                    self.begin_edit(r, c, None);
+                    self.edit_cell(a, r, c);
                 }
             }
             SET_NULL | SET_DEFAULT => self.set_selected(id == SET_DEFAULT),
-            FILTER_BY => self.filter_by_cell(a),
             COPY => self.copy(a, None, false),
             COPY_HEADER => self.copy(a, None, true),
             TRANSPOSE => {
@@ -1117,9 +1231,13 @@ impl DataView {
         }
         self.commit_edit();
         self.pane = Pane::Grid;
+        if let Some(c) = self.grid.head_at(x, y) {
+            return self.head_menu(a, c, x, y);
+        }
         if !self.grid.context(x, y) {
             return;
         }
+        let (filters, related) = if matches!(self.origin, Origin::Table { .. }) { (self.filter_items(), self.related_items()) } else { (vec![], None) };
         let item = |label: &str, id: u32| MenuItem::new(label, self.act(id));
         let copies = Format::ALL.iter().enumerate().map(|(i, f)| item(f.label(), COPY_AS + i as u32)).collect();
         let mut items = vec![
@@ -1134,6 +1252,8 @@ impl DataView {
             && let (Some(p), Some((r, _))) = (&self.page, self.grid.lead())
         {
             let live = p.row_editable(r);
+            items.push(item("Paste", PASTE).key("Ctrl+V").enabled(live));
+            items.push(item("Paste as New Rows", PASTE_NEW));
             items.extend([
                 MenuItem::sep(),
                 item("Edit Cell", EDIT).key("F2").enabled(live),
@@ -1141,8 +1261,14 @@ impl DataView {
                 item("Set DEFAULT", SET_DEFAULT).key("Ctrl+Shift+Backspace").enabled(r >= p.loaded()),
             ]);
         }
+        items.extend(self.reference_item());
+        items.extend([MenuItem::sep(), item("Save Value to File…", SAVE_VALUE)]);
+        if self.grid.lead().is_some_and(|(r, _)| self.can_edit_cell(r)) {
+            items.push(item("Load Value from File…", LOAD_VALUE));
+        }
         if table {
-            items.extend([MenuItem::sep(), item("Filter by Value", FILTER_BY).icon(icons::FILTER).enabled(!self.busy)]);
+            items.extend([MenuItem::sep(), MenuItem::sub("Filter by", filters).icon(icons::FILTER).enabled(!self.busy)]);
+            items.extend(related);
         }
         if self.editable()
             && !self.busy
@@ -1150,6 +1276,7 @@ impl DataView {
         {
             items.extend([
                 MenuItem::sep(),
+                item("Clone Row", CLONE).icon(icons::COPY).key("Ctrl+D"),
                 item("Delete Rows", DELETE_SELECTED).icon(icons::REMOVE).key("Ctrl+Y").enabled(p.can_delete(&rows)),
                 item("Restore Rows", RESTORE).enabled(rows.iter().any(|r| p.state(*r) == grid::RowState::Deleted)),
                 item("Revert Selected", REVERT_SELECTED).icon(ic::UNDO).key("Ctrl+Alt+Z").enabled(p.has_edits(&rows)),
@@ -1160,6 +1287,8 @@ impl DataView {
             item("Open in Value Editor", SHOW_VALUE),
             item("Show Aggregate View", SHOW_AGGREGATES),
             item("Transpose", TRANSPOSE).checked(self.grid.transposed),
+            item("Columns…", COLUMNS).key("Ctrl+F12"),
+            item("Go to Row…", GO_ROW).key("Ctrl+G"),
             MenuItem::sep(),
             MenuItem::sub("Data Extractor", self.extractors()),
             item("Export Data…", EXPORT_DIALOG).icon(ic::EXPORT),
@@ -1176,12 +1305,19 @@ impl DataView {
         };
         if let Some(sort) = sort {
             let filter = self.filter.text.trim().to_owned();
+            if let Some(key) = self.history_key() {
+                super::suggest::remember(&key, false, &filter);
+                super::suggest::remember(&key, true, &order_text(&sort));
+            }
             self.go(a, Request { offset: 0, filter, sort, ..self.now.clone() });
         }
     }
 
     pub fn key(&mut self, a: &mut App, vk: u16, m: &Mods) -> bool {
         let key = VIRTUAL_KEY(vk);
+        if self.suggest_key(a, key, m) {
+            return true;
+        }
         // Shortcuts of the whole view.
         match (m.ctrl, m.shift, m.alt, key) {
             (true, false, false, VK_RETURN) if self.pane != Pane::Value => {
@@ -1217,6 +1353,18 @@ impl DataView {
             }
             (true, false, false, VK_F) => {
                 self.open_find();
+                return true;
+            }
+            (true, false, false, VK_F12) => {
+                self.action(a, COLUMNS);
+                return true;
+            }
+            (true, false, false, VK_G) => {
+                self.action(a, GO_ROW);
+                return true;
+            }
+            (true, false, false, VK_F2) if self.busy => {
+                self.cancel.cancel();
                 return true;
             }
             (false, _, false, VK_F3) if self.find.is_some() => {
@@ -1259,7 +1407,15 @@ impl DataView {
                             _ => Pane::Grid,
                         }
                     }
-                    _ => return if order { &mut self.order } else { &mut self.filter }.key(vk, m, a.hwnd),
+                    _ => {
+                        let f = if order { &mut self.order } else { &mut self.filter };
+                        let before = f.text.clone();
+                        let used = f.key(vk, m, a.hwnd);
+                        if f.text != before {
+                            self.suggest(false);
+                        }
+                        return used;
+                    }
                 }
                 true
             }
@@ -1283,6 +1439,16 @@ impl DataView {
                             self.set_selected(m.shift);
                             return true;
                         }
+                        (true, false, false, VK_D) => {
+                            self.act_plus(a, CLONE);
+                            return true;
+                        }
+                        (true, false, false, VK_SPACE) => {
+                            if let Some((r, c)) = self.grid.lead() {
+                                self.choose_value(a, r, c);
+                            }
+                            return true;
+                        }
                         (true, false, false, VK_V) | (false, true, false, VK_INSERT) => {
                             self.paste(a);
                             return true;
@@ -1302,8 +1468,13 @@ impl DataView {
 
     pub fn char(&mut self, a: &mut App, ch: char) -> bool {
         match self.pane {
-            Pane::Where => self.filter.char(ch),
-            Pane::Order => self.order.char(ch),
+            Pane::Where | Pane::Order => {
+                let used = if self.pane == Pane::Where { &mut self.filter } else { &mut self.order }.char(ch);
+                if used {
+                    self.suggest(false);
+                }
+                used
+            }
             Pane::Find => {
                 let used = self.find.as_mut().is_some_and(|f| f.char(ch));
                 if used {
@@ -1316,6 +1487,9 @@ impl DataView {
                 self.value.char(ch, editable)
             }
             Pane::Grid => {
+                if ch == ' ' && self.grid.edit.is_none() && self.toggle_boolean() {
+                    return true;
+                }
                 let ev = self.grid.char(ch);
                 self.event(a, ev)
             }

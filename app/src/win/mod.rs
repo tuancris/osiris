@@ -1024,7 +1024,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let inside = DragQueryPoint(drop, &mut at).as_bool();
                 DragFinish(drop);
                 // Over the Project view files are copied into the folder under the pointer.
-                if inside && with_app(|a| { let s = a.gfx.dpi / 96.0; a.drop_on_tree(&paths, at.x as f32 / s, at.y as f32 / s) }) == Some(true) {
+                if inside && with_app(|a| { let s = a.gfx.dpi / 96.0; let (x, y) = (at.x as f32 / s, at.y as f32 / s); a.drop_on_tree(&paths, x, y) || panels::database::drop_file(a, &paths, x, y) }) == Some(true) {
                     invalidate(hwnd);
                     return LRESULT(0);
                 }

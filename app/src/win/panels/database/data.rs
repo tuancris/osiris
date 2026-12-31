@@ -3,7 +3,7 @@
 use super::dbicons as ic;
 use super::export::{Column, Table};
 use super::grid::{Head, RowState, Rows, numeric_type};
-use ide_db::{CellValue, ColumnInfo, DbDriver, DbRowEdit, QueryResult, SortKey, TablePage};
+use ide_db::{CellValue, ColumnInfo, DbDriver, DbRowEdit, ForeignKey, QueryResult, SortKey, TablePage};
 use std::collections::{BTreeSet, HashMap};
 
 type Cell = Option<String>;
@@ -23,7 +23,13 @@ impl Edits {
 }
 
 pub struct Page {
+    /// Every column of the result.
     heads: Vec<Head>,
+    /// The columns the grid shows, in its order: their heads and their place in the result. The
+    /// grid's column numbers, and those of the methods below, count these.
+    shown: Vec<Head>,
+    cols: Vec<usize>,
+    pub foreign_keys: Vec<ForeignKey>,
     pub result: QueryResult,
     /// The table's column behind each result column; empty for query results.
     columns: Vec<Option<ColumnInfo>>,
@@ -51,12 +57,12 @@ fn comparable(type_name: &str) -> bool {
 
 impl Page {
     pub fn query(result: QueryResult, offset: u64) -> Self {
-        let heads = result
+        let heads: Vec<Head> = result
             .columns
             .iter()
             .map(|c| Head { name: c.name.clone(), note: c.type_name.clone(), icon: None, numeric: numeric_type(&c.type_name) })
             .collect();
-        Self { heads, result, columns: vec![], keys: vec![], order: vec![], offset, edits: Edits::default() }
+        Self { shown: heads.clone(), cols: (0..heads.len()).collect(), foreign_keys: vec![], heads, result, columns: vec![], keys: vec![], order: vec![], offset, edits: Edits::default() }
     }
 
     pub fn table(page: TablePage, offset: u64) -> Self {
@@ -64,7 +70,7 @@ impl Page {
         let fk: Vec<&str> = details.foreign_keys.iter().flat_map(|k| k.columns.iter().map(String::as_str)).collect();
         let columns: Vec<Option<ColumnInfo>> =
             result.columns.iter().map(|c| details.columns.iter().find(|d| d.name == c.name).cloned()).collect();
-        let heads = result
+        let heads: Vec<Head> = result
             .columns
             .iter()
             .zip(&columns)
@@ -82,7 +88,62 @@ impl Page {
         let wanted = details.columns.iter().filter(|c| c.primary_key).count();
         let keys: Vec<usize> = (0..columns.len()).filter(|&i| columns[i].as_ref().is_some_and(|c| c.primary_key)).collect();
         let keys = if keys.len() == wanted { keys } else { vec![] };
-        Self { heads, result, columns, keys, order: vec![], offset, edits: Edits::default() }
+        Self { shown: heads.clone(), cols: (0..heads.len()).collect(), foreign_keys: details.foreign_keys, heads, result, columns, keys, order: vec![], offset, edits: Edits::default() }
+    }
+
+    /// PostgreSQL sends booleans as `t` and `f`; they are shown, copied and compared as words.
+    pub fn name_booleans(&mut self) {
+        for c in (0..self.heads.len()).filter(|&c| is_boolean(&self.heads[c].note)) {
+            for v in self.result.rows.iter_mut().filter_map(|r| r[c].as_mut()) {
+                match v.as_str() {
+                    "t" => *v = "true".into(),
+                    "f" => *v = "false".into(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Shows these columns of the result, in this order.
+    pub fn arrange(&mut self, cols: Vec<usize>) {
+        self.shown = cols.iter().map(|&c| self.heads[c].clone()).collect();
+        self.cols = cols;
+    }
+
+    /// The result's columns behind the grid's.
+    pub fn arranged(&self) -> &[usize] {
+        &self.cols
+    }
+
+    /// Every column, shown or not.
+    pub fn all_heads(&self) -> &[Head] {
+        &self.heads
+    }
+
+    /// The grid's column with this name.
+    pub fn shown_at(&self, name: &str) -> Option<usize> {
+        self.shown.iter().position(|h| h.name == name)
+    }
+
+    /// A value by the column's name, whether the grid shows it or not; `None` without the column.
+    pub fn named(&self, row: usize, name: &str) -> Option<Option<&str>> {
+        self.heads.iter().position(|h| h.name == name).map(|c| self.value(row, c))
+    }
+
+    /// What the database knows of a column of the grid.
+    pub fn info(&self, col: usize) -> Option<&ColumnInfo> {
+        self.columns.get(*self.cols.get(col)?)?.as_ref()
+    }
+
+    fn value(&self, row: usize, c: usize) -> Option<&str> {
+        let loaded = self.loaded();
+        if row >= loaded {
+            return self.edits.inserts.get(row - loaded)?.get(&c)?.as_deref();
+        }
+        match self.edits.updates.get(&(row, c)) {
+            Some(v) => v.as_deref(),
+            None => self.result.rows[self.source_row(row)].get(c)?.as_deref(),
+        }
     }
 
     pub fn has_key(&self) -> bool {
@@ -113,9 +174,7 @@ impl Page {
 
     /// Changes a cell; setting the stored value again drops the change.
     pub fn set(&mut self, row: usize, col: usize, value: Cell) {
-        if !self.row_editable(row) || col >= self.heads.len() {
-            return;
-        }
+        let Some(&col) = self.cols.get(col).filter(|_| self.row_editable(row)) else { return };
         let loaded = self.loaded();
         if row >= loaded {
             self.edits.inserts[row - loaded].insert(col, value);
@@ -128,9 +187,36 @@ impl Page {
 
     /// Set Default: a new row's cell keeps the column's default again.
     pub fn set_default(&mut self, row: usize, col: usize) {
-        if let Some(r) = row.checked_sub(self.loaded()).and_then(|i| self.edits.inserts.get_mut(i)) {
-            r.remove(&col);
+        if let (Some(r), Some(col)) = (row.checked_sub(self.loaded()).and_then(|i| self.edits.inserts.get_mut(i)), self.cols.get(col)) {
+            r.remove(col);
         }
+    }
+
+    /// Clone Row: new rows with the values of `rows`; a key with a default gets its own.
+    pub fn clone_rows(&mut self, rows: &[usize]) {
+        let own = |c: usize| self.columns.get(c).and_then(Option::as_ref).is_some_and(|i| i.primary_key && (i.default.is_some() || i.data_type.eq_ignore_ascii_case("integer")));
+        let new: Vec<HashMap<usize, Cell>> = rows
+            .iter()
+            .map(|&r| {
+                let unset = |c: usize| r >= self.loaded() && !self.edits.inserts[r - self.loaded()].contains_key(&c);
+                (0..self.heads.len()).filter(|&c| !own(c) && !unset(c)).map(|c| (c, self.value(r, c).map(str::to_owned))).collect()
+            })
+            .collect();
+        self.edits.inserts.extend(new);
+    }
+
+    /// Paste as New Rows: values by column, from the grid's column `left`; a first row that names
+    /// columns of the table decides instead.
+    pub fn insert_rows(&mut self, rows: Vec<Vec<String>>, left: usize) -> usize {
+        let at = |n: &String| self.heads.iter().position(|h| h.name.eq_ignore_ascii_case(n.trim()));
+        let header: Option<Vec<usize>> = rows.first().filter(|r| rows.len() > 1 && r.len() > 1).and_then(|r| r.iter().map(at).collect());
+        let skip = usize::from(header.is_some());
+        let to = header.unwrap_or_else(|| self.cols.iter().skip(left).copied().collect());
+        let n = rows.len() - skip;
+        // As the grid copies it, NULL is an empty field.
+        let cell = |v: String| if v.is_empty() { None } else { Some(v) };
+        self.edits.inserts.extend(rows.into_iter().skip(skip).map(|r| to.iter().copied().zip(r.into_iter().map(cell)).collect()));
+        n
     }
 
     pub fn add_row(&mut self) -> usize {
@@ -151,6 +237,11 @@ impl Page {
                 self.edits.deletes.insert(r);
             }
         }
+    }
+
+    /// Loaded rows are marked for deletion.
+    pub fn deletes(&self) -> bool {
+        !self.edits.deletes.is_empty()
     }
 
     pub fn can_delete(&self, rows: &[usize]) -> bool {
@@ -224,6 +315,7 @@ impl Page {
         let columns: Vec<(usize, bool, Option<Vec<Option<f64>>>)> = keys
             .iter()
             .map(|&(c, desc)| {
+                let c = self.cols[c];
                 // SQLite names no type for an expression: a column of numbers sorts as numbers.
                 let parsed: Vec<Option<f64>> = rows.iter().map(|r| r[c].as_deref().and_then(|v| v.trim().parse().ok())).collect();
                 let numeric = rows.iter().zip(&parsed).all(|(r, n)| r[c].is_none() || n.is_some());
@@ -253,15 +345,26 @@ impl Page {
         self.order = order;
     }
 
-    /// The shown values of some rows and columns, for copying and exporting.
+    /// The values of some rows and columns of the grid, for copying.
     pub fn extract(&self, rows: impl Iterator<Item = usize>, cols: &[usize], target: String, driver: DbDriver) -> Table {
+        let cols: Vec<usize> = cols.iter().map(|&c| self.cols[c]).collect();
+        self.extract_result(rows, &cols, target, driver)
+    }
+
+    /// Whole rows, with the columns the grid hides.
+    pub fn extract_all(&self, rows: impl Iterator<Item = usize>, target: String, driver: DbDriver) -> Table {
+        self.extract_result(rows, &(0..self.heads.len()).collect::<Vec<_>>(), target, driver)
+    }
+
+    fn extract_result(&self, rows: impl Iterator<Item = usize>, cols: &[usize], target: String, driver: DbDriver) -> Table {
         Table {
+            csv: Default::default(),
             target,
             columns: cols
                 .iter()
                 .map(|&c| Column { name: self.heads[c].name.clone(), type_name: self.heads[c].note.clone(), key: self.keys.contains(&c) })
                 .collect(),
-            rows: rows.map(|r| cols.iter().map(|&c| self.cell(r, c).map(str::to_owned)).collect()).collect(),
+            rows: rows.map(|r| cols.iter().map(|&c| self.value(r, c).map(str::to_owned)).collect()).collect(),
             driver,
         }
     }
@@ -269,23 +372,16 @@ impl Page {
 
 impl Rows for Page {
     fn heads(&self) -> &[Head] {
-        &self.heads
+        &self.shown
     }
     fn len(&self) -> usize {
         self.loaded() + self.edits.inserts.len()
     }
     fn cell(&self, row: usize, col: usize) -> Option<&str> {
-        let loaded = self.loaded();
-        if row >= loaded {
-            return self.edits.inserts.get(row - loaded)?.get(&col)?.as_deref();
-        }
-        match self.edits.updates.get(&(row, col)) {
-            Some(v) => v.as_deref(),
-            None => self.result.rows[self.source_row(row)].get(col)?.as_deref(),
-        }
+        self.value(row, *self.cols.get(col)?)
     }
     fn is_default(&self, row: usize, col: usize) -> bool {
-        row.checked_sub(self.loaded()).and_then(|i| self.edits.inserts.get(i)).is_some_and(|r| !r.contains_key(&col))
+        row.checked_sub(self.loaded()).and_then(|i| self.edits.inserts.get(i)).is_some_and(|r| self.cols.get(col).is_some_and(|c| !r.contains_key(c)))
     }
     fn label(&self, row: usize) -> String {
         (self.offset as usize + row + 1).to_string()
@@ -300,8 +396,36 @@ impl Rows for Page {
         }
     }
     fn changed(&self, row: usize, col: usize) -> bool {
-        self.edits.updates.contains_key(&(row, col))
+        self.cols.get(col).is_some_and(|c| self.edits.updates.contains_key(&(row, *c)))
     }
+}
+
+pub fn is_boolean(type_name: &str) -> bool {
+    matches!(type_name.to_ascii_lowercase().as_str(), "bool" | "boolean" | "tinyint(1)")
+}
+
+/// The values of MySQL's `enum('a','it''s')`.
+pub fn enum_values(type_name: &str) -> Vec<String> {
+    let t = type_name.trim();
+    if !t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("enum(")) || !t.ends_with(')') {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let mut value: Option<String> = None;
+    let mut chars = t[5..t.len() - 1].chars().peekable();
+    while let Some(c) = chars.next() {
+        match (&mut value, c) {
+            (None, '\'') => value = Some(String::new()),
+            (Some(v), '\'') if chars.peek() == Some(&'\'') => {
+                chars.next();
+                v.push('\'');
+            }
+            (Some(_), '\'') => out.extend(value.take()),
+            (Some(v), c) => v.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `name, "Other" DESC` as sort keys; `None` when it is not a list of the table's columns.
@@ -393,6 +517,32 @@ mod tests {
         assert_eq!((p.cell(0, 0), p.cell(3, 0)), (Some("10"), None));
         p.sort_local(&[]);
         assert_eq!(p.cell(1, 0), None);
+    }
+
+    #[test]
+    fn hidden_and_moved_columns() {
+        let mut p = page();
+        let names = p.names();
+        p.arrange(vec![1, 0]);
+        assert_eq!((p.heads()[0].name.as_str(), p.heads().len(), p.names()), (names[1].as_str(), 2, names.clone()));
+        let was = p.cell(0, 1).map(str::to_owned);
+        assert_eq!(p.named(0, &names[0]).unwrap().map(str::to_owned), was);
+        p.set(0, 0, Some("new".into()));
+        assert!(p.changed(0, 0) && !p.changed(0, 1));
+        assert!(matches!(&p.row_edits().unwrap()[0], DbRowEdit::Update { values, .. } if values[0].column == names[1]));
+        assert_eq!(p.extract(0..1, &[0], String::new(), DbDriver::Sqlite).columns[0].name, names[1]);
+        // Rows pasted with their header go by name.
+        assert_eq!(p.insert_rows(vec![vec![names[1].to_uppercase(), names[0].clone()], vec!["x".into(), "77".into()]], 0), 1);
+        let r = p.len() - 1;
+        assert_eq!((p.cell(r, 0), p.cell(r, 1)), (Some("x"), Some("77")));
+        assert_eq!(p.insert_rows(vec![vec!["y".into(), String::new()]], 0), 1);
+        assert_eq!((p.cell(r + 1, 0), p.cell(r + 1, 1), p.is_default(r + 1, 1)), (Some("y"), None, false));
+    }
+
+    #[test]
+    fn enums() {
+        assert_eq!(enum_values("enum('a','it''s','x,y')"), ["a", "it's", "x,y"]);
+        assert!(enum_values("varchar(5)").is_empty());
     }
 
     #[test]

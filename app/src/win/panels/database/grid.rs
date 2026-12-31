@@ -186,6 +186,14 @@ impl Grid {
         self.sel.map(|s| s.rows().filter(|r| *r < self.rows).collect()).unwrap_or_default()
     }
 
+    /// The columns were shown, hidden or moved: `from[i]` is the former place of column `i`.
+    /// They keep their widths; new ones get theirs on the next paint.
+    pub fn arrange(&mut self, from: &[Option<usize>]) {
+        self.widths = from.iter().map(|f| f.and_then(|c| self.widths.get(c)).copied().unwrap_or(0.0)).collect();
+        self.sel = None;
+        self.edit = None;
+    }
+
     pub fn select(&mut self, r: usize, c: usize) {
         self.sel = Some(Sel::cell(r, c));
         self.reveal = true;

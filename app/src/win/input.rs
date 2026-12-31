@@ -1165,7 +1165,7 @@ impl App {
                 self.reformat();
                 return (Command::Repaint, true);
             }
-            (true, false, false, VK_F12) if !self.docs.is_empty() => {
+            (true, false, false, VK_F12) if !self.docs.is_empty() && self.focus != Focus::Panel(Tool::DatabaseOutput) => {
                 self.show_tool(Tool::Structure);
                 return (Command::Repaint, true);
             }

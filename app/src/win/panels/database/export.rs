@@ -2,7 +2,7 @@
 //! Aggregates panel. Pure functions.
 
 use super::grid::numeric_type;
-use super::sqltext::{csv, insert_statements, quote_ident, sql_literal, tsv};
+use super::sqltext::{insert_statements, quote_ident, sql_literal, tsv};
 use ide_db::DbDriver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,12 +12,15 @@ pub enum Format {
     Json,
     Inserts,
     Updates,
+    Deletes,
     Where,
     Markdown,
+    OneRow,
 }
 
 impl Format {
-    pub const ALL: [Format; 7] = [Self::Csv, Self::Tsv, Self::Json, Self::Inserts, Self::Updates, Self::Where, Self::Markdown];
+    pub const ALL: [Format; 9] =
+        [Self::Csv, Self::Tsv, Self::Json, Self::Inserts, Self::Updates, Self::Deletes, Self::Where, Self::Markdown, Self::OneRow];
     pub fn label(self) -> &'static str {
         match self {
             Self::Csv => "CSV",
@@ -25,6 +28,8 @@ impl Format {
             Self::Json => "JSON",
             Self::Inserts => "SQL Inserts",
             Self::Updates => "SQL Updates",
+            Self::Deletes => "SQL Deletes",
+            Self::OneRow => "One-Row",
             Self::Where => "Where Clause",
             Self::Markdown => "Markdown",
         }
@@ -34,7 +39,8 @@ impl Format {
             Self::Csv => "csv",
             Self::Tsv => "tsv",
             Self::Json => "json",
-            Self::Inserts | Self::Updates | Self::Where => "sql",
+            Self::Inserts | Self::Updates | Self::Deletes | Self::Where => "sql",
+            Self::OneRow => "txt",
             Self::Markdown => "md",
         }
     }
@@ -47,6 +53,40 @@ pub struct Column {
     pub key: bool,
 }
 
+/// How CSV is written. Excel needs the mark to read UTF-8, and in many countries a semicolon.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CsvStyle {
+    pub separator: char,
+    pub quote_all: bool,
+    /// Files start with a UTF-8 byte order mark.
+    pub bom: bool,
+}
+
+impl Default for CsvStyle {
+    fn default() -> Self {
+        Self { separator: ',', quote_all: false, bom: false }
+    }
+}
+
+impl CsvStyle {
+    /// As stored: the separator, then a letter per option.
+    pub fn load(text: &str) -> Self {
+        let mut c = text.chars();
+        Self { separator: c.next().filter(|c| matches!(c, ',' | ';' | '|')).unwrap_or(','), quote_all: text.contains('q'), bom: text.contains('b') }
+    }
+    pub fn store(self) -> String {
+        format!("{}{}{}", self.separator, if self.quote_all { "q" } else { "" }, if self.bom { "b" } else { "" })
+    }
+    fn line(self, cells: impl Iterator<Item = Option<String>>) -> String {
+        let field = |v: Option<String>| match v {
+            None => String::new(),
+            Some(s) if self.quote_all || s.contains([self.separator, '\n', '\r', '"']) || s.starts_with(' ') || s.ends_with(' ') => format!("\"{}\"", s.replace('"', "\"\"")),
+            Some(s) => s,
+        };
+        cells.map(field).collect::<Vec<_>>().join(&self.separator.to_string())
+    }
+}
+
 /// What is copied or exported.
 #[derive(Clone, Debug)]
 pub struct Table {
@@ -55,6 +95,7 @@ pub struct Table {
     pub columns: Vec<Column>,
     pub rows: Vec<Vec<Option<String>>>,
     pub driver: DbDriver,
+    pub csv: CsvStyle,
 }
 
 fn json_cell(v: &Option<String>, numeric: bool) -> String {
@@ -92,8 +133,14 @@ impl Table {
         match format {
             Format::Tsv => tsv(header.then_some(&names[..]), &rows),
             Format::Csv => {
-                let text = csv(&names, &rows);
-                if header { text } else { text.split_once("\r\n").map_or(String::new(), |(_, t)| t.to_owned()) }
+                let head = header.then(|| self.csv.line(names.iter().cloned().map(Some)));
+                head.into_iter().chain(rows.iter().map(|r| self.csv.line(r.iter().cloned()))).collect::<Vec<_>>().join("\r\n")
+            }
+            // Every value after the other, as for an IN list.
+            Format::OneRow => rows.iter().flat_map(|r| r.iter().enumerate()).map(|(i, v)| sql_literal(v, &self.columns[i].type_name)).collect::<Vec<_>>().join(", "),
+            Format::Deletes => {
+                let keys = self.keys();
+                rows.iter().map(|r| format!("DELETE FROM {} WHERE {};", self.target, self.condition(r, &keys))).collect::<Vec<_>>().join("\n")
             }
             Format::Json => {
                 if rows.is_empty() {
@@ -270,7 +317,7 @@ mod tests {
                 vec![Some("12345678901234567890".into()), Some("O'Neil | \"x\"".into()), None],
                 vec![Some("7".into()), Some("a,b\nc".into()), Some("r".into())],
             ],
-            driver: DbDriver::Postgres,
+            driver: DbDriver::Postgres, csv: CsvStyle::default(),
         }
     }
 
@@ -288,6 +335,19 @@ mod tests {
         assert_eq!(t.where_clause(), "WHERE (id = 12345678901234567890) OR (id = 7)");
         assert!(t.text(Format::Markdown, true).contains("| 7 | a,b c | r |"));
         assert!(t.text(Format::Markdown, true).contains("O'Neil \\| \"x\""));
+    }
+
+    #[test]
+    fn csv_styles() {
+        let mut t = table();
+        t.rows = vec![vec![Some("a;b".into()), None]];
+        t.columns.truncate(2);
+        t.csv = CsvStyle::load(";b");
+        assert_eq!(t.csv, CsvStyle { separator: ';', quote_all: false, bom: true });
+        assert_eq!(t.text(Format::Csv, false), "\"a;b\";");
+        t.csv.quote_all = true;
+        assert_eq!((t.text(Format::Csv, false).as_str(), t.csv.store().as_str()), ("\"a;b\";", ";qb"));
+        assert_eq!(t.text(Format::OneRow, false), "'a;b', NULL");
     }
 
     #[test]

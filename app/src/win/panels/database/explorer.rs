@@ -52,6 +52,7 @@ const FOUND_ID: u32 = 10_000_000;
 const DUMP: u32 = 250;
 const RESTORE: u32 = 251;
 const RUN_SCRIPT: u32 = 252;
+const IMPORT_DATA: u32 = 270;
 const TO_ROOT: u32 = 300;
 const TO_FOLDER: u32 = 301;
 const PICK_ALL: u32 = 999;
@@ -821,6 +822,12 @@ impl Explorer {
         }
     }
 
+    /// The table of a row of the tree.
+    pub fn table_at(&self, id: u32) -> Option<(DataSource, String, String)> {
+        let at = self.tree.nodes.get(id.checked_sub(ROWS)? as usize)?.data.item.table()?;
+        Some((self.bound(&at.target)?, at.schema.clone(), at.table.clone()))
+    }
+
     /// Selects a table, opening and loading what is around it.
     pub(super) fn reveal(&mut self, a: &App, target: &str, schema: &str, table: &str) {
         let Some(s) = self.source(target).cloned() else { return };
@@ -1113,6 +1120,11 @@ impl Explorer {
             }
             9 => a.open_dialog(Box::new(InputDialog::new("Data Source from URL", "URL", "", vendors::import))),
             10 => vendors::import(a, sys::clipboard_get(a.hwnd).unwrap_or_default()),
+            IMPORT_DATA => {
+                if let Some((at, s)) = item.as_ref().and_then(Item::table).and_then(|t| Some((t.clone(), self.bound(&t.target)?))) {
+                    super::importdlg::open(a, s, at.schema, at.table, None)
+                }
+            }
             4 | CONSOLE => self.open_console(a),
             REFRESH => {
                 if self.sources.is_empty() { self.reload(a) } else { self.refresh(a) }
@@ -1368,10 +1380,9 @@ impl Explorer {
                 }
                 v.extend([rename(), sep(), ddl(), MenuItem::sub("SQL Scripts", scripts), sep()]);
                 if real {
-                    let dump = Self::dump_items(&s, false);
-                    if !dump.is_empty() {
-                        v.push(MenuItem::sub("Import/Export", dump));
-                    }
+                    let mut files = vec![m("Import Data from File…", IMPORT_DATA).icon(ic::IMPORT).enabled(super::importdlg::supported(&s))];
+                    files.extend(Self::dump_items(&s, false));
+                    v.push(MenuItem::sub("Import/Export", files));
                     v.push(m("Truncate…", TRUNCATE).enabled(write && s.driver != D::Jdbc))
                 }
                 v.push(drop());

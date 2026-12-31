@@ -21,6 +21,8 @@ use windows::{
 mod table;
 #[path = "tests/dump.rs"]
 mod dump;
+#[path = "tests/grid.rs"]
+mod data;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 
@@ -106,6 +108,8 @@ fn key(a: &mut App, keys: &str) {
             "back" => vk = VK_BACK,
             "ins" => vk = VK_INSERT,
             "f2" => vk = VK_F2,
+            "f12" => vk = VK_F12,
+            "space" => vk = VK_SPACE,
             c => vk = VIRTUAL_KEY(c.to_uppercase().as_bytes()[0] as u16),
         }
     }
@@ -311,6 +315,13 @@ fn table_tab_edits_submits_and_reverts() {
         a.focus = Focus::Editor;
         a.paint();
         key(a, "ctrl+enter");
+        // A deleted row shows the statements before they run.
+        wait(a, "the preview", |a| a.dialog.is_some());
+        let sql = a.with_dialog(|d, _| d.as_any().downcast_mut::<editdlg::PreviewDialog>().unwrap().text().to_owned()).unwrap();
+        assert!(sql.contains("DELETE FROM") && sql.contains("O''Brien") && sql.contains("5000"), "{sql}");
+        shot(a, "preview.png");
+        press(a, Hit::Dialog(editdlg::OK));
+        assert!(a.dialog.is_none());
         wait(a, "submitted", |a| view(a, |v| !v.dirty() && !v.is_busy()));
         assert!(a.save_before_leaving());
         assert_eq!(cell(a, 0, 1).as_deref(), Some("O'Brien"));
