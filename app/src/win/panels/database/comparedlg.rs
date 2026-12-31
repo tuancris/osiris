@@ -319,7 +319,7 @@ impl Compare {
                         Group::Keys => ic::KEY,
                         Group::Indexes => ic::INDEX,
                         Group::Foreign => ic::FOREIGN_KEY,
-                        Group::Checks => ic::KEY,
+                        Group::Checks => ic::CHECK,
                     };
                     (2.0, Some(icon), x.name.as_str(), Some(x.state), x.detail.clone())
                 }
@@ -629,19 +629,20 @@ impl Dialog for Compare {
             self.preview.wheel(lines)
         }
     }
-    fn tip(&self, id: u32) -> Option<String> {
+    fn tip(&self, id: u32) -> Option<(String, &'static str)> {
         if id == SWAP {
-            return Some("Swap source and target".into());
+            return Some(("Swap source and target".into(), ""));
         }
         let r = *self.rows.get(id.checked_sub(ROW)? as usize)?;
         let d = &self.diffs.as_ref()?[r.table()];
-        match r {
+        let text = match r {
             Row::Table(_) => Some(format!("{}: {}", d.name, mark(d.state).1)),
             Row::Group(..) => None,
             Row::Item(_, k) => {
                 let x = &d.items[k];
                 Some(format!("{}: {}{}{}", x.name, mark(x.state).1, if x.detail.is_empty() { "" } else { "\n" }, x.detail))
             }
-        }
+        };
+        text.map(|t| (t, ""))
     }
 }

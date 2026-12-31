@@ -130,7 +130,6 @@ impl<T> Tree<T> {
     pub fn at(&self, row: usize) -> Option<&Node<T>> {
         self.nodes.get(*self.rows.get(row)?)
     }
-    #[cfg(test)]
     pub fn row_of(&self, i: usize) -> Option<usize> {
         self.rows.binary_search(&i).ok()
     }

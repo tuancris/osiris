@@ -1290,7 +1290,7 @@ impl Pool {
         matches!(self, Pool::Sqlite(_) | Pool::Postgres(_) | Pool::Mysql(_))
     }
 
-    async fn cancel_query(&self, sql: String) {
+    pub(crate) async fn cancel_query(&self, sql: String) {
         if let Pool::Postgres(p) = self
             && p.transaction_read_only
         {
@@ -1973,7 +1973,7 @@ impl Held {
         self.apply_context(None).await
     }
 
-    async fn fetch_rows(&mut self, sql: &str, max: usize) -> IdeResult<Fetched> {
+    pub(crate) async fn fetch_rows(&mut self, sql: &str, max: usize) -> IdeResult<Fetched> {
         self.require_read_only_transaction()?;
         self.before_statement(sql);
         let result = match self {

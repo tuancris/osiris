@@ -394,7 +394,7 @@ pub fn migration(source: &Side, target: &Side, diffs: &[TableDiff], picked: &Has
                         }
                     }
                 }
-                drops.push(Step::Sql(objects::drop(d, &Object { kind: Kind::Table, schema: to.into(), table: t.name.clone(), name: t.name.clone(), arguments: String::new() }, false)));
+                drops.push(Step::Sql(objects::drop(d, &Object { kind: Kind::Table, schema: to.into(), table: t.name.clone(), name: t.name.clone(), arguments: String::new() }, &objects::DropOptions::default())));
             }
             continue;
         };

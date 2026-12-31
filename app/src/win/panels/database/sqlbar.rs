@@ -264,7 +264,7 @@ pub fn set_databases(id: &str, d: &ide_db::Databases) {
 }
 
 /// What a file can run on: the data sources, each followed by the other databases of its server.
-fn targets(a: &App) -> Vec<DataSource> {
+pub fn targets(a: &App) -> Vec<DataSource> {
     let mut out = Vec::new();
     for s in sources(a).iter() {
         out.push(s.clone());

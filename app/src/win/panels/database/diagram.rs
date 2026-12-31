@@ -749,7 +749,7 @@ impl Diagram {
     fn go(&mut self, a: &App, data: bool) {
         let Some(i) = self.lead else { return };
         let t = &self.data.tables[i];
-        engine(a.notify()).post(Inbox::Explorer, explorer::Msg::Go(t.at.clone(), t.kind, data));
+        engine(a.notify()).post(Inbox::Explorer, explorer::Msg::Go(t.at.clone(), t.kind, if data { explorer::Go::Rows } else { explorer::Go::Tree }));
         self.done = true;
     }
 

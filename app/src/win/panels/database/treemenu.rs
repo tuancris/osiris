@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::win::chooser::{self, Chooser};
-use crate::win::panels::database::{comparedlg, jbimport, quickdoc};
+use crate::win::panels::database::{comparedlg, importdlg, jbimport, quickdoc};
 
 pub(super) const COMPARE: u32 = 280;
 pub(super) const DIAGRAM_POPUP: u32 = 281;
@@ -204,8 +204,7 @@ impl Explorer {
             Some(f) => a.open_file(f),
             None => console::create(a, &s),
         })
-        .at(at)
-        .open_here(a);
+        .open_at(a, at);
     }
     /// Under the selected row.
     fn place(&self, a: &App) -> (f32, f32) {
@@ -493,10 +492,9 @@ impl Explorer {
                     v.push(diagrams())
                 }
                 if real {
-                    let dump = Self::dump_items(&s, false);
-                    if !dump.is_empty() {
-                        v.push(MenuItem::sub("Import/Export", dump))
-                    }
+                    let mut files = vec![m("Import Data from File…", IMPORT_DATA).icon(ic::IMPORT).enabled(!several && importdlg::supported(&s))];
+                    files.extend(Self::dump_items(&s, false));
+                    v.push(MenuItem::sub("Import/Export", files));
                     v.push(MenuItem::sub("Object Actions", vec![m("Truncate…", TRUNCATE).enabled(!several && write && sql)]))
                 }
                 v.extend([sep(), drop(self)]);

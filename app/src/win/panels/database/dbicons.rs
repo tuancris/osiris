@@ -112,3 +112,9 @@ pub const UNDO: Icon = Icon {
     light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/general/undo.svg")),
     dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/general/undo_dark.svg"))),
 };
+pub const IMPORT: Icon =
+    Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/download.svg")), dark: None };
+pub const SWAP: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/actions/swapPanels.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/actions/swapPanels_dark.svg"))),
+};
