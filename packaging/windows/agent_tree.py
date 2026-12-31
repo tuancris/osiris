@@ -61,12 +61,15 @@ def slot():
 
 def cargo(name, *args):
     tree = TREES / name
-    while not (tree / "target/WARM").exists():  # created by `add --cold`, `warm` is still to come
-        time.sleep(1)
+    if not (tree / "target/WARM").exists():
+        # Cleaned up, or `warm` is still to come: build from nothing rather than wait for ever.
+        print("no warm target: a cold build, about 10 minutes", flush=True)
+        (tree / "target").mkdir(exist_ok=True)
+        (tree / "target/WARM").touch()
     held, waited = slot()
     t0 = time.time()
     env = dict(os.environ, CARGO_TARGET_DIR=str(tree / "target"))
-    p = subprocess.run(["cargo", *args, "--message-format=json", "-j", "6"], cwd=tree, env=env, capture_output=True, text=True, encoding="utf8", creationflags=HIDE | 0x4000)
+    p = subprocess.run(["cargo", *args, "--message-format=json", "-j", "10"], cwd=tree, env=env, capture_output=True, text=True, encoding="utf8", creationflags=HIDE | 0x4000)
     held.close()
     exe, errors = None, 0
     for line in p.stdout.splitlines():
