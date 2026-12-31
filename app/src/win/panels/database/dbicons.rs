@@ -56,6 +56,7 @@ pub const ADD_DROPDOWN: Icon = icon!("addDropdown", light_only);
 pub const ROUTINE: Icon = icon!("routine", light_only);
 pub const SEQUENCE: Icon = icon!("sequence", light_only);
 pub const TRIGGER: Icon = icon!("trigger", light_only);
+pub const CHECK: Icon = icon!("check", light_only);
 pub const AURORA: Icon = icon!("aurora", light_only);
 pub const GREENPLUM: Icon = icon!("greenplum", light_only);
 pub const NEON: Icon = icon!("neon", light_only);
@@ -93,6 +94,16 @@ pub fn vendor(driver: DbDriver, vendor: &str) -> Icon {
     }
 }
 
+const fn general(light: &'static [u8]) -> Icon {
+    Icon { light, dark: None }
+}
+pub const ZOOM_IN: Icon = general(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/zoomIn.svg")));
+pub const ZOOM_OUT: Icon = general(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/zoomOut.svg")));
+pub const ACTUAL: Icon = general(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/actualZoom.svg")));
+pub const FIT: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/image/fitContent.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/image/fitContent_dark.svg"))),
+};
 pub const CONSOLES: Icon = icon!("consoles", light_only);
 pub const SORT: Icon = icon!("sort", light_only);
 pub const EXPORT: Icon =
@@ -100,4 +111,10 @@ pub const EXPORT: Icon =
 pub const UNDO: Icon = Icon {
     light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/general/undo.svg")),
     dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/general/undo_dark.svg"))),
+};
+pub const IMPORT: Icon =
+    Icon { light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/osiris/general/download.svg")), dark: None };
+pub const SWAP: Icon = Icon {
+    light: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/actions/swapPanels.svg")),
+    dark: Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/expui/actions/swapPanels_dark.svg"))),
 };

@@ -137,7 +137,7 @@ pub(super) fn file(p: PathBuf) -> DataSource {
     }
     s
 }
-fn parse(raw: &str) -> Option<(DataSource, Option<String>)> {
+pub(super) fn parse(raw: &str) -> Option<(DataSource, Option<String>)> {
     let raw = raw.trim();
     if raw.starts_with("jdbc:duckdb:") {
         let mut s = by_id("duckdb").preset();

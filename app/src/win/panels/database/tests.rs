@@ -17,13 +17,21 @@ use windows::{
     core::w,
 };
 
+#[path = "tests/schema.rs"]
+mod schema_tests;
+#[path = "tests/table.rs"]
+mod table;
+#[path = "tests/dump.rs"]
+mod dump;
+#[path = "tests/grid.rs"]
+mod data;
 #[path = "tests/sqlfiles.rs"]
 mod sqlfiles;
 
 const OUT: Tool = Tool::DatabaseOutput;
 
 fn with(f: impl FnOnce(&mut App, &Path, DataSource)) {
-    let dir = std::env::temp_dir().join(format!("osiris-db-{}", fresh_id()));
+    let dir = std::env::temp_dir().join(format!("osiris-db-{}-{}", std::process::id(), fresh_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("shop.db");
     std::fs::File::create(&file).unwrap();
@@ -102,6 +110,8 @@ fn key(a: &mut App, keys: &str) {
             "back" => vk = VK_BACK,
             "ins" => vk = VK_INSERT,
             "f2" => vk = VK_F2,
+            "f12" => vk = VK_F12,
+            "space" => vk = VK_SPACE,
             c => vk = VIRTUAL_KEY(c.to_uppercase().as_bytes()[0] as u16),
         }
     }
@@ -307,6 +317,13 @@ fn table_tab_edits_submits_and_reverts() {
         a.focus = Focus::Editor;
         a.paint();
         key(a, "ctrl+enter");
+        // A deleted row shows the statements before they run.
+        wait(a, "the preview", |a| a.dialog.is_some());
+        let sql = a.with_dialog(|d, _| d.as_any().downcast_mut::<editdlg::PreviewDialog>().unwrap().text().to_owned()).unwrap();
+        assert!(sql.contains("DELETE FROM") && sql.contains("O''Brien") && sql.contains("5000"), "{sql}");
+        shot(a, "preview.png");
+        press(a, Hit::Dialog(editdlg::OK));
+        assert!(a.dialog.is_none());
         wait(a, "submitted", |a| view(a, |v| !v.dirty() && !v.is_busy()));
         assert!(a.save_before_leaving());
         assert_eq!(cell(a, 0, 1).as_deref(), Some("O'Brien"));
@@ -597,13 +614,42 @@ fn explorer_changes_objects_and_keeps_its_place() {
     });
 }
 
-/// `OSIRIS_PG_PORT`: a scratch server (trust authentication, user `qa`) with a database `shop`.
+/// `OSIRIS_PG_PORT`: a scratch server (trust authentication, user `qa`); makes its own databases `qa_tree_*`.
 #[test]
 #[ignore]
 fn explorer_lists_the_databases_of_a_server() {
     let port: u16 = std::env::var("OSIRIS_PG_PORT").unwrap().parse().unwrap();
     with(|a, _, _| {
-        let s = DataSource { name: "local".into(), id: fresh_id(), driver: D::Postgres, host: "127.0.0.1".into(), port: Some(port), user: "qa".into(), database: "postgres".into(), ..Default::default() };
+        let mut s = DataSource { name: "local".into(), id: fresh_id(), driver: D::Postgres, host: "127.0.0.1".into(), port: Some(port), user: "qa".into(), database: "postgres".into(), ..Default::default() };
+        s.introspection.all_databases = false;
+        s.introspection.databases = vec!["qa_tree_crm".into(), "qa_tree_shop".into()];
+        block(async {
+            let db = engine(a.notify()).db(a.project.as_deref());
+            let mut all = db.sources().unwrap();
+            let shop = DataSource { id: fresh_id(), database: "qa_tree_shop".into(), ..s.clone() };
+            let main = DataSource { id: fresh_id(), ..s.clone() };
+            let kept = all.clone();
+            all.extend([shop.clone(), main.clone()]);
+            db.save_sources(all).await.unwrap();
+            let cancel = ide_core::CancellationToken::new();
+            for q in ["drop database if exists qa_tree_shop with (force)", "drop database if exists qa_tree_crm with (force)", "create database qa_tree_shop", "create database qa_tree_crm"] {
+                db.execute(&main.id, q, 0, &cancel).await.unwrap();
+            }
+            for q in [
+                "create schema empty",
+                "create table sale_order (id serial primary key, name text)",
+                "create table sale_order_line (id serial primary key, order_id int references sale_order, qty int)",
+                "create index line_qty on sale_order_line (qty)",
+                "create view big as select * from sale_order",
+                "create function order_total(o int) returns bigint language sql as 'select sum(qty) from sale_order_line where order_id = o'",
+                "insert into sale_order (name) values ('S00001')",
+            ] {
+                db.execute(&shop.id, q, 0, &cancel).await.unwrap();
+            }
+            db.disconnect_source(&shop.id).await;
+            db.disconnect_source(&main.id).await;
+            db.save_sources(kept).await.unwrap();
+        });
         // Test Connection says it worked.
         a.show_tool(Tool::Database);
         a.paint();
@@ -617,13 +663,13 @@ fn explorer_lists_the_databases_of_a_server() {
         shot(a, "pg-test.png");
         // OK connects and opens it.
         press(a, Hit::Dialog(9));
-        wait(a, "databases", |a| tree(a, |p| p.labels()) == ["local", "crm", "postgres", "shop", "Shop"]);
-        assert_eq!(tree(a, |p| p.badge("local")), "3 of 3");
+        wait(a, "databases", |a| tree(a, |p| p.labels()) == ["local", "postgres", "qa_tree_crm", "qa_tree_shop", "Shop"]);
+        assert!(tree(a, |p| p.badge("local")).starts_with("3 of "));
         // Another database of the server, down to the columns.
-        row(a, "shop", 2);
+        row(a, "qa_tree_shop", 2);
         row(a, "public", 2);
         row(a, "tables", 2);
-        assert_eq!(tree(a, |p| p.labels()), ["local", "crm", "postgres", "shop", "empty", "public", "tables", "sale_order", "sale_order_line", "views", "routines", "sequences", "Shop"]);
+        assert_eq!(tree(a, |p| p.labels()), ["local", "postgres", "qa_tree_crm", "qa_tree_shop", "empty", "public", "tables", "sale_order", "sale_order_line", "views", "routines", "sequences", "Shop"]);
         for r in ["routines", "sequences", "views", "sale_order_line", "columns", "foreign keys", "indexes"] {
             row(a, r, if r == "sale_order_line" { 1 } else { 2 });
             if r == "sale_order_line" {
@@ -635,7 +681,7 @@ fn explorer_lists_the_databases_of_a_server() {
         // Its data, its DDL and its console work in that database.
         row(a, "sale_order", 2);
         idle(a);
-        assert_eq!(a.docs[0].tab_title(a), "sale_order [local: shop]");
+        assert_eq!(a.docs[0].tab_title(a), "sale_order [local: qa_tree_shop]");
         assert_eq!(cell(a, 0, 1).as_deref(), Some("S00001"));
         row(a, "order_total", 2);
         wait(a, "ddl", |a| a.with_dialog(|d, _| d.as_any().downcast_mut::<Editor>().is_some_and(|e| e.fields[0].text.contains("order_total"))).unwrap());
@@ -651,7 +697,7 @@ fn explorer_lists_the_databases_of_a_server() {
             let id = *o.result_ids().last().unwrap();
             o.view_mut(id).unwrap().page.as_ref().unwrap().cell(0, 0).map(str::to_owned)
         });
-        assert_eq!(got.flatten().as_deref(), Some("shop"));
+        assert_eq!(got.flatten().as_deref(), Some("qa_tree_shop"));
         shot(a, "pg-console.png");
         // A schema without tables, and the way to the referenced table.
         row(a, "empty", 2);
@@ -666,12 +712,13 @@ fn explorer_lists_the_databases_of_a_server() {
             p.click(a, id, 0., 0., 1)
         });
         shot(a, "pg-pick.png");
-        act(a, 1000);
+        let i = a.menu.as_ref().unwrap().items.iter().filter(|i| i.label != "All databases" && !i.separator).position(|i| i.label == "qa_tree_crm").unwrap();
+        act(a, 1000 + i as u32);
         a.menu = None;
-        assert_eq!(tree(a, |p| p.badge("local")), "2 of 3");
-        assert!(!tree(a, |p| p.labels()).contains(&"crm".into()));
+        assert!(tree(a, |p| p.badge("local")).starts_with("2 of "));
+        assert!(!tree(a, |p| p.labels()).contains(&"qa_tree_crm".into()));
         // Creating and dropping a schema refreshes in place.
-        row(a, "shop", 1);
+        row(a, "qa_tree_shop", 1);
         act(a, 209);
         text(a, "extra");
         key(a, "enter");

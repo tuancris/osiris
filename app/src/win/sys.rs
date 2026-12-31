@@ -267,15 +267,17 @@ pub fn clipboard_set(hwnd: HWND, text: &str) {
 }
 
 pub fn pick(hwnd: HWND, folder: bool) -> Option<PathBuf> {
+    pick_titled(hwnd, folder, if folder { "Open Project" } else { "Open File" })
+}
+
+pub fn pick_titled(hwnd: HWND, folder: bool, title: &str) -> Option<PathBuf> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         if folder {
             let opts = dlg.GetOptions().ok()?;
             dlg.SetOptions(opts | FOS_PICKFOLDERS).ok()?;
-            let _ = dlg.SetTitle(w!("Open Project"));
-        } else {
-            let _ = dlg.SetTitle(w!("Open File"));
         }
+        let _ = dlg.SetTitle(&HSTRING::from(title));
         dlg.Show(Some(hwnd)).ok()?;
         let item = dlg.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

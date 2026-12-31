@@ -104,6 +104,11 @@ impl Engine {
         (self.notify)();
     }
 
+    /// Has the panels and the dialog look for results.
+    pub fn wake(&self) {
+        (self.notify)();
+    }
+
     /// Takes the queued results for `to`.
     pub fn take(&self, to: Inbox) -> Vec<Box<dyn std::any::Any + Send>> {
         let mut g = self.inbox.lock();

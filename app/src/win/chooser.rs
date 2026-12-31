@@ -73,6 +73,11 @@ impl Chooser {
         self
     }
 
+    /// Opens it at a point of the window.
+    pub fn open_at(mut self, app: &mut App, at: (f32, f32)) {
+        self.at = at;
+        app.open_dialog(Box::new(self));
+    }
     /// Opens it under the caret of the editor.
     pub fn open(mut self, app: &mut App) {
         let e = app.editor_rect;

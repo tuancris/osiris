@@ -1147,6 +1147,11 @@ p.extras.push((m.label,format!("{group}   {}",m.shortcut),m.action,None,false));
         }
         let mut popup=Popup::empty();
         flatten(self.main_menu(),"",&mut popup);
+        // Tables the Database tool window or a console has read; they count as classes.
+        for (name,place,icon,action) in super::panels::database::search_objects(self){
+            popup.icons.insert(popup.extras.len(),icon);
+            popup.extras.push((name,place,action,None,true));
+        }
         self.popup=Some(popup);
         self.focus = Focus::Popup;
         self.filter_popup();
@@ -1243,7 +1248,7 @@ p.extras.push((m.label,format!("{group}   {}",m.shortcut),m.action,None,false));
         }
         for (i,(label,_,_,dest,class)) in p.extras.iter().enumerate(){
             if !p.disabled && p.off.contains(&i){continue}
-            if match p.tab{0=>!q.is_empty() && dest.is_none(),1=>*class,3=>dest.is_some(),4=>dest.is_none(),_=>false}{
+            if match p.tab{0=>!q.is_empty() && dest.is_none(),1=>*class,3=>dest.is_some(),4=>dest.is_none()&&!*class,_=>false}{
                 if q.is_empty(){scored.push((0,usize::MAX-i));if scored.len()==500{break}}
                 else if let Some(s)=fuzzy(&label.to_lowercase(),&q){scored.push((s,usize::MAX-i))}
             }

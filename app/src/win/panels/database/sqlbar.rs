@@ -264,7 +264,7 @@ pub fn set_databases(id: &str, d: &ide_db::Databases) {
 }
 
 /// What a file can run on: the data sources, each followed by the other databases of its server.
-fn targets(a: &App) -> Vec<DataSource> {
+pub fn targets(a: &App) -> Vec<DataSource> {
     let mut out = Vec::new();
     for s in sources(a).iter() {
         out.push(s.clone());
@@ -798,6 +798,19 @@ pub fn running() -> bool {
 
 pub fn cancel_all() {
     st(|s| s.files.values().filter_map(|f| f.run.as_ref()).for_each(|r| r.cancel.cancel()));
+}
+
+/// The tables and views of the models read for completion: target, schema, name and kind.
+pub(super) fn known_tables() -> Vec<((String, String, String), ide_db::DbTableKind)> {
+    st(|s| {
+        let ready = s.models.iter().filter_map(|(id, m)| if let Model::Ready(m) = m { Some((id, m)) } else { None });
+        ready.flat_map(|(id, m)| m.tables.iter().map(|t| ((id.clone(), t.schema.clone(), t.name.clone()), t.kind))).collect()
+    })
+}
+
+/// Completion reads the names of data source `id` again.
+pub fn forget_models(id: &str) {
+    st(|s| s.models.retain(|k, _| ide_db::split_target(k).0 != id));
 }
 
 /// Statements after which names of the model may be others.

@@ -484,6 +484,55 @@ impl Gfx {
         }
     }
 
+    /// Everything drawn next is scaled by `z` and moved to (`x`, `y`), until [`Gfx::unzoom`].
+    pub fn zoom(&self, x: f32, y: f32, z: f32) {
+        let ctx = self.c();
+        if ctx.is_null() {
+            return;
+        }
+        unsafe {
+            CGContextSaveGState(ctx);
+            CGContextTranslateCTM(ctx, x as f64, y as f64);
+            CGContextScaleCTM(ctx, z as f64, z as f64);
+        }
+        self.depth.set(self.depth.get() + 1);
+    }
+    pub fn unzoom(&self) {
+        self.unclip();
+    }
+    /// A line through `points` (never dashed here).
+    pub fn polyline(&self, points: &[(f32, f32)], c: u32, width: f32, _dashed: bool) {
+        let ctx = self.c();
+        if ctx.is_null() || points.is_empty() {
+            return;
+        }
+        stroke_color(ctx, c);
+        unsafe {
+            CGContextSetLineWidth(ctx, width as f64);
+            CGContextSetLineCap(ctx, 0);
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, points[0].0 as f64, points[0].1 as f64);
+            for p in &points[1..] {
+                CGContextAddLineToPoint(ctx, p.0 as f64, p.1 as f64);
+            }
+            CGContextStrokePath(ctx);
+        }
+    }
+    pub fn triangle(&self, p: [(f32, f32); 3], c: u32) {
+        let ctx = self.c();
+        if ctx.is_null() {
+            return;
+        }
+        fill_color(ctx, c);
+        unsafe {
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, p[0].0 as f64, p[0].1 as f64);
+            CGContextAddLineToPoint(ctx, p[1].0 as f64, p[1].1 as f64);
+            CGContextAddLineToPoint(ctx, p[2].0 as f64, p[2].1 as f64);
+            CGContextFillPath(ctx);
+        }
+    }
+
     pub fn ellipse(&self, cx: f32, cy: f32, r: f32, c: u32) {
         let ctx = self.c();
         if c & 0xff == 0 || ctx.is_null() {
@@ -570,6 +619,11 @@ impl Gfx {
     /// Draws an expui icon scaled into a `size` square, picking (or deriving) the dark variant.
     pub fn icon(&self, ic: crate::icons::Icon, dark: bool, x: f32, y: f32, size: f32) {
         svg::draw(self.c(), ic, dark, x.round() as f64, y.round() as f64, size as f64);
+    }
+
+    /// [`Gfx::icon`] for pictures with hundreds of icons, at any zoom.
+    pub fn icon_copy(&self, ic: crate::icons::Icon, dark: bool, x: f32, y: f32, size: f32, _zoom: f32) {
+        self.icon(ic, dark, x, y, size);
     }
 
     pub fn catalog_svg(&self, svg: &str, x: f32, y: f32, size: f32) -> bool {

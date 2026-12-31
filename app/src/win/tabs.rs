@@ -91,7 +91,7 @@ impl App {
             let buttons = has_buttons.then(|| R::new(strip.x, strip.y, strip.w, ROW));
             return Placed { tabs, strip, body, buttons, side: true, end: view.y + list.len() as f32 * SIDE_ROW - scroll, view };
         }
-        let width = |i: usize| 8.0 + if o.show_file_icon { 20.0 } else { 0.0 } + self.gfx.measure(&self.tab_label(i).1, Font::Ui13) + 18.0;
+        let width = |i: usize| 8.0 + if o.show_file_icon { 20.0 } else { 0.0 } + self.gfx.measure(&self.tab_label(i).1, Font::Ui13) + 21.0;
         let (pinned, rest): (Vec<usize>, Vec<usize>) = list.iter().partition(|&&i| self.docs[i].pinned);
         let apart = o.pinned_separate_row && !pinned.is_empty() && !rest.is_empty();
         // Rows of (tab, x, width); the first one leaves room for the buttons.
@@ -186,7 +186,7 @@ impl App {
         if d.pinned { self.gfx.ellipse(tr.x + 4., tr.y + 5., 2.5, t.accent); }
         let ic = match &d.page {
             Some(p) if super::whatsnew::is_page(p) => icons::INFO,
-            Some(p) if super::panels::database::is_page(p) => super::panels::database::page_icon(),
+            Some(p) if super::panels::database::is_page(p) => super::panels::database::page_icon(p),
             Some(p) => super::agents::tab_icon(p),
             None => d.doc.path.as_ref().map(|_| icons::for_file(&original)).unwrap_or(icons::FT_TEXT),
         };

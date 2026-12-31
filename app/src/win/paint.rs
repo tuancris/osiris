@@ -228,6 +228,7 @@ impl App {
             self.paint_tip();
         }
         super::actions::gaps::paint_overlay(self);
+        super::panels::database::paint_carried(self);
         self.paint_menus();
     }
 

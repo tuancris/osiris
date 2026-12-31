@@ -3,7 +3,7 @@
 
 use super::dbicons as ic;
 use super::engine::{self, Inbox, engine};
-use super::export::{Format, Table};
+use super::export::{CsvStyle, Format, Table};
 use super::output::Msg;
 use super::view::{DataView, Loaded, Origin, Request, read};
 use super::{data::Page, grid::Rows, sqltext::safe_name};
@@ -31,7 +31,12 @@ const CANCEL: u32 = 7;
 const PREVIEW: u32 = 8;
 const PAGE: u32 = 9;
 const ALL: u32 = 10;
+const SEPARATOR: u32 = 11;
+const QUOTE_ALL: u32 = 12;
+const EXCEL: u32 = 13;
 const FORMATS: u32 = 20;
+const SEPARATORS: u32 = 40;
+const SEPARATOR_NAMES: [(char, &str); 3] = [(',', "Comma"), (';', "Semicolon"), ('|', "Pipe")];
 
 type Everything = (Arc<DbManager>, String, Origin, Request);
 
@@ -42,6 +47,7 @@ pub struct ExportDialog {
     everything: bool,
     format: Format,
     header: bool,
+    csv: CsvStyle,
     file: TextField,
     file_r: R,
     preview: Vec<String>,
@@ -63,6 +69,7 @@ pub fn open(a: &mut App, v: &DataView) {
     };
     let mut d = ExportDialog {
         source,
+        csv: table.csv,
         table: Arc::new(table),
         all: v.all_rows(),
         everything: false,
@@ -110,6 +117,9 @@ impl FileWriter {
             Format::Markdown if !self.first => (text.splitn(3, '\n').nth(2).unwrap_or_default(), "\n"),
             _ => (text.as_str(), "\n"),
         };
+        if self.first && self.format == Format::Csv && t.csv.bom {
+            self.out.write_all(b"\xEF\xBB\xBF")?;
+        }
         if self.first && self.format == Format::Json {
             self.out.write_all(b"[\n")?;
         } else if !self.first {
@@ -146,12 +156,16 @@ async fn export(table: Arc<Table>, all: Option<Everything>, format: Format, head
         };
         let cancel = ide_core::CancellationToken::new();
         loop {
-            let page = match read(&db, &source, &origin, &r, &cancel).await.map_err(engine::msg)? {
+            let mut page = match read(&db, &source, &origin, &r, &cancel).await.map_err(engine::msg)? {
                 Loaded::Table(p) => Page::table(p, r.offset),
                 Loaded::Query(q) => Page::query(q, r.offset),
             };
-            let cols: Vec<usize> = (0..page.heads().len()).collect();
-            w.write(&page.extract(0..page.len(), &cols, table.target.clone(), table.driver)).map_err(io)?;
+            if table.driver == ide_db::DbDriver::Postgres {
+                page.name_booleans();
+            }
+            let mut rows = page.extract_all(0..page.len(), table.target.clone(), table.driver);
+            rows.csv = table.csv;
+            w.write(&rows).map_err(io)?;
             if !page.result.has_more || page.loaded() == 0 {
                 return w.finish().map_err(io);
             }
@@ -170,13 +184,19 @@ impl ExportDialog {
         let rows = self.table.rows.iter().take(PREVIEW_ROWS);
         // Long values are cut: the preview shows the shape, not the data.
         let cut = |v: &Option<String>| v.as_ref().map(|v| if v.len() > 200 { v.chars().take(200).chain(['…']).collect() } else { v.clone() });
-        let sample = Table { rows: rows.map(|r| r.iter().map(cut).collect()).collect(), columns: self.table.columns.clone(), target: self.table.target.clone(), driver: self.table.driver };
+        let sample = Table { rows: rows.map(|r| r.iter().map(cut).collect()).collect(), columns: self.table.columns.clone(), target: self.table.target.clone(), driver: self.table.driver, csv: self.csv };
         self.preview = sample.text(self.format, self.header).lines().map(|l| l.replace('\t', "    ")).collect();
         let more = self.table.rows.len().saturating_sub(PREVIEW_ROWS);
         if more > 0 {
             self.preview.push(format!("… {more} more rows"));
         }
         self.scroll = 0.0;
+    }
+
+    /// The rows with the chosen CSV style, which is kept for the next time.
+    fn styled(&self) -> Arc<Table> {
+        crate::state::set("db.csv", &self.csv.store());
+        if self.table.csv == self.csv { self.table.clone() } else { Arc::new(Table { csv: self.csv, ..(*self.table).clone() }) }
     }
 
     fn header_applies(&self) -> bool {
@@ -193,7 +213,7 @@ impl ExportDialog {
             return a.flash("Enter the full path of the output file");
         }
         let all = self.all.take().filter(|_| self.everything && self.format != Format::Where);
-        let (table, format, header) = (self.table.clone(), self.format, self.header);
+        let (table, format, header) = (self.styled(), self.format, self.header);
         if let Some(dir) = path.parent() {
             crate::state::set("db.export_dir", &dir.to_string_lossy());
         }
@@ -232,6 +252,15 @@ impl Dialog for ExportDialog {
         if self.header_applies() {
             a.ui_checkbox(x, y, "Add column header", self.header, Hit::Dialog(HEADER));
             y += 32.0;
+        }
+        if self.format == Format::Csv {
+            a.ui_checkbox(x, y, "Quote all values", self.csv.quote_all, Hit::Dialog(QUOTE_ALL));
+            a.ui_checkbox(x + 150.0, y, "BOM (for Excel)", self.csv.bom, Hit::Dialog(EXCEL));
+            y += 32.0;
+            label(a, y, "Separator:");
+            let name = SEPARATOR_NAMES.iter().find(|s| s.0 == self.csv.separator).map_or("", |s| s.1);
+            a.ui_combo(R::new(x, y + 24.0, w, 28.0), name, Hit::Dialog(SEPARATOR));
+            y += 64.0;
         }
         if self.all.is_some() && self.format != Format::Where {
             label(a, y, "Rows:");
@@ -290,6 +319,16 @@ impl Dialog for ExportDialog {
                 self.header = !self.header;
                 self.refresh();
             }
+            QUOTE_ALL | EXCEL => {
+                if id == EXCEL { self.csv.bom = !self.csv.bom } else { self.csv.quote_all = !self.csv.quote_all }
+                self.refresh();
+            }
+            SEPARATOR => {
+                let r = a.hit_rect(Hit::Dialog(SEPARATOR));
+                let items = SEPARATOR_NAMES.iter().enumerate();
+                let items = items.map(|(i, s)| MenuItem::new(s.1, Action::Dialog(SEPARATORS + i as u32)).checked(s.0 == self.csv.separator)).collect();
+                a.open_menu_below(items, r);
+            }
             FILE => self.file.click(a, self.file_r, x, y, crate::win::input::mods().shift, clicks),
             BROWSE => {
                 let name = Path::new(self.file.text.trim()).file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -299,7 +338,7 @@ impl Dialog for ExportDialog {
             }
             PAGE | ALL => self.everything = id == ALL,
             COPY => {
-                let (table, format, header) = (self.table.clone(), self.format, self.header);
+                let (table, format, header) = (self.styled(), self.format, self.header);
                 engine(a.notify()).run(Inbox::Output, async move { Msg::Clip(table.text(format, header)) });
                 self.done = true;
             }
@@ -309,6 +348,10 @@ impl Dialog for ExportDialog {
         }
     }
     fn action(&mut self, _: &mut App, id: u32) {
+        if let Some(s) = SEPARATOR_NAMES.get(id.wrapping_sub(SEPARATORS) as usize) {
+            self.csv.separator = s.0;
+            return self.refresh();
+        }
         if let Some(&f) = Format::ALL.get(id.wrapping_sub(FORMATS) as usize) {
             self.format = f;
             // The file follows the format's extension.
